@@ -9,7 +9,7 @@ export function ActionPlanConsole() {
           <div>
             <h2 className="text-base font-semibold text-slate-100">Action Plan Console</h2>
             <p className="text-xs text-slate-400">
-              Placeholder view — Gemini API structured remediation plans &amp; approval_token gate
+              Placeholder view — Xkiro API structured remediation plans &amp; approval_token gate
             </p>
           </div>
         </div>

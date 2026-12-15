@@ -1,6 +1,6 @@
 # AegisPC — Autonomous Windows Self-Healing & Performance Agent
 
-> **Target Platform:** Windows 10/11 (64-bit) | **Desktop Runtime:** Tauri v2 (`com.aegispc.app`) | **AI Engine:** Google Gemini API (`gemini-2.5-flash`)
+> **Target Platform:** Windows 10/11 (64-bit) | **Desktop Runtime:** Tauri v2 (`com.aegispc.app`) | **AI Engine:** Xkiro API (`qwen/qwen3.8-max:free`)
 
 ---
 
@@ -8,7 +8,7 @@
 *(Placeholder — Lengkapi dengan deskripsi permasalahan performa Windows, crash berulang, kebocoran memori, serta keterbatasan utilitas diagnostik tradisional yang pasif.)*
 
 ## 2. Solusi & Nilai Tambah (Value Proposition)
-*(Placeholder — Jelaskan bagaimana AegisPC menggabungkan telemetri daemon lokal ber-overhead rendah dengan penalaran Gemini Structured Function Calling yang aman dan deterministik.)*
+*(Placeholder — Jelaskan bagaimana AegisPC menggabungkan telemetri daemon lokal ber-overhead rendah dengan penalaran Xkiro OpenAI-Compatible Tool Calling yang aman dan deterministik.)*
 
 ## 3. Arsitektur Sistem & Agent State Machine
 - **Native Daemon (Rust):** Pemantauan CPU/RAM/Disk (`sysinfo`), pembacaan Windows Event Log (`windows` Win32 API), dan penyimpanan lokal (`rusqlite` bundled di `%APPDATA%\AegisPC\aegis.db`).
@@ -27,7 +27,7 @@
 | **Native Backend** | Rust (`stable-x86_64-pc-windows-msvc`), Tokio, Sysinfo, Windows Win32 API |
 | **Local Storage** | SQLite via `rusqlite` (`bundled`) di `%APPDATA%\AegisPC\aegis.db` |
 | **Frontend UI** | React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons |
-| **AI Reasoning** | Google Gemini API (`gemini-2.5-flash`) via HTTPS (`reqwest` + `rustls-tls`) |
+| **AI Reasoning** | Xkiro API (`https://api.xkiro.com/v1/chat/completions`, model `qwen/qwen3.8-max:free`) via HTTPS (`reqwest` + `rustls`) |
 
 ## 6. Struktur Repositori
 ```text
@@ -41,7 +41,7 @@ aegis-pc/
 
 ## 7. Prasyarat & Panduan Instalasi Lokal
 1. Pastikan terpasang: Windows 10/11 64-bit, Node.js LTS, Rust (`stable-x86_64-pc-windows-msvc`), VS Build Tools C++, dan WebView2 Runtime.
-2. Salin `.env.example` menjadi `.env` dan isi `GEMINI_API_KEY`.
+2. Salin `.env.example` menjadi `.env` dan isi `XKIRO_API_KEY`.
 3. Jalankan instalasi & mode pengembangan:
    ```powershell
    npm install

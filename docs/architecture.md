@@ -8,7 +8,7 @@
 flowchart LR
     UI["Frontend (React 19 + TS + Tailwind)"] <-->|"Tauri IPC Commands & Events"| Core["Rust Core Engine (Tauri v2)"]
     Core --> Daemon["Native Daemon (sysinfo + Win32 EventLog)"]
-    Core --> Agent["Agent State Machine + Gemini HTTPS Client"]
+    Core --> Agent["Agent State Machine + Xkiro HTTPS Client"]
     Agent --> Tier1["Tier 1: Read-Only Tools"]
     Agent --> Tier2["Tier 2: Gated Mutating Tools (approval_token)"]
     Tier2 --> Denylist["System Process Denylist"]
