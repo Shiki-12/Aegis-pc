@@ -10,14 +10,16 @@ pub const DEFAULT_XKIRO_MODEL: &str = "qwen/qwen3.8-max:free";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AgentState {
-    Idle,
+    Monitoring,
+    Triggered,
     Diagnosing,
     Planning,
-    AwaitingApproval,
+    AwaitingHumanApproval,
+    Snapshotting,
     Executing,
     Verifying,
+    Completed,
     RolledBack,
-    Error,
 }
 
 pub struct AgentEngine {
@@ -36,7 +38,7 @@ impl Default for AgentEngine {
             .unwrap_or_else(|_| DEFAULT_XKIRO_MODEL.to_string());
 
         Self {
-            state: AgentState::Idle,
+            state: AgentState::Monitoring,
             endpoint,
             model,
             initialized_at: Utc::now(),

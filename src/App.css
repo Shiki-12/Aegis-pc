@@ -1,13 +1,178 @@
 @import "tailwindcss";
 
-:root {
+:root,
+[data-glass-theme="light"] {
+  --font-sans: "SF Pro Display", "Inter", "Segoe UI Variable", system-ui, -apple-system, sans-serif;
+  --shell-rgb: 245, 248, 255;
+  --card-rgb: 255, 255, 255;
+  --sidebar-rgb: 255, 255, 255;
+  --sticky-rgb: 255, 255, 255;
+  --border-rgb: 255, 255, 255;
+  --shell-alpha: 0.36;
+  --card-alpha: 0.68;
+  --sidebar-alpha: 0.78;
+  --card-border-alpha: 0.78;
+  --card-blur: 14px;
+  --text-primary: #141416;
+  --text-secondary: #3f3f46;
+  --text-muted: #52525b;
+  --subtle-bg: rgba(20, 20, 22, 0.055);
+  --subtle-border: rgba(20, 20, 22, 0.08);
+  --obsidian-bg: #141416;
+  --obsidian-fg: #fafafa;
+  --obsidian-pill-bg: #e4e4e7;
+  --obsidian-pill-fg: #141416;
+  --shell-border: rgba(255, 255, 255, 0.65);
+  --shell-specular: inset 0 1px 0 0 rgba(255, 255, 255, 0.9), inset 0 0 24px rgba(255, 255, 255, 0.18);
+  --card-shadow: 0 10px 28px -8px rgba(15, 23, 42, 0.08);
+  --header-halo: 0 1px 10px rgba(255, 255, 255, 0.75);
+  --chart-stroke: #141416;
+  --chart-secondary: #71717a;
+  color-scheme: light;
+}
+
+[data-glass-theme="dark"] {
+  --shell-rgb: 18, 20, 26;
+  --card-rgb: 30, 32, 40;
+  --sidebar-rgb: 24, 26, 33;
+  --sticky-rgb: 24, 26, 33;
+  --border-rgb: 255, 255, 255;
+  --card-border-alpha: 0.14;
+  --text-primary: rgba(255, 255, 255, 0.95);
+  --text-secondary: #d4d4d8;
+  --text-muted: #a1a1aa;
+  --subtle-bg: rgba(255, 255, 255, 0.08);
+  --subtle-border: rgba(255, 255, 255, 0.12);
+  --obsidian-bg: #0c0d11;
+  --obsidian-fg: #fafafa;
+  --obsidian-pill-bg: rgba(255, 255, 255, 0.12);
+  --obsidian-pill-fg: #fafafa;
+  --shell-border: rgba(255, 255, 255, 0.16);
+  --shell-specular: inset 0 1px 0 0 rgba(255, 255, 255, 0.16), inset 0 0 24px rgba(255, 255, 255, 0.04);
+  --card-shadow: 0 12px 32px -10px rgba(0, 0, 0, 0.45);
+  --header-halo: 0 1px 6px rgba(0, 0, 0, 0.45);
+  --chart-stroke: #f4f4f5;
+  --chart-secondary: #a1a1aa;
   color-scheme: dark;
 }
 
-body {
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
   margin: 0;
-  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  background-color: #090d16;
-  color: #e2e8f0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.aegis-shell {
+  background-color: rgba(var(--shell-rgb), var(--shell-alpha));
+  border: 1px solid var(--shell-border);
+  box-shadow: var(--shell-specular);
+}
+
+.aegis-shell-mica-win10 {
+  background-image:
+    radial-gradient(circle at 12% 10%, rgba(255, 255, 255, 0.24), transparent 45%),
+    radial-gradient(circle at 88% 85%, rgba(186, 204, 235, 0.18), transparent 48%);
+}
+
+[data-glass-theme="dark"] .aegis-shell-mica-win10 {
+  background-image:
+    radial-gradient(circle at 12% 10%, rgba(148, 163, 184, 0.12), transparent 45%),
+    radial-gradient(circle at 88% 85%, rgba(59, 130, 246, 0.08), transparent 48%);
+}
+
+.aegis-sidebar {
+  background-color: rgba(var(--sidebar-rgb), var(--sidebar-alpha));
+  border: 1px solid rgba(var(--border-rgb), var(--card-border-alpha));
+  backdrop-filter: blur(var(--card-blur)) saturate(160%);
+  -webkit-backdrop-filter: blur(var(--card-blur)) saturate(160%);
+  box-shadow: var(--card-shadow);
+}
+
+.aegis-card {
+  background-color: rgba(var(--card-rgb), var(--card-alpha));
+  border: 1px solid rgba(var(--border-rgb), var(--card-border-alpha));
+  backdrop-filter: blur(var(--card-blur)) saturate(160%);
+  -webkit-backdrop-filter: blur(var(--card-blur)) saturate(160%);
+  box-shadow: var(--card-shadow);
+}
+
+.aegis-obsidian {
+  background-color: var(--obsidian-bg);
+  color: var(--obsidian-fg);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 18px 40px -12px rgba(10, 12, 16, 0.42);
+}
+
+.aegis-sticky-glass {
+  background-color: rgba(var(--sticky-rgb), min(0.95, calc(var(--card-alpha) + 0.16)));
+  backdrop-filter: blur(var(--card-blur)) saturate(165%);
+  -webkit-backdrop-filter: blur(var(--card-blur)) saturate(165%);
+  border: 1px solid rgba(var(--border-rgb), var(--card-border-alpha));
+  box-shadow: var(--card-shadow);
+}
+
+.aegis-subtle-surface {
+  background-color: var(--subtle-bg);
+  border: 1px solid var(--subtle-border);
+}
+
+.aegis-text-primary {
+  color: var(--text-primary);
+}
+
+.aegis-text-secondary {
+  color: var(--text-secondary);
+}
+
+.aegis-text-muted {
+  color: var(--text-muted);
+}
+
+.aegis-glass-heading {
+  color: var(--text-primary);
+  text-shadow: var(--header-halo);
+}
+
+.aegis-glass-label {
+  color: var(--text-secondary);
+  text-shadow: var(--header-halo);
+}
+
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+}
+
+.aegis-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.aegis-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.aegis-scroll::-webkit-scrollbar-thumb {
+  background: rgba(113, 113, 122, 0.28);
+  border-radius: 9999px;
+}
+
+.aegis-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(113, 113, 122, 0.48);
 }

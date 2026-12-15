@@ -1,0 +1,1281 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import type {
+  ActionPlan,
+  AegisStoreSnapshot,
+  AppearanceSettings,
+  DaemonSettings,
+  GlassTheme,
+  HygieneBreakdown,
+  PlanItem,
+  PrivilegeStatus,
+  ProcessEntry,
+  RollbackSession,
+  SimulationScenarioId,
+  SurfaceContrast,
+  SystemTelemetry,
+  TelemetryPoint,
+  TraceEvent,
+  WindowMaterial,
+} from "../types/agent";
+
+const STORAGE_APPEARANCE_KEY = "aegis.appearance.v2";
+const STORAGE_DAEMON_KEY = "aegis.daemon.v1";
+
+interface RustTelemetryPayload {
+  cpuPercent: number;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  ramPercent: number;
+  diskFreeGb: number;
+  diskTotalGb: number;
+  diskFreePercent: number;
+  healthScore: number;
+  uptimeSeconds: number;
+  history: TelemetryPoint[];
+  hygiene: {
+    startupScore: number;
+    startupItemsCount: number;
+    cacheScore: number;
+    reclaimableGb: number;
+    healthScore: number;
+    lastScannedAt: string;
+  };
+}
+
+interface RustAppearancePayload {
+  material: WindowMaterial;
+  opacity: number;
+  contrast: SurfaceContrast;
+  glassTheme: GlassTheme;
+  supportsNativeMica: boolean;
+}
+
+interface ScenarioBlueprint {
+  id: SimulationScenarioId;
+  label: string;
+  triggerTitle: string;
+  anomalyMetrics: {
+    cpuPercent: number;
+    ramUsedGb: number;
+    diskFreeGb: number;
+    healthScore: number;
+  };
+  tier1Steps: Array<{
+    phase: string;
+    thought: string;
+    toolName: string;
+    toolArgsSummary: string;
+    toolOutputSummary: string;
+    durationMs: number;
+  }>;
+  plainSummary: string;
+  rootCause: string;
+  totalEstimatedSavings: string;
+  items: Omit<PlanItem, "selected" | "status">[];
+}
+
+const SCENARIO_BLUEPRINTS: Record<SimulationScenarioId, ScenarioBlueprint> = {
+  app_crash_0xc0000005: {
+    id: "app_crash_0xc0000005",
+    label: "App Crash 0xc0000005",
+    triggerTitle: "Figma Desktop Crash (Event ID 1000 — 0xc0000005)",
+    anomalyMetrics: {
+      cpuPercent: 64,
+      ramUsedGb: 13.1,
+      diskFreeGb: 52.4,
+      healthScore: 61,
+    },
+    tier1Steps: [
+      {
+        phase: "Event Viewer Scan",
+        thought: "Membaca log Application 24 jam terakhir untuk menangkap kode crash terbaru.",
+        toolName: "read_windows_event_logs",
+        toolArgsSummary: "hours=24, level='Error'",
+        toolOutputSummary:
+          "Event ID 1000: figma.exe fault code 0xc0000005 di modul gpu_render.dll (C:\\Users\\<USER>\\AppData\\Local\\Figma)",
+        durationMs: 142,
+      },
+      {
+        phase: "Driver & PnP Health",
+        thought: "Memeriksa status perangkat grafis dan versi driver untuk korelasi konflik akselerasi GPU.",
+        toolName: "check_driver_health",
+        toolArgsSummary: "none",
+        toolOutputSummary:
+          "Display Adapter WDDM driver versi lama terdeteksi + 1 shader cache korup.",
+        durationMs: 215,
+      },
+      {
+        phase: "Winget Package Check",
+        thought: "Mengecek pembaruan stabilitas resmi untuk Figma melalui winget (read-only).",
+        toolName: "check_winget_packages",
+        toolArgsSummary: "query='Figma'",
+        toolOutputSummary: "Figma.Figma 124.2.1 -> update stabil tersedia: 124.5.4.",
+        durationMs: 318,
+      },
+    ],
+    plainSummary:
+      "Aplikasi desain Anda baru saja tertutup mendadak karena error memori grafis (0xc0000005) yang dipicu cache shader korup dan versi aplikasi yang tertinggal.",
+    rootCause:
+      "Log Event ID 1000 di C:\\Users\\<USER>\\AppData\\Local\\Figma mencatat konflik pada modul render GPU saat sisa cache mencapai 1.8 GB serta versi Figma.Figma tertinggal 3 rilis minor.",
+    totalEstimatedSavings: "Stabilitas UI +100% & bebas ruang +1.8 GB",
+    items: [
+      {
+        id: "crash-clean-shader",
+        title: "Bersihkan Shader & GPU Cache Figma yang Korup",
+        whyRecommended:
+          "Menghapus cache render lama di folder AppData lokal agar Figma membangun ulang shader bersih tanpa crash 0xc0000005.",
+        riskLevel: "LOW",
+        estimatedImpact: "Bebas ruang +1.8 GB & hilangkan shader korup",
+        reversible: false,
+        reversibilityLabel: "Permanen (Hapus Cache Aman)",
+        toolName: "clean_temp_cache",
+        toolArgs: { targets: ["%LOCALAPPDATA%\\Figma\\GPUCache", "%TEMP%\\figma-crash-dumps"] },
+      },
+      {
+        id: "crash-winget-upgrade",
+        title: "Perbarui Paket Figma ke Versi Stabil Terbaru (winget)",
+        whyRecommended:
+          "Memasang patch stabilitas resmi v124.5.4 melalui Windows Package Manager dengan proteksi Restore Point.",
+        riskLevel: "HIGH",
+        estimatedImpact: "Perbaikan bug crash WDDM resmi",
+        reversible: true,
+        reversibilityLabel: "Dapat di-Rollback (Restore Point)",
+        toolName: "winget_install_or_upgrade",
+        toolArgs: { package_id: "Figma.Figma", target_version: "124.5.4" },
+      },
+      {
+        id: "crash-power-profile",
+        title: "Atur Power Profile ke HighPerf Sementara untuk Beban Desain",
+        whyRecommended: "Mencegah throttling GPU mendadak saat rendering canvas berat.",
+        riskLevel: "LOW",
+        estimatedImpact: "Responsivitas canvas lebih konsisten",
+        reversible: true,
+        reversibilityLabel: "Dapat di-Rollback (GUID Power Plan)",
+        toolName: "set_power_profile",
+        toolArgs: { mode: "HighPerf" },
+      },
+    ],
+  },
+
+  ram_bottleneck_bloat: {
+    id: "ram_bottleneck_bloat",
+    label: "RAM Bottleneck & Startup Bloat",
+    triggerTitle: "RAM Bottleneck 89% (> 30 dtk) & Startup Bloat Terdeteksi",
+    anomalyMetrics: {
+      cpuPercent: 72,
+      ramUsedGb: 14.2,
+      diskFreeGb: 41.2,
+      healthScore: 54,
+    },
+    tier1Steps: [
+      {
+        phase: "System Telemetry Probe",
+        thought: "Mengukur konsumsi RAM, CPU, dan ruang kosong drive sistem C: secara akurat.",
+        toolName: "get_system_telemetry",
+        toolArgsSummary: "none",
+        toolOutputSummary: "RAM 14.2 / 16.0 GB (89%) bertahan > 30 detik; CPU 72%.",
+        durationMs: 48,
+      },
+      {
+        phase: "Top Process Inspection",
+        thought: "Mengidentifikasi proses non-esensial penguras memori sambil melewati Protected System Denylist.",
+        toolName: "list_top_processes",
+        toolArgsSummary: "limit=8",
+        toolOutputSummary:
+          "Spotify.exe (1.1 GB), Discord.exe (1.3 GB), OneDriveUpdater.exe (0.7 GB). System/csrss/lsass dilewati.",
+        durationMs: 74,
+      },
+      {
+        phase: "Startup & Cache Audit",
+        thought: "Mengaudit HKCU Run entries dan memindai ukuran folder temporary aman.",
+        toolName: "audit_startup_items",
+        toolArgsSummary: "none",
+        toolOutputSummary:
+          "6 aplikasi auto-start aktif (3 berdampak tinggi) + 3.4 GB file temporary aman di C:\\Users\\<USER>\\AppData\\Local\\Temp.",
+        durationMs: 129,
+      },
+    ],
+    plainSummary:
+      "Laptop melambat tajam karena memori RAM terpakai 89% oleh aplikasi latar belakang yang otomatis menyala saat booting, ditambah penumpukan 3.4 GB berkas sementara.",
+    rootCause:
+      "Tiga aplikasi non-esensial (Spotify, Discord, Background Updater) menahan 3.1 GB RAM sejak startup dan %TEMP% di C:\\Users\\<USER>\\AppData\\Local\\Temp membengkak hingga 3.4 GB.",
+    totalEstimatedSavings: "Estimasi bebas RAM: +3.1 GB | Disk: +3.4 GB",
+    items: [
+      {
+        id: "ram-clean-temp",
+        title: "Bersihkan 3.4 GB Cache & File Temporary Aman",
+        whyRecommended:
+          "Membebaskan ruang disk C: dan mempercepat indexing Windows tanpa menyentuh dokumen pribadi.",
+        riskLevel: "LOW",
+        estimatedImpact: "Estimasi ruang kosong: +3.4 GB",
+        reversible: false,
+        reversibilityLabel: "Permanen (Hapus Temp Aman)",
+        toolName: "clean_temp_cache",
+        toolArgs: { targets: ["%TEMP%", "%LOCALAPPDATA%\\Temp\\AegisSafe"] },
+      },
+      {
+        id: "ram-terminate-bloat",
+        title: "Hentikan Proses Latar Non-Sistem (Spotify & Updater)",
+        whyRecommended:
+          "Langsung membebaskan RAM yang terkunci di latar belakang; proses vital Windows dilindungi denylist.",
+        riskLevel: "MEDIUM",
+        estimatedImpact: "Estimasi bebas RAM: +1.8 GB",
+        reversible: true,
+        reversibilityLabel: "Dapat di-Rollback (Simpan Path Eksekusi)",
+        toolName: "terminate_user_process",
+        toolArgs: { pid: 18420, name: "Spotify.exe", secondary: "OneDriveUpdater.exe" },
+      },
+      {
+        id: "ram-disable-startup",
+        title: "Matikan Auto-Start untuk Spotify & Discord",
+        whyRecommended:
+          "Mengurangi beban RAM saat Windows pertama kali dinyalakan; tetap bisa dibuka manual kapan saja.",
+        riskLevel: "MEDIUM",
+        estimatedImpact: "Estimasi bebas RAM boot: +1.3 GB",
+        reversible: true,
+        reversibilityLabel: "Dapat di-Rollback (Snapshot Registry HKCU)",
+        toolName: "disable_startup_item",
+        toolArgs: { item_id: "HKCU\\Run\\Spotify;HKCU\\Run\\Discord" },
+      },
+    ],
+  },
+
+  outdated_driver_winget: {
+    id: "outdated_driver_winget",
+    label: "Outdated App & Driver Anomaly",
+    triggerTitle: "Anomali Perangkat WMI & Paket Aplikasi Usang (Winget)",
+    anomalyMetrics: {
+      cpuPercent: 51,
+      ramUsedGb: 10.6,
+      diskFreeGb: 47.0,
+      healthScore: 68,
+    },
+    tier1Steps: [
+      {
+        phase: "WMI Device Audit",
+        thought: "Mengecek ConfigManagerErrorCode != 0 pada perangkat PnP dan status driver.",
+        toolName: "check_driver_health",
+        toolArgsSummary: "none",
+        toolOutputSummary:
+          "1 adaptor jaringan melaporkan timeout DNS berulang; driver audio/chipset valid.",
+        durationMs: 264,
+      },
+      {
+        phase: "Winget Upgrade Scan",
+        thought: "Memeriksa daftar aplikasi produktivitas yang memiliki pembaruan keamanan/stabilitas.",
+        toolName: "check_winget_packages",
+        toolArgsSummary: "query='upgrade-available'",
+        toolOutputSummary:
+          "2 paket butuh perbaikan/pembaruan: Microsoft.VCRedist.2015+.x64 & Mozilla.Firefox.",
+        durationMs: 390,
+      },
+      {
+        phase: "Event Log Correlation",
+        thought: "Memverifikasi apakah error jaringan tercatat di Windows System Event Log.",
+        toolName: "read_windows_event_logs",
+        toolArgsSummary: "hours=12, level='Error'",
+        toolOutputSummary: "Ditemukan 4 event DNS Client Timeout (ID 1014) di log System.",
+        durationMs: 112,
+      },
+    ],
+    plainSummary:
+      "Koneksi rapat daring sempat tersendat akibat cache DNS bermasalah dan dua komponen runtime aplikasi berada pada versi usang.",
+    rootCause:
+      "Windows Event Log mencatat 4 kali DNS Timeout (Event ID 1014) sementara pemeriksaan winget menemukan runtime C++ dan browser perlu perbaikan/pembaruan.",
+    totalEstimatedSavings: "Perbaikan stabilitas jaringan & 2 paket aplikasi",
+    items: [
+      {
+        id: "drv-flush-dns",
+        title: "Segarkan Cache Jaringan & DNS Resolver Windows",
+        whyRecommended:
+          "Menghapus entri resolusi DNS yang macet tanpa mengubah pengaturan Wi-Fi atau VPN Anda.",
+        riskLevel: "LOW",
+        estimatedImpact: "Pulihkan resolusi DNS (< 1 detik)",
+        reversible: true,
+        reversibilityLabel: "Otomatis Pulih oleh Windows",
+        toolName: "flush_network_and_dns",
+        toolArgs: {},
+      },
+      {
+        id: "drv-repair-vcredist",
+        title: "Perbaiki Runtime Visual C++ Redistributable (winget)",
+        whyRecommended:
+          "Menghilangkan error DLL hilang saat membuka aplikasi editing dan rapat video.",
+        riskLevel: "HIGH",
+        estimatedImpact: "Integritas runtime aplikasi pulih",
+        reversible: true,
+        reversibilityLabel: "Dapat di-Rollback (Restore Point)",
+        toolName: "winget_repair_package",
+        toolArgs: { package_id: "Microsoft.VCRedist.2015+.x64" },
+      },
+    ],
+  },
+};
+
+function nowTimeStr(): string {
+  return new Date().toLocaleTimeString("en-GB", {
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function buildFallbackHistory(): TelemetryPoint[] {
+  const baseRam = [52, 53, 55, 54, 56, 55, 57, 56, 58, 57, 56, 57, 58, 57, 56, 57];
+  const baseCpu = [18, 21, 19, 24, 22, 20, 26, 23, 21, 25, 22, 19, 24, 21, 20, 22];
+  return baseRam.map((ram, idx) => ({
+    label: `-${(15 - idx) * 2}s`,
+    cpuPercent: baseCpu[idx],
+    ramPercent: ram,
+  }));
+}
+
+function isTauriEnvironment(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function loadAppearance(): AppearanceSettings {
+  const fallback: AppearanceSettings = {
+    material: "acrylic",
+    opacity: 68,
+    contrast: "balanced",
+    glassTheme: "light",
+    reduceMotion: false,
+    supportsNativeMica: false,
+  };
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_APPEARANCE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<AppearanceSettings>;
+    return {
+      material:
+        parsed.material === "mica" || parsed.material === "solid" ? parsed.material : "acrylic",
+      opacity:
+        typeof parsed.opacity === "number" ? Math.min(95, Math.max(15, parsed.opacity)) : 68,
+      contrast:
+        parsed.contrast === "soft" || parsed.contrast === "high" ? parsed.contrast : "balanced",
+      glassTheme: parsed.glassTheme === "dark" ? "dark" : "light",
+      reduceMotion: Boolean(parsed.reduceMotion),
+      supportsNativeMica: Boolean(parsed.supportsNativeMica),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function loadDaemonSettings(): DaemonSettings {
+  const fallback: DaemonSettings = {
+    ramThresholdPercent: 85,
+    diskThresholdGb: 10,
+    pollIntervalSecs: 2,
+  };
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_DAEMON_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<DaemonSettings>;
+    return {
+      ramThresholdPercent:
+        typeof parsed.ramThresholdPercent === "number"
+          ? Math.min(98, Math.max(50, parsed.ramThresholdPercent))
+          : 85,
+      diskThresholdGb:
+        typeof parsed.diskThresholdGb === "number"
+          ? Math.min(100, Math.max(2, parsed.diskThresholdGb))
+          : 10,
+      pollIntervalSecs: parsed.pollIntervalSecs === 5 ? 5 : 2,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function applyCssAppearanceTokens(appearance: AppearanceSettings): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.setAttribute("data-glass-theme", appearance.glassTheme);
+
+  const clamped = Math.min(95, Math.max(15, appearance.opacity));
+  const t = (clamped - 15) / 80; // 0.0 at 15%, 1.0 at 95%
+
+  // Map opacity 15..95 proportionally across ALL glass layers so slider feels dramatic
+  let shellAlpha = 0.1 + t * 0.68; // 0.10 .. 0.78
+  if (appearance.material === "solid") {
+    shellAlpha = 0.9 + t * 0.08;
+  } else if (appearance.material === "mica") {
+    shellAlpha = 0.16 + t * 0.64;
+  }
+
+  const contrastDelta: Record<SurfaceContrast, number> = {
+    soft: -0.07,
+    balanced: 0,
+    high: 0.14,
+  };
+  const delta = contrastDelta[appearance.contrast];
+  const lowOpacityBoost = clamped < 45 && appearance.contrast === "high" ? 0.06 : 0;
+
+  const baseCardAlpha = 0.42 + t * 0.53; // 0.42 .. 0.95
+  const cardAlpha = Math.min(0.97, Math.max(0.32, baseCardAlpha + delta + lowOpacityBoost));
+
+  const baseSidebarAlpha = 0.5 + t * 0.46; // 0.50 .. 0.96
+  const sidebarAlpha = Math.min(0.98, Math.max(0.38, baseSidebarAlpha + delta));
+
+  const borderAlpha =
+    appearance.glassTheme === "dark"
+      ? appearance.contrast === "high"
+        ? 0.24
+        : appearance.contrast === "soft"
+          ? 0.1
+          : 0.15
+      : appearance.contrast === "high"
+        ? 0.95
+        : appearance.contrast === "soft"
+          ? 0.52
+          : 0.76;
+
+  root.style.setProperty("--shell-alpha", shellAlpha.toFixed(2));
+  root.style.setProperty("--card-alpha", cardAlpha.toFixed(2));
+  root.style.setProperty("--sidebar-alpha", sidebarAlpha.toFixed(2));
+  root.style.setProperty("--card-border-alpha", String(borderAlpha));
+  root.style.setProperty("--card-blur", appearance.reduceMotion ? "0px" : "14px");
+
+  if (appearance.reduceMotion) {
+    root.classList.add("reduce-motion");
+  } else {
+    root.classList.remove("reduce-motion");
+  }
+}
+
+class AegisBridgeService {
+  private listeners = new Set<(snapshot: AegisStoreSnapshot) => void>();
+  private runToken = 0;
+  private tickerStarted = false;
+  private lastRealTelemetry: SystemTelemetry | null = null;
+  private lastRealHygiene: HygieneBreakdown | null = null;
+
+  private state: AegisStoreSnapshot = {
+    isTauriRuntime: isTauriEnvironment(),
+    appearance: loadAppearance(),
+    daemonSettings: loadDaemonSettings(),
+    privilege: {
+      isAdmin: false,
+      osVersion: "Windows 10/11",
+      computerNameMasked: "WIN-***",
+      supportsNativeMica: false,
+    },
+    topProcesses: [
+      { pid: 4120, name: "chrome.exe", memoryMb: 842.4, cpuPercent: 4.2, isProtected: false },
+      { pid: 8820, name: "Code.exe", memoryMb: 615.0, cpuPercent: 2.1, isProtected: false },
+      { pid: 1120, name: "explorer.exe", memoryMb: 188.5, cpuPercent: 0.4, isProtected: true },
+      { pid: 940, name: "svchost.exe", memoryMb: 142.1, cpuPercent: 0.3, isProtected: true },
+    ],
+    simulationMode: false,
+    offlineMode: false,
+    agentState: "MONITORING",
+    telemetry: {
+      cpuPercent: 22,
+      ramUsedGb: 9.1,
+      ramTotalGb: 16.0,
+      ramPercent: 57,
+      diskFreeGb: 54.2,
+      diskTotalGb: 256.0,
+      diskFreePercent: 21,
+      healthScore: 92,
+      uptimeSeconds: 18_420,
+      daemonStatus: "ACTIVE",
+      history: buildFallbackHistory(),
+      isRealTelemetry: false,
+    },
+    hygiene: {
+      startupScore: 84,
+      startupItemsCount: 4,
+      cacheScore: 78,
+      reclaimableGb: 1.9,
+      healthScore: 92,
+      lastScannedAt: "Baru saja",
+    },
+    activePlan: null,
+    traceEvents: [
+      {
+        id: "boot-1",
+        timestamp: nowTimeStr(),
+        phase: "Daemon Init",
+        state: "MONITORING",
+        thought: "Background daemon aktif memantau CPU, RAM, Disk C:, dan Event Viewer.",
+        status: "INFO",
+      },
+    ],
+    rollbackHistory: [
+      {
+        id: "sess-seed-1",
+        executedAt: "Hari ini, 10:15 WIB",
+        triggerTitle: "Pembersihan Cache Browser & Startup Discord",
+        summaryBeforeAfter: "RAM 78% -> 58% | Disk +2.1 GB bebas",
+        savedRamGb: 2.3,
+        savedDiskGb: 2.1,
+        actionsCount: 2,
+        canRollback: true,
+        rolledBack: false,
+        snapshotId: "snap-8841a",
+      },
+      {
+        id: "sess-seed-2",
+        executedAt: "Kemarin, 19:40 WIB",
+        triggerTitle: "DNS Flush & Profil Daya Balanced",
+        summaryBeforeAfter: "Latensi DNS pulih | Power Plan -> Balanced",
+        savedRamGb: 0.4,
+        savedDiskGb: 0.0,
+        actionsCount: 2,
+        canRollback: false,
+        rolledBack: true,
+        snapshotId: "snap-7730c",
+      },
+    ],
+    activeScenarioLabel: null,
+    statusBanner: null,
+  };
+
+  constructor() {
+    applyCssAppearanceTokens(this.state.appearance);
+  }
+
+  subscribe(listener: (snapshot: AegisStoreSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.getSnapshot());
+    if (!this.state.isTauriRuntime) {
+      this.startBrowserPreviewTicker();
+    }
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  getSnapshot(): AegisStoreSnapshot {
+    return {
+      ...this.state,
+      appearance: { ...this.state.appearance },
+      daemonSettings: { ...this.state.daemonSettings },
+      privilege: { ...this.state.privilege },
+      topProcesses: [...this.state.topProcesses],
+      telemetry: {
+        ...this.state.telemetry,
+        history: [...this.state.telemetry.history],
+      },
+      hygiene: { ...this.state.hygiene },
+      activePlan: this.state.activePlan
+        ? {
+            ...this.state.activePlan,
+            items: this.state.activePlan.items.map((i) => ({ ...i })),
+          }
+        : null,
+      traceEvents: [...this.state.traceEvents],
+      rollbackHistory: [...this.state.rollbackHistory],
+    };
+  }
+
+  private emit() {
+    const snap = this.getSnapshot();
+    this.listeners.forEach((fn) => fn(snap));
+  }
+
+  private pushTrace(event: Omit<TraceEvent, "id" | "timestamp">) {
+    const entry: TraceEvent = {
+      ...event,
+      id: `tr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: nowTimeStr(),
+    };
+    this.state.traceEvents = [entry, ...this.state.traceEvents].slice(0, 80);
+  }
+
+  private applyRealRustSnapshot(payload: RustTelemetryPayload) {
+    const realTelemetry: SystemTelemetry = {
+      cpuPercent: payload.cpuPercent,
+      ramUsedGb: payload.ramUsedGb,
+      ramTotalGb: payload.ramTotalGb,
+      ramPercent: payload.ramPercent,
+      diskFreeGb: payload.diskFreeGb,
+      diskTotalGb: payload.diskTotalGb,
+      diskFreePercent: payload.diskFreePercent,
+      healthScore: payload.healthScore,
+      uptimeSeconds: payload.uptimeSeconds,
+      daemonStatus: this.state.offlineMode ? "OFFLINE_DEGRADED" : "ACTIVE",
+      history:
+        payload.history.length > 0
+          ? payload.history
+          : [{ label: "Now", cpuPercent: payload.cpuPercent, ramPercent: payload.ramPercent }],
+      isRealTelemetry: true,
+    };
+
+    const realHygiene: HygieneBreakdown = {
+      startupScore: payload.hygiene.startupScore,
+      startupItemsCount: payload.hygiene.startupItemsCount,
+      cacheScore: payload.hygiene.cacheScore,
+      reclaimableGb: payload.hygiene.reclaimableGb,
+      healthScore: payload.hygiene.healthScore,
+      lastScannedAt: payload.hygiene.lastScannedAt,
+    };
+
+    this.lastRealTelemetry = realTelemetry;
+    this.lastRealHygiene = realHygiene;
+
+    if (!this.state.simulationMode && this.state.agentState === "MONITORING") {
+      this.state.telemetry = realTelemetry;
+      this.state.hygiene = realHygiene;
+      this.emit();
+    }
+  }
+
+  private startBrowserPreviewTicker() {
+    if (this.tickerStarted || typeof window === "undefined") return;
+    this.tickerStarted = true;
+
+    window.setInterval(() => {
+      if (this.state.simulationMode || this.state.agentState !== "MONITORING") return;
+
+      const cpuJitter = Math.round((Math.random() - 0.48) * 5);
+      const nextCpu = Math.max(8, Math.min(48, this.state.telemetry.cpuPercent + cpuJitter));
+      const ramJitter = (Math.random() - 0.5) * 0.14;
+      const nextRamUsed = Number(
+        Math.max(4.5, Math.min(12.2, this.state.telemetry.ramUsedGb + ramJitter)).toFixed(1),
+      );
+      const nextRamPct = Math.round((nextRamUsed / this.state.telemetry.ramTotalGb) * 100);
+
+      this.state.telemetry = {
+        ...this.state.telemetry,
+        cpuPercent: nextCpu,
+        ramUsedGb: nextRamUsed,
+        ramPercent: nextRamPct,
+        uptimeSeconds: this.state.telemetry.uptimeSeconds + 2,
+        history: [
+          ...this.state.telemetry.history.slice(1),
+          { label: nowTimeStr(), cpuPercent: nextCpu, ramPercent: nextRamPct },
+        ],
+      };
+      this.emit();
+    }, 2500);
+  }
+
+  async initRuntimeListeners(onDeepAuditTrigger: () => void): Promise<UnlistenFn | null> {
+    if (!this.state.isTauriRuntime) return null;
+
+    const unlisteners: UnlistenFn[] = [];
+
+    try {
+      const appliedAppearance = await invoke<RustAppearancePayload>("set_window_appearance", {
+        material: this.state.appearance.material,
+        opacity: this.state.appearance.opacity,
+        contrast: this.state.appearance.contrast,
+        glassTheme: this.state.appearance.glassTheme,
+      });
+      this.state.appearance = {
+        ...this.state.appearance,
+        ...appliedAppearance,
+      };
+      applyCssAppearanceTokens(this.state.appearance);
+
+      await invoke("update_daemon_settings", {
+        pollIntervalSecs: this.state.daemonSettings.pollIntervalSecs,
+        ramThresholdPercent: this.state.daemonSettings.ramThresholdPercent,
+        diskThresholdGb: this.state.daemonSettings.diskThresholdGb,
+      });
+
+      const privilege = await invoke<PrivilegeStatus>("get_privilege_status");
+      this.state.privilege = privilege;
+
+      const initialTelemetry = await invoke<RustTelemetryPayload>("get_live_telemetry");
+      this.applyRealRustSnapshot(initialTelemetry);
+
+      const processes = await invoke<ProcessEntry[]>("get_top_processes", { limit: 6 });
+      this.state.topProcesses = processes;
+
+      const pending = await invoke<boolean>("consume_pending_deep_audit");
+      this.emit();
+      if (pending) {
+        onDeepAuditTrigger();
+      }
+
+      const unlistenAudit = await listen("aegis://trigger-deep-audit", () => {
+        onDeepAuditTrigger();
+      });
+      unlisteners.push(unlistenAudit);
+
+      const unlistenTelemetry = await listen<RustTelemetryPayload>(
+        "aegis://telemetry-update",
+        (event) => {
+          this.applyRealRustSnapshot(event.payload);
+        },
+      );
+      unlisteners.push(unlistenTelemetry);
+
+      return () => {
+        unlisteners.forEach((fn) => fn());
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async setAppearance(next: Partial<AppearanceSettings>): Promise<void> {
+    const merged: AppearanceSettings = {
+      ...this.state.appearance,
+      ...next,
+      opacity: Math.min(95, Math.max(15, next.opacity ?? this.state.appearance.opacity)),
+    };
+
+    this.state.appearance = merged;
+    applyCssAppearanceTokens(merged);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(STORAGE_APPEARANCE_KEY, JSON.stringify(merged));
+    }
+    this.emit();
+
+    if (this.state.isTauriRuntime) {
+      try {
+        const applied = await invoke<RustAppearancePayload>("set_window_appearance", {
+          material: merged.material,
+          opacity: merged.opacity,
+          contrast: merged.contrast,
+          glassTheme: merged.glassTheme,
+        });
+        this.state.appearance = {
+          ...merged,
+          ...applied,
+        };
+        applyCssAppearanceTokens(this.state.appearance);
+        this.emit();
+      } catch {
+        // Keep local appearance tokens cleanly
+      }
+    }
+  }
+
+  async updateDaemonSettings(next: Partial<DaemonSettings>): Promise<void> {
+    const merged: DaemonSettings = {
+      ...this.state.daemonSettings,
+      ...next,
+    };
+    this.state.daemonSettings = merged;
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(STORAGE_DAEMON_KEY, JSON.stringify(merged));
+    }
+    this.emit();
+
+    if (this.state.isTauriRuntime) {
+      try {
+        await invoke("update_daemon_settings", {
+          pollIntervalSecs: merged.pollIntervalSecs,
+          ramThresholdPercent: merged.ramThresholdPercent,
+          diskThresholdGb: merged.diskThresholdGb,
+        });
+      } catch {
+        // Ignore gracefully
+      }
+    }
+  }
+
+  async getTopProcesses(limit = 6): Promise<ProcessEntry[]> {
+    if (this.state.isTauriRuntime) {
+      try {
+        const processes = await invoke<ProcessEntry[]>("get_top_processes", { limit });
+        this.state.topProcesses = processes;
+        this.emit();
+        return processes;
+      } catch {
+        return this.state.topProcesses;
+      }
+    }
+    return this.state.topProcesses.slice(0, limit);
+  }
+
+  async restartAsAdmin(): Promise<void> {
+    if (!this.state.isTauriRuntime) {
+      this.state.statusBanner =
+        "Elevasi Administrator UAC hanya tersedia saat aplikasi dijalankan di desktop Windows.";
+      this.emit();
+      return;
+    }
+
+    try {
+      await invoke("restart_as_admin");
+    } catch (err) {
+      this.state.statusBanner = typeof err === "string" ? err : "Gagal meminta elevasi Administrator.";
+      this.emit();
+    }
+  }
+
+  async minimizeWindow(): Promise<void> {
+    if (this.state.isTauriRuntime) {
+      await getCurrentWindow().minimize();
+    }
+  }
+
+  async toggleMaximizeWindow(): Promise<void> {
+    if (this.state.isTauriRuntime) {
+      await getCurrentWindow().toggleMaximize();
+    }
+  }
+
+  async closeToTray(): Promise<void> {
+    if (this.state.isTauriRuntime) {
+      await invoke("close_to_tray");
+    } else {
+      this.state.statusBanner =
+        "Mode Preview: di desktop Windows, tombol ini menutup WebView ke System Tray untuk hemat RAM.";
+      this.emit();
+    }
+  }
+
+  setSimulationMode(enabled: boolean): void {
+    this.state.simulationMode = enabled;
+    if (!enabled) {
+      this.state.activeScenarioLabel = null;
+      if (this.state.agentState === "MONITORING" && this.lastRealTelemetry) {
+        this.state.telemetry = this.lastRealTelemetry;
+      }
+      if (this.state.agentState === "MONITORING" && this.lastRealHygiene) {
+        this.state.hygiene = this.lastRealHygiene;
+      }
+    }
+    this.pushTrace({
+      phase: "Simulation Mode",
+      state: this.state.agentState,
+      thought: enabled
+        ? "Judge Simulation Mode diaktifkan (skenario demo aman tanpa mutasi OS produksi)."
+        : "Judge Simulation Mode dimatikan; kembali menampilkan telemetri Windows nyata.",
+      status: "INFO",
+    });
+    this.emit();
+  }
+
+  setOfflineMode(offline: boolean): void {
+    this.state.offlineMode = offline;
+    this.state.telemetry = {
+      ...this.state.telemetry,
+      daemonStatus: offline ? "OFFLINE_DEGRADED" : "ACTIVE",
+    };
+    this.pushTrace({
+      phase: "Network State",
+      state: this.state.agentState,
+      thought: offline
+        ? "Offline — AI Analysis Paused. Pemantauan & rollback lokal tetap beroperasi normal."
+        : "Koneksi pulih — analisis AI kembali siap.",
+      status: offline ? "WARNING" : "SUCCESS",
+    });
+    this.emit();
+  }
+
+  clearBanner(): void {
+    this.state.statusBanner = null;
+    this.emit();
+  }
+
+  async runQuickScan(): Promise<void> {
+    if (this.state.isTauriRuntime && !this.state.simulationMode) {
+      try {
+        const refreshed = await invoke<RustTelemetryPayload>("refresh_hygiene_scan");
+        this.applyRealRustSnapshot(refreshed);
+        const processes = await invoke<ProcessEntry[]>("get_top_processes", { limit: 6 });
+        this.state.topProcesses = processes;
+      } catch {
+        // Continue gracefully
+      }
+    } else {
+      this.state.hygiene = {
+        ...this.state.hygiene,
+        lastScannedAt: nowTimeStr(),
+      };
+    }
+
+    this.pushTrace({
+      phase: "Quick Hygiene Scan",
+      state: this.state.agentState,
+      thought: "Pemindaian cepat Tier-1 selesai tanpa mutasi sistem.",
+      toolName: "scan_reclaimable_cache",
+      toolTier: "TIER_1",
+      toolArgsSummary: "none",
+      toolOutputSummary: `${this.state.hygiene.reclaimableGb} GB cache aman, ${this.state.hygiene.startupItemsCount} startup items.`,
+      durationMs: 63,
+      status: "SUCCESS",
+    });
+    this.emit();
+  }
+
+  async triggerScenario(scenarioId: SimulationScenarioId): Promise<void> {
+    if (this.state.offlineMode) {
+      this.state.statusBanner =
+        "Offline — Analisis AI dijeda. Matikan Simulate Offline Mode di Settings untuk melanjutkan.";
+      this.pushTrace({
+        phase: "Offline Guard",
+        state: this.state.agentState,
+        thought: "Analisis AI dibatalkan karena status Offline — AI Analysis Paused.",
+        status: "WARNING",
+      });
+      this.emit();
+      return;
+    }
+
+    const blueprint = SCENARIO_BLUEPRINTS[scenarioId];
+    const token = ++this.runToken;
+
+    this.state.simulationMode = true;
+    this.state.activeScenarioLabel = blueprint.label;
+    this.state.activePlan = null;
+    this.state.statusBanner = null;
+    this.state.agentState = "TRIGGERED";
+
+    const nextRamPct = Math.round(
+      (blueprint.anomalyMetrics.ramUsedGb / Math.max(1, this.state.telemetry.ramTotalGb)) * 100,
+    );
+    this.state.telemetry = {
+      ...this.state.telemetry,
+      cpuPercent: blueprint.anomalyMetrics.cpuPercent,
+      ramUsedGb: blueprint.anomalyMetrics.ramUsedGb,
+      ramPercent: Math.min(99, nextRamPct),
+      diskFreeGb: blueprint.anomalyMetrics.diskFreeGb,
+      diskFreePercent: Math.round(
+        (blueprint.anomalyMetrics.diskFreeGb / Math.max(1, this.state.telemetry.diskTotalGb)) * 100,
+      ),
+      healthScore: blueprint.anomalyMetrics.healthScore,
+      isRealTelemetry: false,
+      history: [
+        ...this.state.telemetry.history.slice(1),
+        {
+          label: "Alert",
+          cpuPercent: blueprint.anomalyMetrics.cpuPercent,
+          ramPercent: Math.min(99, nextRamPct),
+        },
+      ],
+    };
+
+    this.pushTrace({
+      phase: "2. TRIGGER",
+      state: "TRIGGERED",
+      thought: `Anomali terdeteksi: ${blueprint.triggerTitle}`,
+      status: "WARNING",
+    });
+    this.emit();
+
+    await sleep(340);
+    if (this.runToken !== token) return;
+
+    this.state.agentState = "DIAGNOSING";
+    this.pushTrace({
+      phase: "3. INVESTIGATE",
+      state: "DIAGNOSING",
+      thought: "Memecah investigasi menjadi sub-tugas Tier-1 Read-Only secara otonom.",
+      status: "RUNNING",
+    });
+    this.emit();
+
+    for (const step of blueprint.tier1Steps) {
+      await sleep(380);
+      if (this.runToken !== token) return;
+      this.pushTrace({
+        phase: step.phase,
+        state: "DIAGNOSING",
+        thought: step.thought,
+        toolName: step.toolName,
+        toolTier: "TIER_1",
+        toolArgsSummary: step.toolArgsSummary,
+        toolOutputSummary: step.toolOutputSummary,
+        durationMs: step.durationMs,
+        status: "SUCCESS",
+      });
+      this.emit();
+    }
+
+    await sleep(320);
+    if (this.runToken !== token) return;
+
+    this.state.agentState = "PLANNING";
+    this.pushTrace({
+      phase: "4. SYNTHESIZE",
+      state: "PLANNING",
+      thought:
+        "Mengorelasikan hasil tool -> menerjemahkan ke Bahasa Awam -> menyusun JSON Action Plan via Xkiro.",
+      status: "RUNNING",
+    });
+    this.emit();
+
+    await sleep(340);
+    if (this.runToken !== token) return;
+
+    const plan: ActionPlan = {
+      id: `plan-${Date.now().toString(36)}`,
+      scenarioId,
+      createdAt: nowTimeStr(),
+      triggerTitle: blueprint.triggerTitle,
+      plainSummary: blueprint.plainSummary,
+      rootCause: blueprint.rootCause,
+      totalEstimatedSavings: blueprint.totalEstimatedSavings,
+      autoSnapshotReady: true,
+      items: blueprint.items.map((item) => ({
+        ...item,
+        selected: true,
+        status: "PENDING",
+      })),
+    };
+
+    this.state.activePlan = plan;
+    this.state.agentState = "AWAITING_HUMAN_APPROVAL";
+    this.pushTrace({
+      phase: "5. HITL GATE",
+      state: "AWAITING_HUMAN_APPROVAL",
+      thought:
+        "BERHENTI TOTAL: Menunggu persetujuan manusia. Tidak ada Tier-2 tool yang berjalan tanpa approval_token.",
+      status: "GATE",
+    });
+    this.emit();
+  }
+
+  runDeepAudit(): Promise<void> {
+    return this.triggerScenario("ram_bottleneck_bloat");
+  }
+
+  togglePlanItem(itemId: string): void {
+    if (!this.state.activePlan || this.state.agentState !== "AWAITING_HUMAN_APPROVAL") return;
+    this.state.activePlan = {
+      ...this.state.activePlan,
+      items: this.state.activePlan.items.map((item) =>
+        item.id === itemId ? { ...item, selected: !item.selected } : item,
+      ),
+    };
+    this.emit();
+  }
+
+  rejectPlan(): void {
+    if (!this.state.activePlan) return;
+    this.runToken++;
+    this.pushTrace({
+      phase: "HITL Rejected",
+      state: "MONITORING",
+      thought: "Pengguna menolak Action Plan. Tidak ada mutasi sistem yang dijalankan.",
+      status: "WARNING",
+    });
+    this.state.activePlan = null;
+    this.state.activeScenarioLabel = null;
+    this.state.simulationMode = false;
+    this.state.agentState = "MONITORING";
+    if (this.lastRealTelemetry) this.state.telemetry = this.lastRealTelemetry;
+    if (this.lastRealHygiene) this.state.hygiene = this.lastRealHygiene;
+    this.emit();
+  }
+
+  async approveAndExecute(): Promise<void> {
+    const plan = this.state.activePlan;
+    if (!plan || this.state.agentState !== "AWAITING_HUMAN_APPROVAL") return;
+
+    const selectedItems = plan.items.filter((item) => item.selected);
+    if (selectedItems.length === 0) return;
+
+    const token = ++this.runToken;
+    const approvalToken = `hitl_${Math.random().toString(36).slice(2, 10)}`;
+    const snapshotId = `snap-${Math.random().toString(36).slice(2, 7)}`;
+
+    const ramBeforePercent = this.state.telemetry.ramPercent;
+    const ramBeforeGb = this.state.telemetry.ramUsedGb;
+    const diskBeforeFreeGb = this.state.telemetry.diskFreeGb;
+    const healthBefore = this.state.telemetry.healthScore;
+
+    this.state.agentState = "SNAPSHOTTING";
+    this.state.activePlan = {
+      ...plan,
+      approvalToken,
+      items: plan.items.map((item) => ({
+        ...item,
+        status: item.selected ? "PENDING" : "SKIPPED",
+      })),
+    };
+    this.pushTrace({
+      phase: "6a. SNAPSHOTTING",
+      state: "SNAPSHOTTING",
+      thought: `Approval token '${approvalToken}' diterbitkan. Menyimpan snapshot '${snapshotId}' ke SQLite lokal.`,
+      status: "INFO",
+    });
+    this.emit();
+
+    await sleep(380);
+    if (this.runToken !== token) return;
+
+    this.state.agentState = "EXECUTING";
+    for (const item of selectedItems) {
+      if (this.runToken !== token) return;
+      this.state.activePlan = {
+        ...this.state.activePlan!,
+        items: this.state.activePlan!.items.map((entry) =>
+          entry.id === item.id ? { ...entry, status: "EXECUTING" } : entry,
+        ),
+      };
+      this.emit();
+
+      await sleep(420);
+      if (this.runToken !== token) return;
+
+      this.state.activePlan = {
+        ...this.state.activePlan!,
+        items: this.state.activePlan!.items.map((entry) =>
+          entry.id === item.id ? { ...entry, status: "DONE" } : entry,
+        ),
+      };
+      this.pushTrace({
+        phase: "6b. EXECUTING",
+        state: "EXECUTING",
+        thought: `Menjalankan Tier-2 tool tervalidasi dengan token '${approvalToken}'.`,
+        toolName: item.toolName,
+        toolTier: "TIER_2",
+        toolArgsSummary: JSON.stringify(item.toolArgs),
+        toolOutputSummary: `Exit 0 — ${item.estimatedImpact}`,
+        durationMs: 180 + Math.floor(Math.random() * 140),
+        status: "SUCCESS",
+      });
+      this.emit();
+    }
+
+    await sleep(340);
+    if (this.runToken !== token) return;
+
+    this.state.agentState = "VERIFYING";
+    const ramSavedGb = selectedItems.some((i) => i.id.includes("ram")) ? 2.9 : 0.8;
+    const diskSavedGb = selectedItems.some((i) => i.toolName === "clean_temp_cache")
+      ? plan.scenarioId === "app_crash_0xc0000005"
+        ? 1.8
+        : 3.4
+      : 0.0;
+
+    const ramAfterGb = Number(Math.max(5.2, ramBeforeGb - ramSavedGb).toFixed(1));
+    const ramAfterPercent = Math.round(
+      (ramAfterGb / Math.max(1, this.state.telemetry.ramTotalGb)) * 100,
+    );
+    const diskAfterFreeGb = Number((diskBeforeFreeGb + diskSavedGb).toFixed(1));
+    const healthAfter = Math.min(97, healthBefore + 31);
+
+    this.pushTrace({
+      phase: "6c. VERIFYING",
+      state: "VERIFYING",
+      thought: "Memanggil ulang Tier-1 telemetry untuk memverifikasi kondisi Before vs After.",
+      toolName: "get_system_telemetry",
+      toolTier: "TIER_1",
+      toolArgsSummary: "none",
+      toolOutputSummary: `RAM ${ramBeforePercent}% -> ${ramAfterPercent}% | Disk +${diskSavedGb} GB | Health ${healthBefore} -> ${healthAfter}`,
+      durationMs: 52,
+      status: "SUCCESS",
+    });
+
+    this.state.telemetry = {
+      ...this.state.telemetry,
+      cpuPercent: 19,
+      ramUsedGb: ramAfterGb,
+      ramPercent: ramAfterPercent,
+      diskFreeGb: diskAfterFreeGb,
+      diskFreePercent: Math.round(
+        (diskAfterFreeGb / Math.max(1, this.state.telemetry.diskTotalGb)) * 100,
+      ),
+      healthScore: healthAfter,
+      history: [
+        ...this.state.telemetry.history.slice(1),
+        { label: "Fixed", cpuPercent: 19, ramPercent: ramAfterPercent },
+      ],
+    };
+
+    this.state.hygiene = {
+      startupScore: 95,
+      startupItemsCount: 2,
+      cacheScore: 96,
+      reclaimableGb: 0.2,
+      healthScore: healthAfter,
+      lastScannedAt: nowTimeStr(),
+    };
+
+    const comparison = {
+      ramBeforePercent,
+      ramAfterPercent,
+      ramSavedGb,
+      diskBeforeFreeGb,
+      diskAfterFreeGb,
+      diskSavedGb,
+      healthBefore,
+      healthAfter,
+      verificationNote:
+        "Verifikasi pasca-eksekusi lulus. Tidak ada error baru pada Windows Event Log.",
+    };
+
+    this.state.activePlan = {
+      ...this.state.activePlan!,
+      beforeAfter: comparison,
+    };
+
+    const hasReversible = selectedItems.some((item) => item.reversible);
+    const session: RollbackSession = {
+      id: `sess-${Date.now().toString(36)}`,
+      executedAt: `Hari ini, ${nowTimeStr()}`,
+      triggerTitle: plan.triggerTitle,
+      summaryBeforeAfter: `RAM ${ramBeforePercent}% -> ${ramAfterPercent}% | Disk +${diskSavedGb} GB | Skor ${healthBefore} -> ${healthAfter}`,
+      savedRamGb: ramSavedGb,
+      savedDiskGb: diskSavedGb,
+      actionsCount: selectedItems.length,
+      canRollback: hasReversible,
+      rolledBack: false,
+      snapshotId,
+    };
+
+    this.state.rollbackHistory = [session, ...this.state.rollbackHistory];
+    this.state.agentState = "COMPLETED";
+    this.pushTrace({
+      phase: "6d. COMPLETED",
+      state: "COMPLETED",
+      thought: `Pemulihan selesai & dicatat ke audit log. Snapshot '${snapshotId}' tersedia untuk one-click rollback.`,
+      status: "SUCCESS",
+    });
+    this.emit();
+  }
+
+  rollbackSession(sessionId: string): void {
+    const target = this.state.rollbackHistory.find((s) => s.id === sessionId);
+    if (!target || !target.canRollback || target.rolledBack) return;
+
+    this.state.rollbackHistory = this.state.rollbackHistory.map((s) =>
+      s.id === sessionId ? { ...s, rolledBack: true, canRollback: false } : s,
+    );
+
+    if (this.state.activePlan) {
+      this.state.activePlan = {
+        ...this.state.activePlan,
+        items: this.state.activePlan.items.map((item) =>
+          item.reversible && item.status === "DONE"
+            ? { ...item, status: "ROLLED_BACK" }
+            : item,
+        ),
+      };
+    }
+
+    this.state.agentState = "ROLLED_BACK";
+    this.pushTrace({
+      phase: "ROLLBACK",
+      state: "ROLLED_BACK",
+      thought: `Snapshot '${target.snapshotId}' dipulihkan. Konfigurasi kembali ke kondisi awal.`,
+      status: "ROLLED_BACK",
+    });
+    this.emit();
+  }
+
+  returnToMonitoring(): void {
+    this.state.agentState = "MONITORING";
+    this.state.activeScenarioLabel = null;
+    this.state.simulationMode = false;
+    if (this.lastRealTelemetry) this.state.telemetry = this.lastRealTelemetry;
+    if (this.lastRealHygiene) this.state.hygiene = this.lastRealHygiene;
+    this.emit();
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+export const aegisBridge = new AegisBridgeService();

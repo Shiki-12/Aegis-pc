@@ -1,45 +1,396 @@
-import { Activity, Cpu, HardDrive } from "lucide-react";
-import type { AgentState } from "../types/agent";
+import { useState } from "react";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Cpu,
+  FlaskConical,
+  Gauge,
+  HardDrive,
+  Plus,
+  Sparkles,
+  Wrench,
+  X,
+} from "lucide-react";
+import type {
+  AgentState,
+  HygieneBreakdown,
+  RollbackSession,
+  SimulationScenarioId,
+  SystemTelemetry,
+} from "../types/agent";
+import { HygieneRingsChart } from "./charts/HygieneRingsChart";
+import { MiniProgressRing } from "./charts/MiniProgressRing";
+import { TelemetrySplineChart } from "./charts/TelemetrySplineChart";
+import { ProcessInspectorPopover } from "./ProcessInspectorPopover";
 
 interface HealthDashboardProps {
   agentState: AgentState;
+  telemetry: SystemTelemetry;
+  hygiene: HygieneBreakdown;
+  rollbackHistory: RollbackSession[];
+  onRunDeepAudit: () => void;
+  onRunQuickScan: () => void;
+  onTriggerScenario: (scenarioId: SimulationScenarioId) => void;
+  onOpenRollback: () => void;
+  onOpenActionPlan: () => void;
 }
 
-export function HealthDashboard({ agentState }: HealthDashboardProps) {
+const QUICK_ACTIONS: Array<{
+  title: string;
+  subtitle: string;
+  scenarioId: SimulationScenarioId;
+  icon: typeof Gauge;
+}> = [
+  {
+    title: "Laptop Terasa Lambat",
+    subtitle: "Periksa proses berat dan aplikasi startup",
+    scenarioId: "ram_bottleneck_bloat",
+    icon: Gauge,
+  },
+  {
+    title: "Aplikasi Baru Saja Crash",
+    subtitle: "Telusuri akar masalah dari catatan sistem",
+    scenarioId: "app_crash_0xc0000005",
+    icon: AlertTriangle,
+  },
+  {
+    title: "Cek Driver & Update",
+    subtitle: "Periksa pembaruan aplikasi dan perangkat",
+    scenarioId: "outdated_driver_winget",
+    icon: Wrench,
+  },
+];
+
+const SIMULATION_SCENARIOS: Array<{
+  id: SimulationScenarioId;
+  title: string;
+  description: string;
+}> = [
+  {
+    id: "app_crash_0xc0000005",
+    title: "App Crash 0xc0000005",
+    description: "Simulasi crash Figma, cache shader korup 1.8 GB, dan pembaruan aplikasi.",
+  },
+  {
+    id: "ram_bottleneck_bloat",
+    title: "RAM Bottleneck & Startup Bloat",
+    description: "Simulasi memori 89%, aplikasi startup berat, dan 3.4 GB berkas sementara.",
+  },
+  {
+    id: "outdated_driver_winget",
+    title: "Outdated App & Network Anomaly",
+    description: "Simulasi timeout DNS berulang dan perbaikan paket runtime sistem.",
+  },
+];
+
+export function HealthDashboard({
+  agentState,
+  telemetry,
+  hygiene,
+  rollbackHistory,
+  onRunDeepAudit,
+  onRunQuickScan,
+  onTriggerScenario,
+  onOpenRollback,
+  onOpenActionPlan,
+}: HealthDashboardProps) {
+  const [simModalOpen, setSimModalOpen] = useState(false);
+  const [inspectorMetric, setInspectorMetric] = useState<"cpu" | "ram" | null>(null);
+
+  const isBusy =
+    agentState === "TRIGGERED" ||
+    agentState === "DIAGNOSING" ||
+    agentState === "PLANNING" ||
+    agentState === "SNAPSHOTTING" ||
+    agentState === "EXECUTING" ||
+    agentState === "VERIFYING";
+
+  const healthMessage =
+    telemetry.healthScore >= 85
+      ? "Performa perangkat stabil dan ruang sistem terjaga."
+      : telemetry.healthScore >= 65
+        ? "Beban sumber daya meningkat — pertimbangkan audit ringan."
+        : "Anomali terdeteksi — rencana pemulihan siap disusun.";
+
+  const recentThree = rollbackHistory.slice(0, 3);
+  const recentGridClass =
+    recentThree.length <= 2
+      ? "grid grid-cols-1 gap-3.5 md:grid-cols-2"
+      : "grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3";
+
   return (
-    <section className="space-y-4">
-      <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-        <div className="flex items-center gap-3">
-          <Activity className="h-5 w-5 text-emerald-400" />
-          <div>
-            <h2 className="text-base font-semibold text-slate-100">Health Dashboard</h2>
-            <p className="text-xs text-slate-400">
-              Placeholder view — Native daemon telemetry &amp; Windows Event Log stream
-            </p>
+    <div className="flex flex-col gap-5 pb-6">
+      {agentState === "AWAITING_HUMAN_APPROVAL" && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-amber-500/35 bg-amber-500/14 px-4 py-2.5">
+          <div className="flex items-center gap-2.5 text-xs font-medium text-amber-700">
+            <Sparkles className="h-4 w-4 shrink-0" />
+            <span>Rencana pemulihan menunggu persetujuan Anda sebelum dieksekusi.</span>
           </div>
+          <button
+            type="button"
+            onClick={onOpenActionPlan}
+            className="inline-flex items-center gap-1 rounded-full bg-[#141416] px-3 py-1 text-xs font-semibold text-white transition hover:bg-zinc-800"
+          >
+            Tinjau Plan
+            <ArrowUpRight className="h-3.5 w-3.5" />
+          </button>
         </div>
-        <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300">
-          State: {agentState}
-        </span>
+      )}
+
+      {/* Level 1 + Level 2 Bento Row */}
+      <div className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-2 xl:grid-cols-12">
+        {/* Level 1: Primary Focal Point Obsidian Card */}
+        <section className="aegis-obsidian flex flex-col justify-between rounded-[24px] p-5 md:col-span-2 xl:col-span-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-medium tracking-wider text-zinc-400 uppercase">
+                PC Health Score
+              </p>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-[56px] leading-none font-light tracking-tight text-white tabular-nums">
+                  {telemetry.healthScore}
+                </span>
+                <span className="text-xs font-medium text-zinc-400">/ 100</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={onRunDeepAudit}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-[#141416] shadow-sm transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Run Deep Audit
+            </button>
+          </div>
+
+          <p className="my-4 text-xs leading-relaxed text-zinc-300">{healthMessage}</p>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setInspectorMetric("cpu")}
+              title="Klik untuk melihat proses CPU tertinggi"
+              className="min-w-0 rounded-2xl bg-[#E4E4E7] px-3 py-2.5 text-left text-[#141416] transition hover:-translate-y-0.5 hover:bg-white"
+            >
+              <div className="flex items-center gap-1 text-[10px] font-semibold text-zinc-600">
+                <Cpu className="h-3 w-3 shrink-0" />
+                CPU
+              </div>
+              <p className="mt-1 text-base font-semibold tabular-nums xl:text-lg">
+                {telemetry.cpuPercent}%
+              </p>
+              <span className="block truncate text-[11px] opacity-70">Lihat proses</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setInspectorMetric("ram")}
+              title="Klik untuk melihat proses RAM tertinggi"
+              className="min-w-0 rounded-2xl bg-[#E4E4E7] px-3 py-2.5 text-left text-[#141416] transition hover:-translate-y-0.5 hover:bg-white"
+            >
+              <div className="flex items-center gap-1 text-[10px] font-semibold text-zinc-600">
+                <Gauge className="h-3 w-3 shrink-0" />
+                RAM
+              </div>
+              <p className="mt-1 text-base font-semibold tabular-nums xl:text-lg">
+                {telemetry.ramPercent}%
+              </p>
+              <span className="block truncate text-[11px] tabular-nums opacity-75">
+                {telemetry.ramUsedGb}/{telemetry.ramTotalGb}G
+              </span>
+            </button>
+
+            <div className="min-w-0 rounded-2xl bg-[#E4E4E7] px-3 py-2.5 text-[#141416]">
+              <div className="flex items-center gap-1 text-[10px] font-semibold text-zinc-600">
+                <HardDrive className="h-3 w-3 shrink-0" />
+                Disk C:
+              </div>
+              <p className="mt-1 text-base font-semibold tabular-nums xl:text-lg">
+                {telemetry.diskFreeGb}G
+              </p>
+              <span className="block truncate text-[11px] tabular-nums opacity-75">
+                {telemetry.diskFreePercent}% bebas
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Level 2: Live Telemetry Adaptive Spline */}
+        <section className="aegis-card flex flex-col justify-between rounded-[24px] p-5 md:col-span-1 xl:col-span-4">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h2 className="aegis-text-primary text-sm font-semibold">Live Telemetry</h2>
+            <span className="aegis-text-muted text-[11px] font-medium">
+              {telemetry.isRealTelemetry ? "Windows Live" : "Simulasi"}
+            </span>
+          </div>
+          <TelemetrySplineChart points={telemetry.history} />
+        </section>
+
+        {/* Level 2: System Hygiene Radial Rings (@container anti-clipping) */}
+        <section className="aegis-card @container flex flex-col justify-between rounded-[24px] p-5 md:col-span-1 xl:col-span-3">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h2 className="aegis-text-primary truncate text-sm font-semibold">System Hygiene</h2>
+            <button
+              type="button"
+              onClick={onRunQuickScan}
+              className="shrink-0 rounded-full bg-[#141416] px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-zinc-800"
+            >
+              Scan
+            </button>
+          </div>
+          <HygieneRingsChart
+            startupScore={hygiene.startupScore}
+            cacheScore={hygiene.cacheScore}
+            healthScore={hygiene.healthScore}
+          />
+        </section>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-          <div className="flex items-center gap-2 text-sm font-medium text-slate-300">
-            <Cpu className="h-4 w-4 text-sky-400" />
-            <span>CPU &amp; Memory Telemetry</span>
-          </div>
-          <p className="mt-2 text-xs text-slate-500">Awaiting Rust sysinfo daemon integration.</p>
+      {/* Level 3: Quick Actions */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="aegis-glass-label text-xs font-semibold tracking-wider uppercase">
+            Periksa Gejala Cepat
+          </h2>
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => setSimModalOpen(true)}
+            className="aegis-glass-label inline-flex items-center gap-1.5 text-xs font-medium transition hover:opacity-80 disabled:opacity-50"
+          >
+            <FlaskConical className="h-3.5 w-3.5" />
+            Simulasi Juri
+          </button>
         </div>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-          <div className="flex items-center gap-2 text-sm font-medium text-slate-300">
-            <HardDrive className="h-4 w-4 text-amber-400" />
-            <span>Storage &amp; Win32 Event Log</span>
-          </div>
-          <p className="mt-2 text-xs text-slate-500">Awaiting Windows EventLog reader integration.</p>
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+          {QUICK_ACTIONS.map((action) => {
+            const Icon = action.icon;
+            return (
+              <button
+                key={action.scenarioId}
+                type="button"
+                disabled={isBusy}
+                onClick={() => onTriggerScenario(action.scenarioId)}
+                className="aegis-card group flex items-start gap-3.5 rounded-[22px] p-4 text-left transition-all duration-200 hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <span className="aegis-subtle-surface aegis-text-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl transition group-hover:bg-[#141416] group-hover:text-white">
+                  <Icon className="h-4.5 w-4.5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="aegis-text-primary text-sm font-semibold">{action.title}</p>
+                  <p className="aegis-text-muted mt-1 text-xs leading-relaxed">
+                    {action.subtitle}
+                  </p>
+                </div>
+              </button>
+            );
+          })}
         </div>
-      </div>
-    </section>
+      </section>
+
+      {/* Level 3: Recent Sessions */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="aegis-glass-label text-xs font-semibold tracking-wider uppercase">
+            Recent Sessions
+          </h2>
+          <button
+            type="button"
+            onClick={onOpenRollback}
+            className="aegis-glass-label inline-flex items-center gap-1 text-xs font-medium hover:underline"
+          >
+            Semua Riwayat
+            <ArrowUpRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <div className={recentGridClass}>
+          {recentThree.map((session) => {
+            const impactPercent = session.rolledBack
+              ? 35
+              : Math.min(98, 68 + session.actionsCount * 10);
+            return (
+              <button
+                key={session.id}
+                type="button"
+                onClick={onOpenRollback}
+                className="aegis-obsidian flex items-center justify-between gap-3 rounded-[22px] px-4 py-3.5 text-left transition hover:opacity-95"
+              >
+                <div className="min-w-0">
+                  <p className="text-[10px] font-medium text-zinc-400">{session.executedAt}</p>
+                  <p className="mt-0.5 truncate text-xs font-semibold text-white">
+                    {session.triggerTitle}
+                  </p>
+                  <p className="mt-0.5 truncate text-[11px] text-zinc-400">
+                    {session.summaryBeforeAfter}
+                  </p>
+                </div>
+                <MiniProgressRing
+                  percent={impactPercent}
+                  label={session.rolledBack ? "Undo" : `${session.actionsCount}x`}
+                />
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <ProcessInspectorPopover
+        open={inspectorMetric !== null}
+        focusMetric={inspectorMetric ?? "ram"}
+        onClose={() => setInspectorMetric(null)}
+      />
+
+      {/* Judge Simulation Scenario Picker Modal */}
+      {simModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm"
+          onClick={() => setSimModalOpen(false)}
+        >
+          <div
+            className="aegis-sticky-glass w-full max-w-lg rounded-[24px] p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="aegis-text-muted text-[11px] font-semibold tracking-wider uppercase">
+                  Judge Simulation Mode
+                </p>
+                <h3 className="aegis-text-primary mt-0.5 text-base font-bold">
+                  Pilih Skenario Anomali Windows
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSimModalOpen(false)}
+                className="aegis-subtle-surface aegis-text-secondary rounded-full p-1.5"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-2.5">
+              {SIMULATION_SCENARIOS.map((sc) => (
+                <button
+                  key={sc.id}
+                  type="button"
+                  onClick={() => {
+                    setSimModalOpen(false);
+                    onTriggerScenario(sc.id);
+                  }}
+                  className="aegis-subtle-surface w-full rounded-2xl p-3.5 text-left transition hover:border-zinc-500/40"
+                >
+                  <p className="aegis-text-primary text-xs font-bold">{sc.title}</p>
+                  <p className="aegis-text-muted mt-1 text-[11px]">{sc.description}</p>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

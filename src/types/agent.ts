@@ -1,49 +1,173 @@
-/**
- * Placeholder types for AegisPC Agent State Machine & Tauri IPC Tool Calling.
- * Business logic will be implemented in subsequent milestones.
- */
-
 export type AgentState =
-  | "IDLE"
+  | "MONITORING"
+  | "TRIGGERED"
   | "DIAGNOSING"
   | "PLANNING"
-  | "AWAITING_APPROVAL"
+  | "AWAITING_HUMAN_APPROVAL"
+  | "SNAPSHOTTING"
   | "EXECUTING"
   | "VERIFYING"
-  | "ROLLED_BACK"
-  | "ERROR";
+  | "COMPLETED"
+  | "ROLLED_BACK";
 
-export type ToolTier = "TIER1_READONLY" | "TIER2_MUTATING";
+export type WindowMaterial = "acrylic" | "mica" | "solid";
 
-export interface TelemetrySnapshot {
-  timestamp: string;
-  cpuUsagePercent: number;
-  memoryUsedMb: number;
-  memoryTotalMb: number;
-  simulationMode: boolean;
+export type SurfaceContrast = "soft" | "balanced" | "high";
+
+export type GlassTheme = "light" | "dark";
+
+export type ActiveView = "health" | "plan" | "trace" | "rollback" | "settings";
+
+export type DaemonStatusMode = "ACTIVE" | "IDLE" | "OFFLINE_DEGRADED";
+
+export type RiskLevel = "LOW" | "MEDIUM" | "HIGH";
+
+export type SimulationScenarioId =
+  | "app_crash_0xc0000005"
+  | "ram_bottleneck_bloat"
+  | "outdated_driver_winget";
+
+export interface AppearanceSettings {
+  material: WindowMaterial;
+  opacity: number;
+  contrast: SurfaceContrast;
+  glassTheme: GlassTheme;
+  reduceMotion: boolean;
+  supportsNativeMica: boolean;
 }
 
-export interface ToolCallTrace {
+export interface DaemonSettings {
+  ramThresholdPercent: number;
+  diskThresholdGb: number;
+  pollIntervalSecs: 2 | 5;
+}
+
+export interface PrivilegeStatus {
+  isAdmin: boolean;
+  osVersion: string;
+  computerNameMasked: string;
+  supportsNativeMica: boolean;
+}
+
+export interface ProcessEntry {
+  pid: number;
+  name: string;
+  memoryMb: number;
+  cpuPercent: number;
+  isProtected: boolean;
+}
+
+export interface TelemetryPoint {
+  label: string;
+  cpuPercent: number;
+  ramPercent: number;
+}
+
+export interface SystemTelemetry {
+  cpuPercent: number;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  ramPercent: number;
+  diskFreeGb: number;
+  diskTotalGb: number;
+  diskFreePercent: number;
+  healthScore: number;
+  uptimeSeconds: number;
+  daemonStatus: DaemonStatusMode;
+  history: TelemetryPoint[];
+  isRealTelemetry: boolean;
+}
+
+export interface HygieneBreakdown {
+  startupScore: number;
+  startupItemsCount: number;
+  cacheScore: number;
+  reclaimableGb: number;
+  healthScore: number;
+  lastScannedAt: string;
+}
+
+export interface PlanItem {
   id: string;
+  title: string;
+  whyRecommended: string;
+  riskLevel: RiskLevel;
+  estimatedImpact: string;
+  reversible: boolean;
+  reversibilityLabel: string;
   toolName: string;
-  tier: ToolTier;
-  status: "PENDING" | "APPROVED" | "EXECUTED" | "REJECTED" | "ROLLED_BACK";
-  timestamp: string;
-  summary: string;
+  toolArgs: Record<string, unknown>;
+  selected: boolean;
+  status: "PENDING" | "SKIPPED" | "EXECUTING" | "DONE" | "FAILED" | "ROLLED_BACK";
 }
 
-export interface ActionPlanProposal {
-  planId: string;
-  state: AgentState;
-  diagnosisSummary: string;
-  approvalRequired: boolean;
-  approvalToken?: string;
+export interface BeforeAfterComparison {
+  ramBeforePercent: number;
+  ramAfterPercent: number;
+  ramSavedGb: number;
+  diskBeforeFreeGb: number;
+  diskAfterFreeGb: number;
+  diskSavedGb: number;
+  healthBefore: number;
+  healthAfter: number;
+  verificationNote: string;
 }
 
-export interface RollbackRecord {
-  snapshotId: string;
-  planId: string;
+export interface ActionPlan {
+  id: string;
+  scenarioId?: SimulationScenarioId;
   createdAt: string;
-  targetDescription: string;
-  restored: boolean;
+  triggerTitle: string;
+  plainSummary: string;
+  rootCause: string;
+  totalEstimatedSavings: string;
+  autoSnapshotReady: boolean;
+  approvalToken?: string;
+  items: PlanItem[];
+  beforeAfter?: BeforeAfterComparison;
+}
+
+export interface TraceEvent {
+  id: string;
+  timestamp: string;
+  phase: string;
+  state: AgentState;
+  thought: string;
+  toolName?: string;
+  toolTier?: "TIER_1" | "TIER_2";
+  toolArgsSummary?: string;
+  toolOutputSummary?: string;
+  durationMs?: number;
+  status: "INFO" | "RUNNING" | "SUCCESS" | "GATE" | "WARNING" | "ROLLED_BACK";
+}
+
+export interface RollbackSession {
+  id: string;
+  executedAt: string;
+  triggerTitle: string;
+  summaryBeforeAfter: string;
+  savedRamGb: number;
+  savedDiskGb: number;
+  actionsCount: number;
+  canRollback: boolean;
+  rolledBack: boolean;
+  snapshotId: string;
+}
+
+export interface AegisStoreSnapshot {
+  isTauriRuntime: boolean;
+  appearance: AppearanceSettings;
+  daemonSettings: DaemonSettings;
+  privilege: PrivilegeStatus;
+  topProcesses: ProcessEntry[];
+  simulationMode: boolean;
+  offlineMode: boolean;
+  agentState: AgentState;
+  telemetry: SystemTelemetry;
+  hygiene: HygieneBreakdown;
+  activePlan: ActionPlan | null;
+  traceEvents: TraceEvent[];
+  rollbackHistory: RollbackSession[];
+  activeScenarioLabel: string | null;
+  statusBanner: string | null;
 }

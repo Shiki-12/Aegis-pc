@@ -26,6 +26,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tokio",
  "uuid",
+ "window-vibrancy",
  "windows 0.101.0",
 ]
 

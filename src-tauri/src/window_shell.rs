@@ -1,0 +1,427 @@
+//! Native Windows Glassmorphism shell:
+//! - Clears previous DWM effects before switching material (prevents DWM state locks)
+//! - Detects Windows 11 (build >= 22000) vs Windows 10 for Mica / Soft Blur fallback
+//! - Supports dynamic `opacity` (15..=95) and `glassTheme` (light | dark)
+//! - Low-RAM destroy-on-close tray lifecycle
+
+use serde::{Deserialize, Serialize};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+
+pub const MAIN_WINDOW_LABEL: &str = "main";
+pub const TRAY_ID: &str = "aegis-tray";
+pub const MENU_OPEN_ID: &str = "tray-open";
+pub const MENU_AUDIT_ID: &str = "tray-deep-audit";
+pub const MENU_QUIT_ID: &str = "tray-quit";
+pub const EVENT_DEEP_AUDIT: &str = "aegis://trigger-deep-audit";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowMaterial {
+    Acrylic,
+    Mica,
+    Solid,
+}
+
+impl WindowMaterial {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "acrylic" => Ok(Self::Acrylic),
+            "mica" => Ok(Self::Mica),
+            "solid" => Ok(Self::Solid),
+            other => Err(format!("Unsupported window material: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SurfaceContrast {
+    Soft,
+    Balanced,
+    High,
+}
+
+impl SurfaceContrast {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "soft" => Ok(Self::Soft),
+            "balanced" => Ok(Self::Balanced),
+            "high" => Ok(Self::High),
+            other => Err(format!("Unsupported surface contrast: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GlassTheme {
+    Light,
+    Dark,
+}
+
+impl GlassTheme {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "light" => Ok(Self::Light),
+            "dark" => Ok(Self::Dark),
+            other => Err(format!("Unsupported glass theme: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppearanceConfig {
+    pub material: WindowMaterial,
+    pub opacity: u8,
+    pub contrast: SurfaceContrast,
+    pub glass_theme: GlassTheme,
+    pub supports_native_mica: bool,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            material: WindowMaterial::Acrylic,
+            opacity: 68,
+            contrast: SurfaceContrast::Balanced,
+            glass_theme: GlassTheme::Light,
+            supports_native_mica: is_windows_11(),
+        }
+    }
+}
+
+impl AppearanceConfig {
+    /// Maps `opacity` (`15..=95`) proportionally into DWM tint alpha (`25..=225`).
+    pub fn mapped_dwm_alpha(&self) -> u8 {
+        let clamped = self.opacity.clamp(15, 95);
+        let t = f32::from(clamped - 15) / 80.0;
+        (25.0 + t * 200.0).round() as u8
+    }
+
+    pub fn tint_rgb(&self) -> (u8, u8, u8) {
+        match self.glass_theme {
+            GlassTheme::Light => (245, 248, 255),
+            GlassTheme::Dark => (18, 20, 26),
+        }
+    }
+}
+
+/// Reads Windows `CurrentBuildNumber` from registry (`>= 22000` indicates Windows 11).
+#[cfg(target_os = "windows")]
+pub fn is_windows_11() -> bool {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ,
+        REG_VALUE_TYPE,
+    };
+
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return false;
+        }
+
+        let mut value_type = REG_VALUE_TYPE::default();
+        let mut buf = [0u16; 32];
+        let mut byte_len = (buf.len() * 2) as u32;
+        let query = RegQueryValueExW(
+            hkey,
+            w!("CurrentBuildNumber"),
+            None,
+            Some(&mut value_type),
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut byte_len),
+        );
+        let _ = RegCloseKey(hkey);
+
+        if query.is_err() || value_type != REG_SZ {
+            return false;
+        }
+
+        let char_len = (byte_len as usize / 2).min(buf.len());
+        let text = String::from_utf16_lossy(&buf[..char_len]);
+        let build = text.trim_end_matches('\0').trim().parse::<u32>().unwrap_or(0);
+        build >= 22_000
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_windows_11() -> bool {
+    false
+}
+
+pub struct WindowShellState {
+    pub appearance: Mutex<AppearanceConfig>,
+    pub is_quitting: AtomicBool,
+    pub pending_deep_audit: AtomicBool,
+}
+
+impl Default for WindowShellState {
+    fn default() -> Self {
+        Self {
+            appearance: Mutex::new(AppearanceConfig::default()),
+            is_quitting: AtomicBool::new(false),
+            pending_deep_audit: AtomicBool::new(false),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_native_rounded_corners(window: &WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWM_WINDOW_CORNER_PREFERENCE,
+    };
+
+    if let Ok(raw_hwnd) = window.hwnd() {
+        let hwnd = HWND(raw_hwnd.0);
+        let preference: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+        // SAFETY: `hwnd` is a valid top-level window handle and `preference` is stack-allocated.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const preference).cast(),
+                std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            )
+        };
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_native_rounded_corners(_window: &WebviewWindow) {}
+
+/// Clears every previous DWM backdrop before applying the new material, ensuring Windows 10
+/// and Windows 11 never lock into a stale material state.
+#[cfg(target_os = "windows")]
+pub fn apply_native_appearance(
+    window: &WebviewWindow,
+    requested: &AppearanceConfig,
+) -> AppearanceConfig {
+    use window_vibrancy::{
+        apply_acrylic, apply_blur, apply_mica, clear_acrylic, clear_blur, clear_mica,
+    };
+
+    apply_native_rounded_corners(window);
+    let _ = clear_acrylic(window);
+    let _ = clear_mica(window);
+    let _ = clear_blur(window);
+
+    let win11 = is_windows_11();
+    let mut normalized = requested.clone();
+    normalized.opacity = requested.opacity.clamp(15, 95);
+    normalized.supports_native_mica = win11;
+
+    let (r, g, b) = normalized.tint_rgb();
+    let alpha = normalized.mapped_dwm_alpha();
+    let is_dark = normalized.glass_theme == GlassTheme::Dark;
+
+    match normalized.material {
+        WindowMaterial::Acrylic => {
+            if apply_acrylic(window, Some((r, g, b, alpha))).is_err() {
+                // Graceful fallback to Win10 DWM blur if Acrylic fails
+                let _ = apply_blur(window, Some((r, g, b, alpha)));
+            }
+        }
+        WindowMaterial::Mica => {
+            if win11 {
+                if apply_mica(window, Some(is_dark)).is_err() {
+                    let soft_alpha = alpha.saturating_sub(25).max(20);
+                    let _ = apply_blur(window, Some((r, g, b, soft_alpha)));
+                }
+            } else {
+                // Windows 10 does not support native Win11 Mica; use native DWM Gaussian Blur
+                // and keep `material = Mica` so the toggle works seamlessly on Windows 10 too.
+                let soft_alpha = alpha.saturating_sub(20).max(20);
+                let _ = apply_blur(window, Some((r, g, b, soft_alpha)));
+            }
+        }
+        WindowMaterial::Solid => {
+            // All DWM vibrancy effects already cleared above.
+        }
+    }
+
+    normalized
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn apply_native_appearance(
+    _window: &WebviewWindow,
+    requested: &AppearanceConfig,
+) -> AppearanceConfig {
+    AppearanceConfig {
+        material: requested.material,
+        opacity: requested.opacity.clamp(15, 95),
+        contrast: requested.contrast,
+        glass_theme: requested.glass_theme,
+        supports_native_mica: false,
+    }
+}
+
+pub fn attach_close_to_tray_handler(window: &WebviewWindow) {
+    let win_clone = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            let is_quitting = win_clone
+                .app_handle()
+                .try_state::<WindowShellState>()
+                .map(|s| s.is_quitting.load(Ordering::SeqCst))
+                .unwrap_or(false);
+
+            if !is_quitting {
+                api.prevent_close();
+                let _ = win_clone.destroy();
+            }
+        }
+    });
+}
+
+pub fn ensure_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let desired = app
+        .try_state::<WindowShellState>()
+        .and_then(|s| s.appearance.lock().ok().map(|c| c.clone()))
+        .unwrap_or_default();
+
+    if let Some(existing) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        let effective = apply_native_appearance(&existing, &desired);
+        update_stored_appearance(app, effective);
+        return Ok(existing);
+    }
+
+    let window = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+        .title("AegisPC")
+        .inner_size(1240.0, 820.0)
+        .min_inner_size(820.0, 620.0)
+        .center()
+        .transparent(true)
+        .decorations(false)
+        .shadow(true)
+        .resizable(true)
+        .build()?;
+
+    attach_close_to_tray_handler(&window);
+    let effective = apply_native_appearance(&window, &desired);
+    update_stored_appearance(app, effective);
+    let _ = window.set_focus();
+    Ok(window)
+}
+
+pub fn update_stored_appearance(app: &AppHandle, config: AppearanceConfig) {
+    if let Some(state) = app.try_state::<WindowShellState>() {
+        if let Ok(mut guard) = state.appearance.lock() {
+            *guard = config;
+        }
+    }
+}
+
+pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open_item = MenuItem::with_id(app, MENU_OPEN_ID, "Open AegisPC", true, None::<&str>)?;
+    let audit_item = MenuItem::with_id(app, MENU_AUDIT_ID, "Run Deep Audit", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, "Quit AegisPC", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open_item, &audit_item, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .menu(&menu)
+        .tooltip("AegisPC — Autonomous Windows Health Daemon")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            MENU_OPEN_ID => {
+                let _ = ensure_main_window(app);
+            }
+            MENU_AUDIT_ID => {
+                if let Some(state) = app.try_state::<WindowShellState>() {
+                    state.pending_deep_audit.store(true, Ordering::SeqCst);
+                }
+                let existed = app.get_webview_window(MAIN_WINDOW_LABEL).is_some();
+                if ensure_main_window(app).is_ok() && existed {
+                    let _ = app.emit(EVENT_DEEP_AUDIT, ());
+                }
+            }
+            MENU_QUIT_ID => {
+                if let Some(state) = app.try_state::<WindowShellState>() {
+                    state.is_quitting.store(true, Ordering::SeqCst);
+                }
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let _ = ensure_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppearanceConfig, GlassTheme, SurfaceContrast, WindowMaterial};
+
+    #[test]
+    fn parses_materials_contrast_and_glass_theme() {
+        assert_eq!(WindowMaterial::parse("acrylic"), Ok(WindowMaterial::Acrylic));
+        assert_eq!(WindowMaterial::parse(" MICA "), Ok(WindowMaterial::Mica));
+        assert_eq!(WindowMaterial::parse("Solid"), Ok(WindowMaterial::Solid));
+        assert!(WindowMaterial::parse("blur").is_err());
+
+        assert_eq!(SurfaceContrast::parse("soft"), Ok(SurfaceContrast::Soft));
+        assert_eq!(SurfaceContrast::parse("BALANCED"), Ok(SurfaceContrast::Balanced));
+        assert_eq!(SurfaceContrast::parse("high"), Ok(SurfaceContrast::High));
+        assert!(SurfaceContrast::parse("ultra").is_err());
+
+        assert_eq!(GlassTheme::parse("light"), Ok(GlassTheme::Light));
+        assert_eq!(GlassTheme::parse("DARK"), Ok(GlassTheme::Dark));
+        assert!(GlassTheme::parse("sepia").is_err());
+    }
+
+    #[test]
+    fn maps_opacity_15_to_95_proportionally_to_dwm_alpha() {
+        let min_cfg = AppearanceConfig {
+            opacity: 5,
+            ..AppearanceConfig::default()
+        };
+        let mid_cfg = AppearanceConfig {
+            opacity: 55,
+            ..AppearanceConfig::default()
+        };
+        let max_cfg = AppearanceConfig {
+            opacity: 99,
+            ..AppearanceConfig::default()
+        };
+        assert_eq!(min_cfg.mapped_dwm_alpha(), 25);
+        assert_eq!(mid_cfg.mapped_dwm_alpha(), 125);
+        assert_eq!(max_cfg.mapped_dwm_alpha(), 225);
+    }
+}
