@@ -144,3 +144,4 @@ aegis-pc/
 - **Minggu 2 (22 – 28 Des 2026):** Integrasi Xkiro API Tool Calling (`qwen/qwen3.8-max:free`), Tier-1/Tier-2 tools lengkap, SQLite persistence (`aegis.db`), serta *Auto-Snapshot & Rollback Engine*.
 - **Minggu 3 & Submit (29 Des 2026 – 6 Jan 2027):** *End-to-end testing* pada perangkat bersih, pemaketan installer `.exe` / `.msi` di GitHub Releases, Video Demo, Poster, dan Proposal Teknis.
 - **Lisensi:** Disiapkan untuk kebutuhan kompetisi Software Development GDG on Campus IPB University.
+- **HI AKU ARA**
