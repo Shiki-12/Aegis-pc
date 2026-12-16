@@ -1,0 +1,637 @@
+//! Real Windows Startup Apps (HKCU/HKLM Run + StartupApproved + Startup Folder)
+//! and real Windows Services via Win32 Service Control Manager (`EnumServicesStatusExW`).
+
+use crate::privilege::is_current_process_elevated;
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupAppEntry {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    pub location: String, // "HKCU Run" | "HKLM Run" | "Startup Folder"
+    pub enabled: bool,
+    pub impact_hint: String, // "High" | "Medium" | "Low"
+    pub can_toggle: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowsServiceEntry {
+    pub service_name: String,
+    pub display_name: String,
+    pub status: String,     // "RUNNING" | "STOPPED" | "PAUSED" | "PENDING"
+    pub start_type: String, // "Automatic" | "Manual" | "Disabled" | "System" | "Unknown"
+    pub pid: Option<u32>,
+    pub is_protected: bool,
+    pub plain_purpose: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupServicesSnapshot {
+    pub is_admin: bool,
+    pub startup_apps: Vec<StartupAppEntry>,
+    pub services: Vec<WindowsServiceEntry>,
+    pub running_services_count: usize,
+    pub enabled_startup_count: usize,
+}
+
+const PROTECTED_SERVICES: &[&str] = &[
+    "rpcss",
+    "dcomlaunch",
+    "rpceptmapper",
+    "lsm",
+    "samss",
+    "windefend",
+    "sense",
+    "mpssvc",
+    "bfe",
+    "dhcp",
+    "dnscache",
+    "nsi",
+    "eventlog",
+    "plugplay",
+    "power",
+    "profsvc",
+    "brokerinfrastructure",
+    "systemeventsbroker",
+    "trustedinstaller",
+    "wuauserv",
+    "cryptsvc",
+    "winmgmt",
+    "schedule",
+];
+
+pub fn is_protected_service(service_name: &str) -> bool {
+    let lower = service_name.trim().to_ascii_lowercase();
+    PROTECTED_SERVICES.iter().any(|&s| s == lower)
+}
+
+pub fn collect_startup_and_services() -> StartupServicesSnapshot {
+    let is_admin = is_current_process_elevated();
+    let startup_apps = read_startup_apps(is_admin);
+    let services = read_windows_services();
+
+    let enabled_startup_count = startup_apps.iter().filter(|a| a.enabled).count();
+    let running_services_count = services.iter().filter(|s| s.status == "RUNNING").count();
+
+    StartupServicesSnapshot {
+        is_admin,
+        startup_apps,
+        services,
+        running_services_count,
+        enabled_startup_count,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_startup_apps(is_admin: bool) -> Vec<StartupAppEntry> {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    let mut items = Vec::new();
+    let approved_hkcu = read_startup_approved_map(
+        HKEY_CURRENT_USER,
+        w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"),
+    );
+    let approved_hklm = read_startup_approved_map(
+        HKEY_LOCAL_MACHINE,
+        w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"),
+    );
+
+    for (name, command) in enum_run_key(
+        HKEY_CURRENT_USER,
+        w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+    ) {
+        let enabled = approved_hkcu.get(&name).copied().unwrap_or(true);
+        let impact_hint = estimate_startup_impact(&name, &command);
+        items.push(StartupAppEntry {
+            id: format!("hkcu:{name}"),
+            name,
+            command: mask_user_path(&command),
+            location: "HKCU Run".to_string(),
+            enabled,
+            impact_hint,
+            can_toggle: true,
+        });
+    }
+
+    for (name, command) in enum_run_key(
+        HKEY_LOCAL_MACHINE,
+        w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+    ) {
+        let enabled = approved_hklm.get(&name).copied().unwrap_or(true);
+        let impact_hint = estimate_startup_impact(&name, &command);
+        items.push(StartupAppEntry {
+            id: format!("hklm:{name}"),
+            name,
+            command: mask_user_path(&command),
+            location: "HKLM Run".to_string(),
+            enabled,
+            impact_hint,
+            can_toggle: is_admin,
+        });
+    }
+
+    if let Some(app_data) = dirs::data_dir() {
+        let startup_dir = app_data.join("Microsoft\\Windows\\Start Menu\\Programs\\Startup");
+        if let Ok(entries) = std::fs::read_dir(startup_dir) {
+            for entry in entries.flatten() {
+                let file_name = entry.file_name().to_string_lossy().into_owned();
+                if file_name.eq_ignore_ascii_case("desktop.ini") {
+                    continue;
+                }
+                let display = file_name
+                    .trim_end_matches(".lnk")
+                    .trim_end_matches(".url")
+                    .to_string();
+                let path = mask_user_path(&entry.path().to_string_lossy());
+                items.push(StartupAppEntry {
+                    id: format!("folder:{file_name}"),
+                    name: display.clone(),
+                    command: path,
+                    location: "Startup Folder".to_string(),
+                    enabled: true,
+                    impact_hint: estimate_startup_impact(&display, ""),
+                    can_toggle: false,
+                });
+            }
+        }
+    }
+
+    items
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_startup_apps(_is_admin: bool) -> Vec<StartupAppEntry> {
+    Vec::new()
+}
+
+#[cfg(target_os = "windows")]
+fn enum_run_key(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: windows::core::PCWSTR,
+) -> Vec<(String, String)> {
+    use windows::Win32::Foundation::ERROR_NO_MORE_ITEMS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, KEY_READ, REG_SZ,
+    };
+
+    let mut entries = Vec::new();
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(root, subkey, Some(0), KEY_READ, &mut hkey).is_err() {
+            return entries;
+        }
+
+        let mut index = 0u32;
+        loop {
+            let mut name_buf = [0u16; 260];
+            let mut name_len = name_buf.len() as u32;
+            let mut value_type = 0u32;
+            let mut data_buf = [0u8; 2048];
+            let mut data_len = data_buf.len() as u32;
+
+            let err = RegEnumValueW(
+                hkey,
+                index,
+                Some(windows::core::PWSTR(name_buf.as_mut_ptr())),
+                &mut name_len,
+                None,
+                Some(&mut value_type),
+                Some(data_buf.as_mut_ptr()),
+                Some(&mut data_len),
+            );
+            if err == ERROR_NO_MORE_ITEMS || err.is_err() {
+                break;
+            }
+            index += 1;
+
+            let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            if value_type == REG_SZ.0 || value_type == 2 {
+                let u16_count = (data_len as usize / 2).min(data_buf.len() / 2);
+                let u16_slice: Vec<u16> = data_buf[..u16_count * 2]
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                let cmd = String::from_utf16_lossy(&u16_slice)
+                    .trim_end_matches('\0')
+                    .to_string();
+                entries.push((name, cmd));
+            }
+        }
+        let _ = RegCloseKey(hkey);
+    }
+    entries
+}
+
+#[cfg(target_os = "windows")]
+fn read_startup_approved_map(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: windows::core::PCWSTR,
+) -> std::collections::HashMap<String, bool> {
+    use windows::Win32::Foundation::ERROR_NO_MORE_ITEMS;
+    use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, KEY_READ};
+
+    let mut map = std::collections::HashMap::new();
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(root, subkey, Some(0), KEY_READ, &mut hkey).is_err() {
+            return map;
+        }
+        let mut index = 0u32;
+        loop {
+            let mut name_buf = [0u16; 260];
+            let mut name_len = name_buf.len() as u32;
+            let mut data_buf = [0u8; 32];
+            let mut data_len = data_buf.len() as u32;
+
+            let err = RegEnumValueW(
+                hkey,
+                index,
+                Some(windows::core::PWSTR(name_buf.as_mut_ptr())),
+                &mut name_len,
+                None,
+                None,
+                Some(data_buf.as_mut_ptr()),
+                Some(&mut data_len),
+            );
+            if err == ERROR_NO_MORE_ITEMS || err.is_err() {
+                break;
+            }
+            index += 1;
+
+            if data_len >= 1 {
+                let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+                // Windows Task Manager StartupApproved byte 0: 0x02/0x06 = Enabled, odd values = Disabled
+                let enabled = data_buf[0] % 2 == 0;
+                map.insert(name, enabled);
+            }
+        }
+        let _ = RegCloseKey(hkey);
+    }
+    map
+}
+
+#[cfg(target_os = "windows")]
+pub fn toggle_startup_app_impl(id: &str, enabled: bool) -> Result<String, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_BINARY, REG_OPTION_NON_VOLATILE,
+    };
+
+    let (root, key_name, scope_label) = if let Some(name) = id.strip_prefix("hkcu:") {
+        (HKEY_CURRENT_USER, name, "HKCU")
+    } else if let Some(name) = id.strip_prefix("hklm:") {
+        if !is_current_process_elevated() {
+            return Err("Mengubah Startup HKLM memerlukan hak akses Administrator.".to_string());
+        }
+        (HKEY_LOCAL_MACHINE, name, "HKLM")
+    } else {
+        return Err("Item startup berbasis folder tidak mendukung toggle registry otomatis.".to_string());
+    };
+
+    let mut wide_name: Vec<u16> = std::ffi::OsStr::new(key_name).encode_wide().collect();
+    wide_name.push(0);
+
+    // Standard 12-byte StartupApproved\Run binary blob used by Windows Task Manager
+    let status_byte: u8 = if enabled { 0x02 } else { 0x03 };
+    let blob: [u8; 12] = [status_byte, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    unsafe {
+        let mut hkey = HKEY::default();
+        let err = RegCreateKeyExW(
+            root,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"),
+            Some(0),
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        );
+        if err.is_err() {
+            return Err(format!("Gagal membuka StartupApproved registry ({scope_label})."));
+        }
+
+        let set_err = RegSetValueExW(
+            hkey,
+            PCWSTR(wide_name.as_ptr()),
+            Some(0),
+            REG_BINARY,
+            Some(&blob),
+        );
+        let _ = RegCloseKey(hkey);
+
+        if set_err.is_err() {
+            return Err(format!("Gagal memperbarui status startup untuk '{key_name}'."));
+        }
+    }
+
+    Ok(format!(
+        "Startup '{key_name}' ({scope_label}) berhasil {}.",
+        if enabled { "diaktifkan" } else { "dinonaktifkan" }
+    ))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn toggle_startup_app_impl(_id: &str, _enabled: bool) -> Result<String, String> {
+    Err("Hanya didukung di Windows.".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_services() -> Vec<WindowsServiceEntry> {
+    use windows::Win32::System::Services::{
+        CloseServiceHandle, EnumServicesStatusExW, OpenSCManagerW, OpenServiceW,
+        QueryServiceConfigW, ENUM_SERVICE_STATUS_PROCESSW, QUERY_SERVICE_CONFIGW,
+        SC_ENUM_PROCESS_INFO, SC_MANAGER_ENUMERATE_SERVICE, SERVICE_AUTO_START,
+        SERVICE_BOOT_START, SERVICE_DEMAND_START, SERVICE_DISABLED, SERVICE_PAUSED,
+        SERVICE_QUERY_CONFIG, SERVICE_RUNNING, SERVICE_STATE_ALL, SERVICE_STOPPED,
+        SERVICE_SYSTEM_START, SERVICE_WIN32,
+    };
+
+    let mut list = Vec::new();
+    unsafe {
+        let Ok(scm) = OpenSCManagerW(None, None, SC_MANAGER_ENUMERATE_SERVICE) else {
+            return list;
+        };
+
+        let mut bytes_needed = 0u32;
+        let mut services_returned = 0u32;
+        let mut resume_handle = 0u32;
+
+        let _ = EnumServicesStatusExW(
+            scm,
+            SC_ENUM_PROCESS_INFO,
+            SERVICE_WIN32,
+            SERVICE_STATE_ALL,
+            None,
+            &mut bytes_needed,
+            &mut services_returned,
+            Some(&mut resume_handle),
+            None,
+        );
+
+        if bytes_needed > 0 {
+            let mut buf = vec![0u8; bytes_needed as usize + 1024];
+            let ok = EnumServicesStatusExW(
+                scm,
+                SC_ENUM_PROCESS_INFO,
+                SERVICE_WIN32,
+                SERVICE_STATE_ALL,
+                Some(&mut buf),
+                &mut bytes_needed,
+                &mut services_returned,
+                Some(&mut resume_handle),
+                None,
+            )
+            .is_ok();
+
+            if ok {
+                let entries_ptr = buf.as_ptr().cast::<ENUM_SERVICE_STATUS_PROCESSW>();
+                let max_entries = buf.len() / std::mem::size_of::<ENUM_SERVICE_STATUS_PROCESSW>();
+                let count = (services_returned as usize).min(max_entries);
+
+                for idx in 0..count {
+                    let item = &*entries_ptr.add(idx);
+                    let service_name = pwstr_to_string(item.lpServiceName.0);
+                    let display_name = pwstr_to_string(item.lpDisplayName.0);
+                    let current_state = item.ServiceStatusProcess.dwCurrentState;
+                    let pid = if item.ServiceStatusProcess.dwProcessId > 0 {
+                        Some(item.ServiceStatusProcess.dwProcessId)
+                    } else {
+                        None
+                    };
+
+                    let status = if current_state == SERVICE_RUNNING {
+                        "RUNNING"
+                    } else if current_state == SERVICE_STOPPED {
+                        "STOPPED"
+                    } else if current_state == SERVICE_PAUSED {
+                        "PAUSED"
+                    } else {
+                        "PENDING"
+                    }
+                    .to_string();
+
+                    let mut start_type = "Unknown".to_string();
+                    if let Ok(svc) = OpenServiceW(scm, item.lpServiceName, SERVICE_QUERY_CONFIG) {
+                        let mut cfg_needed = 0u32;
+                        let _ = QueryServiceConfigW(svc, None, 0, &mut cfg_needed);
+                        if cfg_needed > 0 {
+                            let mut cfg_buf = vec![0u8; cfg_needed as usize];
+                            if QueryServiceConfigW(
+                                svc,
+                                Some(cfg_buf.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>()),
+                                cfg_needed,
+                                &mut cfg_needed,
+                            )
+                            .is_ok()
+                            {
+                                let cfg = &*(cfg_buf.as_ptr().cast::<QUERY_SERVICE_CONFIGW>());
+                                start_type = if cfg.dwStartType == SERVICE_AUTO_START {
+                                    "Automatic"
+                                } else if cfg.dwStartType == SERVICE_DEMAND_START {
+                                    "Manual"
+                                } else if cfg.dwStartType == SERVICE_DISABLED {
+                                    "Disabled"
+                                } else if cfg.dwStartType == SERVICE_BOOT_START
+                                    || cfg.dwStartType == SERVICE_SYSTEM_START
+                                {
+                                    "System"
+                                } else {
+                                    "Unknown"
+                                }
+                                .to_string();
+                            }
+                        }
+                        let _ = CloseServiceHandle(svc);
+                    }
+
+                    let protected = is_protected_service(&service_name);
+                    let plain_purpose = describe_service_plainly(&service_name, &display_name);
+
+                    list.push(WindowsServiceEntry {
+                        service_name,
+                        display_name,
+                        status,
+                        start_type,
+                        pid,
+                        is_protected: protected,
+                        plain_purpose,
+                    });
+                }
+            }
+        }
+
+        let _ = CloseServiceHandle(scm);
+    }
+
+    list.sort_by(|a, b| {
+        let rank_a = if a.status == "RUNNING" { 0 } else { 1 };
+        let rank_b = if b.status == "RUNNING" { 0 } else { 1 };
+        rank_a
+            .cmp(&rank_b)
+            .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+    });
+    list
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_windows_services() -> Vec<WindowsServiceEntry> {
+    Vec::new()
+}
+
+#[cfg(target_os = "windows")]
+pub fn control_windows_service_impl(service_name: &str, action: &str) -> Result<String, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Services::{
+        CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, StartServiceW,
+        SC_MANAGER_CONNECT, SERVICE_CONTROL_STOP, SERVICE_START, SERVICE_STATUS, SERVICE_STOP,
+    };
+
+    if is_protected_service(service_name) {
+        return Err(format!(
+            "Ditolak: Layanan '{service_name}' termasuk layanan kritis sistem Windows."
+        ));
+    }
+
+    if !is_current_process_elevated() {
+        return Err(
+            "Mengontrol Windows Service (Start/Stop/Restart) memerlukan hak akses Administrator. Gunakan 'Restart as Administrator' di Settings."
+                .to_string(),
+        );
+    }
+
+    let normalized_action = action.trim().to_ascii_lowercase();
+    if !matches!(normalized_action.as_str(), "start" | "stop" | "restart") {
+        return Err(format!("Aksi layanan tidak dikenal: {action}"));
+    }
+
+    let mut wide_name: Vec<u16> = std::ffi::OsStr::new(service_name).encode_wide().collect();
+    wide_name.push(0);
+
+    unsafe {
+        let scm = OpenSCManagerW(None, None, SC_MANAGER_CONNECT)
+            .map_err(|e| format!("Gagal membuka Service Control Manager: {e}"))?;
+        let access = SERVICE_START | SERVICE_STOP;
+        let svc = match OpenServiceW(scm, PCWSTR(wide_name.as_ptr()), access) {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = CloseServiceHandle(scm);
+                return Err(format!("Gagal membuka layanan '{service_name}': {e}"));
+            }
+        };
+
+        let result = match normalized_action.as_str() {
+            "start" => StartServiceW(svc, None)
+                .map(|_| format!("Layanan '{service_name}' berhasil dijalankan."))
+                .map_err(|e| format!("Gagal menjalankan '{service_name}': {e}")),
+            "stop" => {
+                let mut status = SERVICE_STATUS::default();
+                ControlService(svc, SERVICE_CONTROL_STOP, &mut status)
+                    .map(|_| format!("Layanan '{service_name}' berhasil dihentikan."))
+                    .map_err(|e| format!("Gagal menghentikan '{service_name}': {e}"))
+            }
+            "restart" => {
+                let mut status = SERVICE_STATUS::default();
+                let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut status);
+                std::thread::sleep(std::time::Duration::from_millis(650));
+                StartServiceW(svc, None)
+                    .map(|_| format!("Layanan '{service_name}' berhasil di-restart."))
+                    .map_err(|e| format!("Gagal me-restart '{service_name}': {e}"))
+            }
+            _ => unreachable!(),
+        };
+
+        let _ = CloseServiceHandle(svc);
+        let _ = CloseServiceHandle(scm);
+        result
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn control_windows_service_impl(_service_name: &str, _action: &str) -> Result<String, String> {
+    Err("Hanya didukung di Windows.".to_string())
+}
+
+unsafe fn pwstr_to_string(ptr: *const u16) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    unsafe {
+        while *ptr.add(len) != 0 && len < 512 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+    }
+}
+
+fn mask_user_path(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if let Some(idx) = lower.find("\\users\\") {
+        let after = &raw[idx + 7..];
+        if let Some(slash) = after.find('\\') {
+            return format!("{}\\Users\\<USER>{}", &raw[..idx], &after[slash..]);
+        }
+    }
+    raw.to_string()
+}
+
+fn estimate_startup_impact(name: &str, command: &str) -> String {
+    let combined = format!("{name} {command}").to_ascii_lowercase();
+    if combined.contains("discord")
+        || combined.contains("spotify")
+        || combined.contains("steam")
+        || combined.contains("teams")
+        || combined.contains("adobe")
+        || combined.contains("docker")
+    {
+        "High".to_string()
+    } else if combined.contains("onedrive")
+        || combined.contains("edge")
+        || combined.contains("chrome")
+        || combined.contains("update")
+    {
+        "Medium".to_string()
+    } else {
+        "Low".to_string()
+    }
+}
+
+fn describe_service_plainly(service_name: &str, display_name: &str) -> String {
+    let lower = service_name.to_ascii_lowercase();
+    match lower.as_str() {
+        "wuauserv" => "Mengelola pengunduhan dan pemasangan Windows Update.".to_string(),
+        "windefend" => "Layanan perlindungan antivirus bawaan Microsoft Defender.".to_string(),
+        "spooler" => "Mengelola antrean pencetakan printer dan PDF.".to_string(),
+        "wsearch" => "Mengindeks file agar pencarian di File Explorer instan.".to_string(),
+        "audiosrv" | "audioendpointbuilder" => "Mengelola perangkat dan output suara Windows.".to_string(),
+        "dnscache" => "Menyimpan cache alamat domain internet untuk koneksi lebih cepat.".to_string(),
+        "dhcp" => "Mengambil alamat IP jaringan otomatis dari router/Wi-Fi.".to_string(),
+        "sysmain" => "Memuat ulang aplikasi yang sering dipakai ke RAM (bisa membebani HDD).".to_string(),
+        "diagtrack" => "Telemetri diagnostik penggunaan Windows ke Microsoft.".to_string(),
+        "bthserv" => "Mengelola koneksi perangkat Bluetooth.".to_string(),
+        "bits" => "Transfer berkas latar belakang saat koneksi idle.".to_string(),
+        _ => format!("Layanan Windows: {display_name}."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_protected_service;
+
+    #[test]
+    fn protects_critical_windows_services() {
+        assert!(is_protected_service("RpcSs"));
+        assert!(is_protected_service("WinDefend"));
+        assert!(!is_protected_service("Spooler"));
+    }
+}

@@ -1,0 +1,228 @@
+import { useMemo, useState } from "react";
+import { ArrowDown, ArrowUp, Globe, Network, Search, Sparkles } from "lucide-react";
+import type { DiagnosticTriggerContext, NetworkSnapshot } from "../../types/agent";
+import { formatBps, formatBytesTotal } from "./formatters";
+
+interface NetworkSubTabProps {
+  data: NetworkSnapshot | null;
+  onAnalyzeWithAI: (ctx: DiagnosticTriggerContext) => void;
+}
+
+export function NetworkSubTab({ data, onAnalyzeWithAI }: NetworkSubTabProps) {
+  const [query, setQuery] = useState("");
+  const [stateFilter, setStateFilter] = useState<"ALL" | "ESTABLISHED" | "LISTEN">("ALL");
+
+  const filteredConnections = useMemo(() => {
+    if (!data) return [];
+    const q = query.trim().toLowerCase();
+    return data.connections
+      .filter((c) => (stateFilter === "ALL" ? true : c.state === stateFilter))
+      .filter(
+        (c) =>
+          !q ||
+          c.processName.toLowerCase().includes(q) ||
+          c.remoteAddr.toLowerCase().includes(q) ||
+          c.serviceHint.toLowerCase().includes(q) ||
+          String(c.localPort).includes(q) ||
+          String(c.remotePort).includes(q),
+      );
+  }, [data, query, stateFilter]);
+
+  if (!data) {
+    return (
+      <div className="aegis-card flex min-h-[280px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
+        Memindai adaptor dan koneksi TCP/UDP Windows...
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <section className="aegis-obsidian flex flex-col justify-between gap-3 rounded-[24px] p-5 lg:col-span-5">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-medium tracking-wider text-zinc-400 uppercase">
+                Live Network Traffic
+              </p>
+              <p className="mt-1 text-xs text-zinc-300">
+                {data.establishedCount} koneksi aktif · {data.listeningCount} port listening
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onAnalyzeWithAI({
+                  sourceTab: "network",
+                  title: "Audit Trafik Jaringan & Stabilitas DNS",
+                  summary: `Download ${formatBps(data.totalDownloadBps)}, Upload ${formatBps(data.totalUploadBps)}, ${data.establishedCount} koneksi ESTABLISHED & ${data.listeningCount} port LISTEN terdeteksi.`,
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-[#141416] transition hover:bg-zinc-200"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Analisis AI
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="rounded-2xl bg-white/8 p-3">
+              <div className="flex items-center gap-1.5 text-[10px] text-zinc-400">
+                <ArrowDown className="h-3 w-3 text-emerald-400" />
+                Download
+              </div>
+              <p className="mt-1 text-lg font-semibold text-white tabular-nums">
+                {formatBps(data.totalDownloadBps)}
+              </p>
+              <p className="text-[10px] text-zinc-400 tabular-nums">
+                Total: {formatBytesTotal(data.totalReceivedBytes)}
+              </p>
+            </div>
+            <div className="rounded-2xl bg-white/8 p-3">
+              <div className="flex items-center gap-1.5 text-[10px] text-zinc-400">
+                <ArrowUp className="h-3 w-3 text-sky-400" />
+                Upload
+              </div>
+              <p className="mt-1 text-lg font-semibold text-white tabular-nums">
+                {formatBps(data.totalUploadBps)}
+              </p>
+              <p className="text-[10px] text-zinc-400 tabular-nums">
+                Total: {formatBytesTotal(data.totalTransmittedBytes)}
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section className="aegis-card flex flex-col gap-2.5 rounded-[24px] p-5 lg:col-span-7">
+          <div className="flex items-center gap-2">
+            <Network className="aegis-text-primary h-4 w-4" />
+            <h3 className="aegis-text-primary text-sm font-semibold">Network Adapters</h3>
+          </div>
+          <div className="aegis-scroll max-h-40 space-y-2 overflow-y-auto pr-1">
+            {data.adapters.slice(0, 6).map((adapter) => (
+              <div
+                key={adapter.name}
+                className="aegis-subtle-surface flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="aegis-text-primary font-semibold">{adapter.name}</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${
+                        adapter.isActive
+                          ? "bg-emerald-500/15 text-emerald-600"
+                          : "bg-zinc-500/10 text-zinc-500"
+                      }`}
+                    >
+                      {adapter.isActive ? "ACTIVE" : "IDLE"}
+                    </span>
+                  </div>
+                  <p className="aegis-text-muted font-mono text-[10px]">
+                    {adapter.ipv4List.join(", ") || "No IPv4"} · MAC {adapter.macAddress}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3 text-[11px] tabular-nums">
+                  <span className="aegis-text-primary font-semibold">
+                    ↓ {formatBps(adapter.downloadBps)}
+                  </span>
+                  <span className="aegis-text-secondary">
+                    ↑ {formatBps(adapter.uploadBps)}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      {/* Active TCP/UDP Connections Table */}
+      <section className="aegis-card overflow-hidden rounded-[24px]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-500/12 p-4">
+          <div className="flex items-center gap-2">
+            <Globe className="aegis-text-primary h-4 w-4" />
+            <h3 className="aegis-text-primary text-sm font-semibold">
+              Koneksi Aktif per Proses ({filteredConnections.length})
+            </h3>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="aegis-subtle-surface flex items-center gap-2 rounded-full px-3 py-1.5">
+              <Search className="aegis-text-muted h-3.5 w-3.5" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Cari proses, port, atau tujuan..."
+                className="aegis-text-primary w-44 bg-transparent text-xs outline-none placeholder:text-zinc-400"
+              />
+            </div>
+
+            {(["ALL", "ESTABLISHED", "LISTEN"] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStateFilter(st)}
+                className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                  stateFilter === st
+                    ? "bg-[#141416] text-white"
+                    : "aegis-subtle-surface aegis-text-secondary"
+                }`}
+              >
+                {st}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="aegis-scroll max-h-[380px] overflow-x-auto overflow-y-auto">
+          <table className="w-full min-w-[680px] text-left text-xs">
+            <thead className="sticky top-0 z-10 border-b border-zinc-500/12 bg-zinc-500/10 backdrop-blur-md">
+              <tr className="aegis-text-muted text-[10px] font-bold tracking-wider uppercase">
+                <th className="px-4 py-2.5">Proses</th>
+                <th className="px-3 py-2.5">Arti Layanan (Bahasa Awam)</th>
+                <th className="px-3 py-2.5">Lokal</th>
+                <th className="px-3 py-2.5">Remote</th>
+                <th className="px-4 py-2.5 text-right">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-500/10">
+              {filteredConnections.slice(0, 140).map((conn, idx) => (
+                <tr
+                  key={`${conn.protocol}-${conn.pid}-${conn.localPort}-${conn.remotePort}-${idx}`}
+                  className="hover:bg-zinc-500/6"
+                >
+                  <td className="px-4 py-2">
+                    <span className="aegis-text-primary font-semibold">{conn.processName}</span>
+                    <span className="aegis-text-muted ml-1.5 font-mono text-[10px]">
+                      #{conn.pid}
+                    </span>
+                  </td>
+                  <td className="aegis-text-secondary px-3 py-2">{conn.serviceHint}</td>
+                  <td className="aegis-text-primary px-3 py-2 font-mono text-[11px] tabular-nums">
+                    {conn.protocol} {conn.localAddr}:{conn.localPort}
+                  </td>
+                  <td className="aegis-text-secondary px-3 py-2 font-mono text-[11px] tabular-nums">
+                    {conn.remotePort > 0 ? `${conn.remoteAddr}:${conn.remotePort}` : "—"}
+                  </td>
+                  <td className="px-4 py-2 text-right">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        conn.state === "ESTABLISHED"
+                          ? "bg-emerald-500/15 text-emerald-600"
+                          : conn.state === "LISTEN"
+                            ? "bg-sky-500/15 text-sky-600"
+                            : "aegis-subtle-surface aegis-text-muted"
+                      }`}
+                    >
+                      {conn.state}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

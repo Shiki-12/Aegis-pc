@@ -1,11 +1,13 @@
 pub mod agent;
 pub mod daemon;
 pub mod db;
+pub mod monitor;
 pub mod privilege;
 pub mod tools;
 pub mod window_shell;
 
 use daemon::{LiveTelemetrySnapshot, ProcessEntry, TelemetryState};
+use monitor::MonitorState;
 use privilege::{collect_privilege_status, launch_elevated_instance, PrivilegeStatus};
 use serde::Serialize;
 use std::sync::atomic::Ordering;
@@ -171,6 +173,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(WindowShellState::default())
         .manage(TelemetryState::default())
+        .manage(MonitorState::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
@@ -201,7 +204,16 @@ pub fn run() {
             get_privilege_status,
             restart_as_admin,
             close_to_tray,
-            consume_pending_deep_audit
+            consume_pending_deep_audit,
+            monitor::get_details_performance,
+            monitor::get_details_processes,
+            monitor::get_details_network,
+            monitor::get_details_thermal,
+            monitor::get_details_startup_services,
+            monitor::open_process_location,
+            monitor::terminate_process_safe,
+            monitor::toggle_startup_app,
+            monitor::control_windows_service
         ])
         .build(tauri::generate_context!())
         .expect("error while building AegisPC application");

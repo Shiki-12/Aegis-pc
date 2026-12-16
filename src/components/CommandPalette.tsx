@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  Cpu,
   FlaskConical,
   History,
   Layers,
@@ -70,6 +71,14 @@ export function CommandPalette({
         keywords: "overview dashboard home health",
         icon: Activity,
         action: () => onNavigate("health"),
+      },
+      {
+        id: "nav-details",
+        label: "Buka Details (System Monitor & Task Manager)",
+        section: "Navigasi",
+        keywords: "details monitor task manager cpu gpu thermal network processes startup services",
+        icon: Cpu,
+        action: () => onNavigate("details"),
       },
       {
         id: "nav-plan",

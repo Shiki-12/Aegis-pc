@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { ActionPlanConsole } from "./components/ActionPlanConsole";
 import { AgentActivityPill } from "./components/AgentActivityPill";
 import { CommandPalette } from "./components/CommandPalette";
+import { DetailsView } from "./components/DetailsView";
 import { ExecutionTrace } from "./components/ExecutionTrace";
 import { HealthDashboard } from "./components/HealthDashboard";
 import { RollbackHistory } from "./components/RollbackHistory";
@@ -10,7 +11,12 @@ import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { aegisBridge } from "./services/aegisBridge";
-import type { ActiveView, AegisStoreSnapshot, SimulationScenarioId } from "./types/agent";
+import type {
+  ActiveView,
+  AegisStoreSnapshot,
+  DiagnosticTriggerContext,
+  SimulationScenarioId,
+} from "./types/agent";
 import "./App.css";
 
 function App() {
@@ -63,6 +69,12 @@ function App() {
   const handleToggleGlassTheme = () => {
     const nextTheme = snapshot.appearance.glassTheme === "light" ? "dark" : "light";
     void aegisBridge.setAppearance({ glassTheme: nextTheme });
+  };
+
+  const handleAnalyzeFromDetails = (ctx: DiagnosticTriggerContext) => {
+    setTraceDrawerOpen(true);
+    setActiveView("plan");
+    void aegisBridge.analyzeSystemDiagnostic(ctx);
   };
 
   const isWin10MicaAmbient =
@@ -118,7 +130,12 @@ function App() {
               onTriggerScenario={handleTriggerScenario}
               onOpenRollback={() => setActiveView("rollback")}
               onOpenActionPlan={() => setActiveView("plan")}
+              onOpenDetails={() => setActiveView("details")}
             />
+          )}
+
+          {activeView === "details" && (
+            <DetailsView onAnalyzeWithAI={handleAnalyzeFromDetails} />
           )}
 
           {activeView === "plan" && (

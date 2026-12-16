@@ -33,6 +33,7 @@ interface HealthDashboardProps {
   onTriggerScenario: (scenarioId: SimulationScenarioId) => void;
   onOpenRollback: () => void;
   onOpenActionPlan: () => void;
+  onOpenDetails: () => void;
 }
 
 const QUICK_ACTIONS: Array<{
@@ -93,6 +94,7 @@ export function HealthDashboard({
   onTriggerScenario,
   onOpenRollback,
   onOpenActionPlan,
+  onOpenDetails,
 }: HealthDashboardProps) {
   const [simModalOpen, setSimModalOpen] = useState(false);
   const [inspectorMetric, setInspectorMetric] = useState<"cpu" | "ram" | null>(null);
@@ -342,6 +344,7 @@ export function HealthDashboard({
         open={inspectorMetric !== null}
         focusMetric={inspectorMetric ?? "ram"}
         onClose={() => setInspectorMetric(null)}
+        onOpenDetailsProcesses={onOpenDetails}
       />
 
       {/* Judge Simulation Scenario Picker Modal */}

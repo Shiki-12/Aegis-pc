@@ -3,6 +3,7 @@ import {
   Activity,
   ChevronLeft,
   ChevronRight,
+  Cpu,
   History,
   ListChecks,
   Settings,
@@ -41,6 +42,7 @@ export function Sidebar({ activeView, agentState, onSelectView }: SidebarProps) 
     badge?: string;
   }> = [
     { id: "health", label: "Overview", icon: Activity },
+    { id: "details", label: "Details", icon: Cpu },
     {
       id: "plan",
       label: "Action Plan",

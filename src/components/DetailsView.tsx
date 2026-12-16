@@ -1,0 +1,270 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  Activity,
+  Cpu,
+  ListTree,
+  Network,
+  Pause,
+  Play,
+  Power,
+  RefreshCw,
+  Thermometer,
+  X,
+} from "lucide-react";
+import { aegisBridge } from "../services/aegisBridge";
+import type {
+  DetailsSubTab,
+  DiagnosticTriggerContext,
+  NetworkSnapshot,
+  PerformanceSnapshot,
+  ProcessesSnapshot,
+  StartupServicesSnapshot,
+  ThermalSnapshot,
+} from "../types/agent";
+import { NetworkSubTab } from "./details/NetworkSubTab";
+import { PerformanceSubTab } from "./details/PerformanceSubTab";
+import { ProcessesSubTab } from "./details/ProcessesSubTab";
+import { StartupServicesSubTab } from "./details/StartupServicesSubTab";
+import { ThermalSubTab } from "./details/ThermalSubTab";
+
+interface DetailsViewProps {
+  initialSubTab?: DetailsSubTab;
+  onAnalyzeWithAI: (ctx: DiagnosticTriggerContext) => void;
+}
+
+const SUB_TABS: Array<{ id: DetailsSubTab; label: string; icon: typeof Cpu }> = [
+  { id: "performance", label: "Performance", icon: Cpu },
+  { id: "processes", label: "Processes", icon: ListTree },
+  { id: "network", label: "Network", icon: Network },
+  { id: "startup", label: "Startup & Services", icon: Power },
+  { id: "thermal", label: "Thermal & Power", icon: Thermometer },
+];
+
+export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: DetailsViewProps) {
+  const [subTab, setSubTab] = useState<DetailsSubTab>(initialSubTab);
+  const [livePaused, setLivePaused] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; message: string } | null>(null);
+
+  const [performance, setPerformance] = useState<PerformanceSnapshot | null>(null);
+  const [processes, setProcesses] = useState<ProcessesSnapshot | null>(null);
+  const [network, setNetwork] = useState<NetworkSnapshot | null>(null);
+  const [thermal, setThermal] = useState<ThermalSnapshot | null>(null);
+  const [startupServices, setStartupServices] = useState<StartupServicesSnapshot | null>(null);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  const fetchActiveSubTab = useCallback(
+    async (force = false) => {
+      setLoading(true);
+      try {
+        if (subTab === "performance") {
+          setPerformance(await aegisBridge.getDetailsPerformance());
+        } else if (subTab === "processes") {
+          setProcesses(await aegisBridge.getDetailsProcesses());
+        } else if (subTab === "network") {
+          setNetwork(await aegisBridge.getDetailsNetwork());
+        } else if (subTab === "thermal") {
+          setThermal(await aegisBridge.getDetailsThermal(force));
+        } else if (subTab === "startup") {
+          setStartupServices(await aegisBridge.getDetailsStartupServices(force));
+        }
+      } catch (err) {
+        setFeedback({
+          kind: "err",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [subTab],
+  );
+
+  // Zero-idle-overhead lifecycle polling: ONLY polls while DetailsView is mounted and active tab needs live updates.
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      if (!cancelled) {
+        await fetchActiveSubTab(false);
+      }
+    };
+    void load();
+
+    if (livePaused || subTab === "startup") {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const intervalMs = subTab === "thermal" ? 5000 : 2000;
+    const timer = window.setInterval(() => {
+      if (!cancelled) {
+        void fetchActiveSubTab(false);
+      }
+    }, intervalMs);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [fetchActiveSubTab, livePaused, subTab]);
+
+  const handleOpenLocation = async (pid: number) => {
+    try {
+      const path = await aegisBridge.openProcessLocation(pid);
+      setFeedback({ kind: "ok", message: `Membuka lokasi: ${path}` });
+    } catch (err) {
+      setFeedback({ kind: "err", message: String(err) });
+    }
+  };
+
+  const handleTerminateProcess = async (pid: number, name: string) => {
+    try {
+      const msg = await aegisBridge.terminateProcessSafe(pid, name);
+      setFeedback({ kind: "ok", message: msg });
+      setProcesses(await aegisBridge.getDetailsProcesses());
+    } catch (err) {
+      setFeedback({ kind: "err", message: String(err) });
+    }
+  };
+
+  const handleToggleStartup = async (id: string, enabled: boolean) => {
+    try {
+      const msg = await aegisBridge.toggleStartupApp(id, enabled);
+      setFeedback({ kind: "ok", message: msg });
+      setStartupServices(await aegisBridge.getDetailsStartupServices(true));
+    } catch (err) {
+      setFeedback({ kind: "err", message: String(err) });
+    }
+  };
+
+  const handleControlService = async (
+    serviceName: string,
+    action: "start" | "stop" | "restart",
+  ) => {
+    try {
+      const msg = await aegisBridge.controlWindowsService(serviceName, action);
+      setFeedback({ kind: "ok", message: msg });
+      setStartupServices(await aegisBridge.getDetailsStartupServices(true));
+    } catch (err) {
+      setFeedback({ kind: "err", message: String(err) });
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-4 pb-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="aegis-glass-heading flex items-center gap-2 text-lg font-semibold tracking-tight">
+            <Activity className="h-4.5 w-4.5" />
+            Details — System Monitor
+          </h2>
+          <p className="aegis-glass-label text-xs">
+            Inspeksi perangkat keras, proses, jaringan, layanan, &amp; sensor suhu Windows nyata.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {subTab !== "startup" && (
+            <button
+              type="button"
+              onClick={() => setLivePaused((p) => !p)}
+              className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition hover:opacity-85"
+            >
+              {livePaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+              {livePaused ? "Resume Live" : "Pause"}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void fetchActiveSubTab(true)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#141416] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {/* Sub-Tabs Navigation */}
+      <nav
+        className="aegis-card flex flex-wrap gap-1.5 rounded-[20px] p-1.5"
+        aria-label="Details Monitor Sub-tabs"
+      >
+        {SUB_TABS.map((tab) => {
+          const Icon = tab.icon;
+          const active = subTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSubTab(tab.id)}
+              className={`inline-flex items-center gap-2 rounded-2xl px-3.5 py-2 text-xs font-semibold transition ${
+                active
+                  ? "bg-[#141416] text-white shadow-xs"
+                  : "aegis-text-secondary hover:bg-zinc-500/10"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {tab.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      {feedback && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-xs font-medium ${
+            feedback.kind === "err"
+              ? "border-rose-500/35 bg-rose-500/12 text-rose-600"
+              : "border-emerald-500/30 bg-emerald-500/12 text-emerald-700"
+          }`}
+        >
+          <span>{feedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="rounded-full p-1 hover:bg-black/5"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {subTab === "performance" && (
+        <PerformanceSubTab data={performance} onAnalyzeWithAI={onAnalyzeWithAI} />
+      )}
+      {subTab === "processes" && (
+        <ProcessesSubTab
+          data={processes}
+          onOpenLocation={(pid) => void handleOpenLocation(pid)}
+          onTerminateProcess={(pid, name) => void handleTerminateProcess(pid, name)}
+          onAnalyzeWithAI={onAnalyzeWithAI}
+        />
+      )}
+      {subTab === "network" && (
+        <NetworkSubTab data={network} onAnalyzeWithAI={onAnalyzeWithAI} />
+      )}
+      {subTab === "startup" && (
+        <StartupServicesSubTab
+          data={startupServices}
+          onToggleStartup={(id, enabled) => void handleToggleStartup(id, enabled)}
+          onControlService={(svc, act) => void handleControlService(svc, act)}
+          onRestartAsAdmin={() => void aegisBridge.restartAsAdmin()}
+          onAnalyzeWithAI={onAnalyzeWithAI}
+        />
+      )}
+      {subTab === "thermal" && (
+        <ThermalSubTab
+          data={thermal}
+          onRestartAsAdmin={() => void aegisBridge.restartAsAdmin()}
+          onAnalyzeWithAI={onAnalyzeWithAI}
+        />
+      )}
+    </div>
+  );
+}

@@ -16,7 +16,9 @@ export type SurfaceContrast = "soft" | "balanced" | "high";
 
 export type GlassTheme = "light" | "dark";
 
-export type ActiveView = "health" | "plan" | "trace" | "rollback" | "settings";
+export type ActiveView = "health" | "details" | "plan" | "trace" | "rollback" | "settings";
+
+export type DetailsSubTab = "performance" | "processes" | "network" | "startup" | "thermal";
 
 export type DaemonStatusMode = "ACTIVE" | "IDLE" | "OFFLINE_DEGRADED";
 
@@ -55,6 +57,175 @@ export interface ProcessEntry {
   memoryMb: number;
   cpuPercent: number;
   isProtected: boolean;
+}
+
+export interface DiskDriveInfo {
+  mountPoint: string;
+  name: string;
+  fileSystem: string;
+  kind: string;
+  totalGb: number;
+  freeGb: number;
+  usedPercent: number;
+}
+
+export interface GpuDeviceInfo {
+  name: string;
+  vendor: string;
+  utilizationPercent: number | null;
+  vramUsedMb: number | null;
+  vramTotalMb: number | null;
+  temperatureC: number | null;
+  fanPercent: number | null;
+  powerWatts: number | null;
+  driverVersion: string | null;
+  source: string;
+}
+
+export interface PerformanceSnapshot {
+  cpuBrand: string;
+  cpuTotalPercent: number;
+  cpuPerCore: number[];
+  physicalCores: number;
+  logicalCores: number;
+  cpuFrequencyMhz: number;
+  processCount: number;
+  uptimeSeconds: number;
+  ramTotalGb: number;
+  ramUsedGb: number;
+  ramAvailableGb: number;
+  ramPercent: number;
+  commitUsedGb: number;
+  commitTotalGb: number;
+  diskReadMbS: number;
+  diskWriteMbS: number;
+  disks: DiskDriveInfo[];
+  gpus: GpuDeviceInfo[];
+}
+
+export interface NetworkAdapterInfo {
+  name: string;
+  ipv4List: string[];
+  macAddress: string;
+  downloadBps: number;
+  uploadBps: number;
+  totalReceivedBytes: number;
+  totalTransmittedBytes: number;
+  isActive: boolean;
+}
+
+export interface NetworkConnectionInfo {
+  pid: number;
+  processName: string;
+  protocol: "TCP" | "UDP" | string;
+  localAddr: string;
+  localPort: number;
+  remoteAddr: string;
+  remotePort: number;
+  state: string;
+  serviceHint: string;
+}
+
+export interface NetworkSnapshot {
+  totalDownloadBps: number;
+  totalUploadBps: number;
+  totalReceivedBytes: number;
+  totalTransmittedBytes: number;
+  adapters: NetworkAdapterInfo[];
+  connections: NetworkConnectionInfo[];
+  establishedCount: number;
+  listeningCount: number;
+}
+
+export interface ThermalSensor {
+  id: string;
+  label: string;
+  category: "CPU" | "GPU" | "STORAGE" | "SYSTEM" | "FAN" | string;
+  valueC: number;
+  maxSafeC: number;
+  status: "COOL" | "NORMAL" | "WARM" | "HOT" | string;
+  source: string;
+  unit: string;
+}
+
+export interface PowerStatusInfo {
+  isOnBattery: boolean;
+  hasBattery: boolean;
+  batteryPercent: number | null;
+  powerPlanName: string;
+}
+
+export interface ThermalSnapshot {
+  sensors: ThermalSensor[];
+  cpuTempC: number | null;
+  gpuTempC: number | null;
+  diskTempC: number | null;
+  isAdmin: boolean;
+  adminRecommendedReason: string | null;
+  hardwareBridgeHint: string | null;
+  power: PowerStatusInfo;
+}
+
+export interface DetailedProcessInfo {
+  pid: number;
+  parentPid: number | null;
+  name: string;
+  friendlyName: string;
+  plainDescription: string;
+  groupType: "APP" | "BACKGROUND" | "WINDOWS" | string;
+  status: string;
+  cpuPercent: number;
+  memoryMb: number;
+  diskReadKbps: number;
+  diskWriteKbps: number;
+  activeConnections: number;
+  exePath: string | null;
+  isProtected: boolean;
+}
+
+export interface ProcessesSnapshot {
+  totalCount: number;
+  appCount: number;
+  backgroundCount: number;
+  windowsCount: number;
+  processes: DetailedProcessInfo[];
+}
+
+export interface StartupAppEntry {
+  id: string;
+  name: string;
+  command: string;
+  location: string;
+  enabled: boolean;
+  impactHint: "High" | "Medium" | "Low" | string;
+  canToggle: boolean;
+}
+
+export interface WindowsServiceEntry {
+  serviceName: string;
+  displayName: string;
+  status: "RUNNING" | "STOPPED" | "PAUSED" | "PENDING" | string;
+  startType: string;
+  pid: number | null;
+  isProtected: boolean;
+  plainPurpose: string;
+}
+
+export interface StartupServicesSnapshot {
+  isAdmin: boolean;
+  startupApps: StartupAppEntry[];
+  services: WindowsServiceEntry[];
+  runningServicesCount: number;
+  enabledStartupCount: number;
+}
+
+export interface DiagnosticTriggerContext {
+  sourceTab: DetailsSubTab;
+  title: string;
+  summary: string;
+  targetProcessName?: string;
+  targetPid?: number;
+  targetMemoryMb?: number;
 }
 
 export interface TelemetryPoint {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Lock, RefreshCw, X } from "lucide-react";
+import { ArrowRight, Lock, RefreshCw, X } from "lucide-react";
 import { aegisBridge } from "../services/aegisBridge";
 import type { ProcessEntry } from "../types/agent";
 
@@ -7,12 +7,14 @@ interface ProcessInspectorPopoverProps {
   open: boolean;
   focusMetric: "cpu" | "ram";
   onClose: () => void;
+  onOpenDetailsProcesses?: () => void;
 }
 
 export function ProcessInspectorPopover({
   open,
   focusMetric,
   onClose,
+  onOpenDetailsProcesses,
 }: ProcessInspectorPopoverProps) {
   const [processes, setProcesses] = useState<ProcessEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -115,6 +117,22 @@ export function ProcessInspectorPopover({
             </div>
           ))}
         </div>
+
+        {onOpenDetailsProcesses && (
+          <div className="mt-4 flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenDetailsProcesses();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#141416] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
+            >
+              Buka Details System Monitor
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

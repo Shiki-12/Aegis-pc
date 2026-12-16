@@ -6,19 +6,32 @@ import type {
   AegisStoreSnapshot,
   AppearanceSettings,
   DaemonSettings,
+  DiagnosticTriggerContext,
   GlassTheme,
   HygieneBreakdown,
+  NetworkSnapshot,
+  PerformanceSnapshot,
   PlanItem,
   PrivilegeStatus,
   ProcessEntry,
+  ProcessesSnapshot,
   RollbackSession,
   SimulationScenarioId,
+  StartupServicesSnapshot,
   SurfaceContrast,
   SystemTelemetry,
   TelemetryPoint,
+  ThermalSnapshot,
   TraceEvent,
   WindowMaterial,
 } from "../types/agent";
+import {
+  buildBrowserNetworkFallback,
+  buildBrowserPerformanceFallback,
+  buildBrowserProcessesFallback,
+  buildBrowserStartupServicesFallback,
+  buildBrowserThermalFallback,
+} from "./monitorFallbacks";
 
 const STORAGE_APPEARANCE_KEY = "aegis.appearance.v2";
 const STORAGE_DAEMON_KEY = "aegis.daemon.v1";
@@ -1268,6 +1281,246 @@ class AegisBridgeService {
     this.state.simulationMode = false;
     if (this.lastRealTelemetry) this.state.telemetry = this.lastRealTelemetry;
     if (this.lastRealHygiene) this.state.hygiene = this.lastRealHygiene;
+    this.emit();
+  }
+
+  async getDetailsPerformance(): Promise<PerformanceSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<PerformanceSnapshot>("get_details_performance");
+    }
+    return buildBrowserPerformanceFallback();
+  }
+
+  async getDetailsProcesses(): Promise<ProcessesSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<ProcessesSnapshot>("get_details_processes");
+    }
+    return buildBrowserProcessesFallback();
+  }
+
+  async getDetailsNetwork(): Promise<NetworkSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<NetworkSnapshot>("get_details_network");
+    }
+    return buildBrowserNetworkFallback();
+  }
+
+  async getDetailsThermal(forceRefresh = false): Promise<ThermalSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<ThermalSnapshot>("get_details_thermal", { forceRefresh });
+    }
+    return buildBrowserThermalFallback();
+  }
+
+  async getDetailsStartupServices(forceRefresh = false): Promise<StartupServicesSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<StartupServicesSnapshot>("get_details_startup_services", {
+        forceRefresh,
+      });
+    }
+    return buildBrowserStartupServicesFallback();
+  }
+
+  async openProcessLocation(pid: number): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("open_process_location", { pid });
+    }
+    return "Mode Preview: explorer.exe /select hanya tersedia di desktop Windows.";
+  }
+
+  async terminateProcessSafe(pid: number, name: string): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("terminate_process_safe", { pid, name });
+    }
+    return `Mode Preview: proses '${name}' (PID ${pid}) disimulasikan dihentikan dengan aman.`;
+  }
+
+  async toggleStartupApp(id: string, enabled: boolean): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("toggle_startup_app", { id, enabled });
+    }
+    return `Mode Preview: Startup '${id}' disimulasikan ${enabled ? "diaktifkan" : "dinonaktifkan"}.`;
+  }
+
+  async controlWindowsService(
+    serviceName: string,
+    action: "start" | "stop" | "restart",
+  ): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("control_windows_service", { serviceName, action });
+    }
+    return `Mode Preview: Layanan '${serviceName}' disimulasikan ${action}.`;
+  }
+
+  /**
+   * Connects any "Analisis dengan Aegis AI" trigger from Details (System Monitor)
+   * directly into the PRD 6-stage workflow & AWAITING_HUMAN_APPROVAL gate.
+   */
+  async analyzeSystemDiagnostic(ctx: DiagnosticTriggerContext): Promise<void> {
+    if (this.state.offlineMode) {
+      this.state.statusBanner =
+        "Offline — Analisis AI dijeda. Matikan Simulate Offline Mode di Settings untuk melanjutkan.";
+      this.emit();
+      return;
+    }
+
+    const token = ++this.runToken;
+    this.state.activePlan = null;
+    this.state.statusBanner = null;
+    this.state.agentState = "TRIGGERED";
+    this.pushTrace({
+      phase: "2. TRIGGER (Details)",
+      state: "TRIGGERED",
+      thought: `Analisis dipicu dari System Monitor (${ctx.sourceTab}): ${ctx.title}`,
+      status: "WARNING",
+    });
+    this.emit();
+
+    await sleep(280);
+    if (this.runToken !== token) return;
+
+    this.state.agentState = "DIAGNOSING";
+    this.pushTrace({
+      phase: "3. INVESTIGATE",
+      state: "DIAGNOSING",
+      thought: "Mengumpulkan bukti tambahan Tier-1 Read-Only sebelum menyusun Action Plan.",
+      toolName:
+        ctx.sourceTab === "network"
+          ? "read_windows_event_logs"
+          : ctx.sourceTab === "startup"
+            ? "audit_startup_items"
+            : "list_top_processes",
+      toolTier: "TIER_1",
+      toolArgsSummary: ctx.targetPid ? `pid=${ctx.targetPid}` : "scope='local'",
+      toolOutputSummary: ctx.summary,
+      durationMs: 76,
+      status: "SUCCESS",
+    });
+    this.emit();
+
+    await sleep(320);
+    if (this.runToken !== token) return;
+
+    this.state.agentState = "PLANNING";
+    this.pushTrace({
+      phase: "4. SYNTHESIZE",
+      state: "PLANNING",
+      thought: "Menyusun Action Plan terstruktur dengan validasi Denylist & HITL Gate.",
+      status: "RUNNING",
+    });
+    this.emit();
+
+    await sleep(300);
+    if (this.runToken !== token) return;
+
+    const items: PlanItem[] = [];
+    if (ctx.sourceTab === "processes" && ctx.targetProcessName && ctx.targetPid) {
+      items.push({
+        id: `diag-kill-${ctx.targetPid}`,
+        title: `Hentikan Proses Non-Sistem: ${ctx.targetProcessName}`,
+        whyRecommended:
+          "Membebaskan memori dan siklus CPU yang sedang ditahan oleh proses ini tanpa menyentuh proses vital Windows.",
+        riskLevel: "MEDIUM",
+        estimatedImpact: ctx.targetMemoryMb
+          ? `Estimasi bebas RAM: +${(ctx.targetMemoryMb / 1024).toFixed(2)} GB`
+          : "Bebaskan RAM & CPU segera",
+        reversible: true,
+        reversibilityLabel: "Dapat di-Rollback (Simpan Path Eksekusi)",
+        toolName: "terminate_user_process",
+        toolArgs: { pid: ctx.targetPid, name: ctx.targetProcessName },
+        selected: true,
+        status: "PENDING",
+      });
+    }
+
+    if (ctx.sourceTab === "startup") {
+      items.push({
+        id: "diag-startup-trim",
+        title: "Nonaktifkan Aplikasi Auto-Start Berdampak Tinggi",
+        whyRecommended:
+          "Mengurangi beban RAM dan waktu booting Windows dengan backup entri StartupApproved.",
+        riskLevel: "MEDIUM",
+        estimatedImpact: "Boot lebih cepat & hemat RAM awal",
+        reversible: true,
+        reversibilityLabel: "Dapat di-Rollback (StartupApproved)",
+        toolName: "disable_startup_item",
+        toolArgs: { item_id: "HKCU\\Run\\HighImpactEntries" },
+        selected: true,
+        status: "PENDING",
+      });
+    }
+
+    if (ctx.sourceTab === "network") {
+      items.push({
+        id: "diag-flush-dns",
+        title: "Segarkan Cache DNS & Socket Jaringan Windows",
+        whyRecommended:
+          "Membersihkan entri resolusi domain yang macet untuk menstabilkan koneksi aktif.",
+        riskLevel: "LOW",
+        estimatedImpact: "Resolusi DNS pulih < 1 detik",
+        reversible: true,
+        reversibilityLabel: "Otomatis Pulih oleh Windows",
+        toolName: "flush_network_and_dns",
+        toolArgs: {},
+        selected: true,
+        status: "PENDING",
+      });
+    }
+
+    if (ctx.sourceTab === "thermal" || ctx.sourceTab === "performance") {
+      items.push({
+        id: "diag-power-balanced",
+        title: "Terapkan Power Plan Balanced untuk Menurunkan Suhu & Beban",
+        whyRecommended:
+          "Menyeimbangkan clock CPU dan konsumsi daya agar suhu perangkat lebih stabil.",
+        riskLevel: "LOW",
+        estimatedImpact: "Beban termal & daya lebih terkendali",
+        reversible: true,
+        reversibilityLabel: "Dapat di-Rollback (GUID Power Plan)",
+        toolName: "set_power_profile",
+        toolArgs: { mode: "Balanced" },
+        selected: true,
+        status: "PENDING",
+      });
+    }
+
+    items.push({
+      id: "diag-clean-temp",
+      title: "Bersihkan Berkas Temporary Aman (%TEMP%)",
+      whyRecommended:
+        "Mengurangi beban indeks disk dan membebaskan ruang drive C: secara aman.",
+      riskLevel: "LOW",
+      estimatedImpact: `Estimasi ruang bebas: +${Math.max(0.4, this.state.hygiene.reclaimableGb)} GB`,
+      reversible: false,
+      reversibilityLabel: "Permanen (Hapus Temp Aman)",
+      toolName: "clean_temp_cache",
+      toolArgs: { targets: ["%TEMP%"] },
+      selected: items.length === 0,
+      status: "PENDING",
+    });
+
+    this.state.activePlan = {
+      id: `plan-${Date.now().toString(36)}`,
+      createdAt: nowTimeStr(),
+      triggerTitle: ctx.title,
+      plainSummary: ctx.summary,
+      rootCause: `Hasil pemindaian langsung dari System Monitor (${ctx.sourceTab}): ${ctx.summary}`,
+      totalEstimatedSavings:
+        ctx.targetMemoryMb && ctx.targetMemoryMb > 128
+          ? `Estimasi bebas RAM: +${(ctx.targetMemoryMb / 1024).toFixed(2)} GB`
+          : "Optimasi aman & terverifikasi",
+      autoSnapshotReady: true,
+      items,
+    };
+
+    this.state.agentState = "AWAITING_HUMAN_APPROVAL";
+    this.pushTrace({
+      phase: "5. HITL GATE",
+      state: "AWAITING_HUMAN_APPROVAL",
+      thought:
+        "BERHENTI TOTAL: Action Plan siap ditinjau di console. Menunggu approval_token pengguna.",
+      status: "GATE",
+    });
     this.emit();
   }
 }
