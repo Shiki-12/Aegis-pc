@@ -1,5 +1,7 @@
-//! Full Task Manager Processes snapshot + Plain-Language Process Intelligence + Safe End Task / Open File Location.
+//! Full Task Manager Processes snapshot, Smart App Grouping, Plain-Language Intelligence,
+//! Safe End Task / Open File Location, and One-Click Safe RAM Trim (`EmptyWorkingSet`).
 
+use crate::monitor::network::normalize_app_key;
 use crate::tools::denylist::is_protected_process;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -33,6 +35,47 @@ pub struct ProcessesSnapshot {
     pub background_count: usize,
     pub windows_count: usize,
     pub processes: Vec<DetailedProcessInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupedAppProcess {
+    pub app_key: String,
+    pub friendly_name: String,
+    pub process_name: String,
+    pub plain_description: String,
+    pub process_count: usize,
+    pub pids: Vec<u32>,
+    pub total_ram_mb: f64,
+    pub ram_share_percent: f32,
+    pub total_cpu_percent: f32,
+    pub disk_io_bps: u64,
+    pub network_bps: u64,
+    pub active_connections: usize,
+    pub is_protected: bool,
+    pub severity: String, // "HEAVY" | "MODERATE" | "LIGHT"
+    pub impact_score: f32,
+    pub plain_impact_label: String,
+    pub icon_data_url: Option<String>,
+    pub children: Vec<DetailedProcessInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupedProcessesSnapshot {
+    pub total_apps: usize,
+    pub total_processes: usize,
+    pub total_ram_gb: f64,
+    pub apps: Vec<GroupedAppProcess>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RamTrimResult {
+    pub trimmed_processes: usize,
+    pub ram_before_gb: f64,
+    pub ram_after_gb: f64,
+    pub freed_mb: f64,
 }
 
 pub fn collect_processes(
@@ -112,6 +155,245 @@ pub fn collect_processes(
     }
 }
 
+pub fn group_heavy_processes(
+    snapshot: &ProcessesSnapshot,
+    total_ram_gb: f64,
+    app_network_bps: &HashMap<String, u64>,
+) -> GroupedProcessesSnapshot {
+    let total_ram_mb = (total_ram_gb * 1024.0).max(1.0);
+    let mut grouped: HashMap<String, Vec<DetailedProcessInfo>> = HashMap::new();
+
+    for proc_item in &snapshot.processes {
+        let key = normalize_app_key(&proc_item.name);
+        grouped.entry(key).or_default().push(proc_item.clone());
+    }
+
+    let mut apps: Vec<GroupedAppProcess> = grouped
+        .into_iter()
+        .map(|(app_key, mut children)| {
+            children.sort_by(|a, b| {
+                b.memory_mb
+                    .partial_cmp(&a.memory_mb)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+
+            let first = &children[0];
+            let pids: Vec<u32> = children.iter().map(|c| c.pid).collect();
+            let sum_ram_mb: f64 =
+                ((children.iter().map(|c| c.memory_mb).sum::<f64>()) * 10.0).round() / 10.0;
+            let ram_share_percent =
+                (((sum_ram_mb / total_ram_mb) * 1000.0).round() as f32 / 10.0).clamp(0.0, 100.0);
+            let total_cpu_percent = ((children.iter().map(|c| c.cpu_percent).sum::<f32>()) * 10.0)
+                .round()
+                / 10.0;
+            let disk_io_kbps: f64 = children
+                .iter()
+                .map(|c| c.disk_read_kbps + c.disk_write_kbps)
+                .sum();
+            let disk_io_bps = (disk_io_kbps * 1024.0).round() as u64;
+            let active_connections: usize = children.iter().map(|c| c.active_connections).sum();
+            let network_bps = *app_network_bps.get(&app_key).unwrap_or(&0);
+            let is_protected = children.iter().any(|c| c.is_protected);
+
+            let net_mbps = (network_bps as f64 * 8.0) / 1_000_000.0;
+            let disk_mb_s = disk_io_bps as f64 / 1_048_576.0;
+            let impact_score = (ram_share_percent * 2.1
+                + total_cpu_percent * 1.8
+                + (net_mbps as f32) * 1.2
+                + (disk_mb_s as f32) * 1.5)
+                .min(100.0);
+
+            let severity = if ram_share_percent >= 12.0 || total_cpu_percent >= 15.0 || impact_score >= 28.0 {
+                "HEAVY"
+            } else if ram_share_percent >= 4.0 || total_cpu_percent >= 5.0 || net_mbps >= 2.0 {
+                "MODERATE"
+            } else {
+                "LIGHT"
+            }
+            .to_string();
+
+            let plain_impact_label = build_plain_impact_label(
+                ram_share_percent,
+                total_cpu_percent,
+                net_mbps,
+                children.len(),
+            );
+
+            GroupedAppProcess {
+                app_key,
+                friendly_name: first.friendly_name.clone(),
+                process_name: first.name.clone(),
+                plain_description: first.plain_description.clone(),
+                process_count: children.len(),
+                pids,
+                total_ram_mb: sum_ram_mb,
+                ram_share_percent,
+                total_cpu_percent: total_cpu_percent.clamp(0.0, 100.0),
+                disk_io_bps,
+                network_bps,
+                active_connections,
+                is_protected,
+                severity,
+                impact_score: (impact_score * 10.0).round() / 10.0,
+                plain_impact_label,
+                icon_data_url: None,
+                children,
+            }
+        })
+        .collect();
+
+    apps.sort_by(|a, b| {
+        b.impact_score
+            .partial_cmp(&a.impact_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                b.total_ram_mb
+                    .partial_cmp(&a.total_ram_mb)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+
+    // Attach cached real Windows `.exe` icons for Top 10 grouped apps only (tiny IPC payload).
+    for app in apps.iter_mut().take(10) {
+        if let Some(raw_path) = app
+            .children
+            .iter()
+            .find_map(|c| c.exe_path.as_deref())
+        {
+            // Expand masked `C:\Users\<USER>\...` back if needed via current env var
+            let resolved = resolve_masked_path(raw_path);
+            app.icon_data_url = super::app_icons::extract_exe_icon_data_url(&resolved);
+        }
+    }
+
+    GroupedProcessesSnapshot {
+        total_apps: apps.len(),
+        total_processes: snapshot.total_count,
+        total_ram_gb,
+        apps,
+    }
+}
+
+fn resolve_masked_path(path: &str) -> String {
+    if path.contains("<USER>") {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let username = std::path::Path::new(&profile)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if !username.is_empty() {
+                return path.replace("<USER>", &username);
+            }
+        }
+    }
+    path.to_string()
+}
+
+fn build_plain_impact_label(
+    ram_share: f32,
+    cpu_pct: f32,
+    net_mbps: f64,
+    process_count: usize,
+) -> String {
+    if net_mbps >= 5.0 {
+        return format!("Menyedot internet {net_mbps:.1} Mbps");
+    }
+    if cpu_pct >= 15.0 {
+        return format!("CPU tinggi saat ini ({cpu_pct:.0}%)");
+    }
+    if ram_share >= 8.0 {
+        if process_count > 1 {
+            return format!("Menyedot {ram_share:.0}% RAM ({process_count} tab/proses)");
+        }
+        return format!("Menyedot {ram_share:.0}% RAM");
+    }
+    if process_count > 1 {
+        return format!("{process_count} proses aktif");
+    }
+    "Beban ringan".to_string()
+}
+
+/// One-click safe non-AI RAM Trim (`EmptyWorkingSet`) for user-space non-protected processes.
+/// Never kills any application and skips all `denylist.rs` processes + AegisPC itself.
+#[cfg(target_os = "windows")]
+pub fn run_safe_ram_trim_impl() -> Result<RamTrimResult, String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+    };
+
+    let (before_used, _total) = read_physical_memory_bytes();
+    let self_pid = std::process::id();
+
+    let mut sys = System::new().map_err(|e| format!("Gagal membaca proses Windows: {e}"))?;
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+
+    let mut trimmed_processes = 0usize;
+    for (pid, proc_info) in sys.processes() {
+        let pid_u32 = pid.as_u32();
+        if pid_u32 <= 4 || pid_u32 == self_pid {
+            continue;
+        }
+        let name = proc_info.name().to_string_lossy().into_owned();
+        if is_protected_process(&name) {
+            continue;
+        }
+        if proc_info.memory() < 32 * 1_048_576 {
+            continue;
+        }
+
+        unsafe {
+            if let Ok(handle) = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA,
+                false,
+                pid_u32,
+            ) {
+                if EmptyWorkingSet(handle).is_ok() {
+                    trimmed_processes += 1;
+                }
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    let (after_used, _) = read_physical_memory_bytes();
+
+    const GIB: f64 = 1_073_741_824.0;
+    const MIB: f64 = 1_048_576.0;
+    let ram_before_gb = ((before_used as f64 / GIB) * 100.0).round() / 100.0;
+    let ram_after_gb = ((after_used as f64 / GIB) * 100.0).round() / 100.0;
+    let freed_mb = ((before_used.saturating_sub(after_used) as f64 / MIB) * 10.0).round() / 10.0;
+
+    Ok(RamTrimResult {
+        trimmed_processes,
+        ram_before_gb,
+        ram_after_gb,
+        freed_mb,
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn run_safe_ram_trim_impl() -> Result<RamTrimResult, String> {
+    Err("Safe RAM Trim hanya didukung pada Windows.".to_string())
+}
+
+#[cfg(target_os = "windows")]
+pub fn read_physical_memory_bytes() -> (u64, u64) {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GlobalMemoryStatusEx(&mut status) }.is_ok() {
+        let used = status.ullTotalPhys.saturating_sub(status.ullAvailPhys);
+        return (used, status.ullTotalPhys);
+    }
+    (0, 16 * 1_073_741_824)
+}
+
 pub fn open_process_location_impl(pid: u32) -> Result<String, String> {
     let mut sys = System::new().map_err(|e| format!("Gagal inisialisasi sysinfo: {e}"))?;
     let target_pid = Pid::from_u32(pid);
@@ -120,9 +402,10 @@ pub fn open_process_location_impl(pid: u32) -> Result<String, String> {
     let proc_info = sys
         .process(target_pid)
         .ok_or_else(|| format!("Proses PID {pid} tidak lagi aktif."))?;
-    let exe_path = proc_info
-        .exe()
-        .ok_or_else(|| "Lokasi executable proses ini tidak dapat diakses (mungkin proses sistem terproteksi).".to_string())?;
+    let exe_path = proc_info.exe().ok_or_else(|| {
+        "Lokasi executable proses ini tidak dapat diakses (mungkin proses sistem terproteksi)."
+            .to_string()
+    })?;
     let path_str = exe_path.to_string_lossy().into_owned();
 
     super::hidden_command("explorer.exe")
@@ -311,4 +594,55 @@ fn describe_process_plainly(name: &str, group_type: &str) -> (String, String) {
         _ => "Proses latar belakang dari aplikasi atau driver terpasang.",
     };
     (clean_base, default_desc.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{group_heavy_processes, DetailedProcessInfo, ProcessesSnapshot};
+    use std::collections::HashMap;
+
+    #[test]
+    fn groups_and_sorts_heavy_app_processes() {
+        let make = |pid: u32, name: &str, friendly: &str, ram: f64, cpu: f32| DetailedProcessInfo {
+            pid,
+            parent_pid: Some(1),
+            name: name.to_string(),
+            friendly_name: friendly.to_string(),
+            plain_description: "desc".to_string(),
+            group_type: "APP".to_string(),
+            status: "Run".to_string(),
+            cpu_percent: cpu,
+            memory_mb: ram,
+            disk_read_kbps: 0.0,
+            disk_write_kbps: 0.0,
+            active_connections: 1,
+            exe_path: None,
+            is_protected: false,
+        };
+
+        let snap = ProcessesSnapshot {
+            total_count: 3,
+            app_count: 3,
+            background_count: 0,
+            windows_count: 0,
+            processes: vec![
+                make(10, "chrome.exe", "Google Chrome", 1200.0, 5.0),
+                make(11, "chrome.exe", "Google Chrome", 900.0, 4.0),
+                make(20, "notepad.exe", "Notepad", 60.0, 0.2),
+            ],
+        };
+
+        let mut net_map = HashMap::new();
+        net_map.insert("chrome".to_string(), 2_000_000);
+
+        let grouped = group_heavy_processes(&snap, 16.0, &net_map);
+        assert_eq!(grouped.total_apps, 2);
+        assert_eq!(grouped.apps[0].app_key, "chrome");
+        assert_eq!(grouped.apps[0].process_count, 2);
+        assert_eq!(grouped.apps[0].total_ram_mb, 2100.0);
+        assert_eq!(grouped.apps[0].severity, "HEAVY");
+        assert_eq!(grouped.apps[0].children.len(), 2);
+        assert_eq!(grouped.apps[1].app_key, "notepad");
+        assert_eq!(grouped.apps[1].severity, "LIGHT");
+    }
 }

@@ -1,11 +1,32 @@
-//! Real-time Network adapter throughput (`sysinfo::Networks`) and active TCP/UDP
-//! connections mapped to owning PID & process name via Win32 IP Helper (`GetExtendedTcpTable` / `GetExtendedUdpTable`).
+//! Real-time Network adapter throughput (`sysinfo::Networks`), active TCP/UDP
+//! connections (`GetExtendedTcpTable` / `GetExtendedUdpTable`), and 2-layer
+//! Per-App Bandwidth Leaderboard:
+//! - Layer 1 (Admin): Win32 TCP EStats (`SetPerTcpConnectionEStats` / `GetPerTcpConnectionEStats`)
+//! - Layer 2 (Standard Non-Admin): `GetProcessIoCounters` (`OtherTransferCount`) delta +
+//!   ESTABLISHED connection weighting normalized to total adapter throughput.
 
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::time::Instant;
 use sysinfo::{Networks, System};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TcpConnKey {
+    pub local_addr: u32,
+    pub local_port: u32,
+    pub remote_addr: u32,
+    pub remote_port: u32,
+}
+
+#[derive(Default)]
+pub struct NetworkBandwidthTracker {
+    prev_estats: HashMap<TcpConnKey, (u64, u64)>,
+    estats_enabled: HashSet<TcpConnKey>,
+    prev_io_other: HashMap<u32, u64>,
+    session_app_bytes: HashMap<String, (u64, u64)>,
+    pub last_app_bps: HashMap<String, u64>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,21 +57,62 @@ pub struct NetworkConnectionInfo {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AppNetworkUsage {
+    pub app_key: String,
+    pub friendly_name: String,
+    pub process_name: String,
+    pub process_count: usize,
+    pub download_bps: u64,
+    pub upload_bps: u64,
+    pub total_bps: u64,
+    pub download_mbps: f64,
+    pub upload_mbps: f64,
+    pub session_total_mb: f64,
+    pub active_connections: usize,
+    pub share_percent: f32,
+    pub category_label: String,
+    pub plain_status: String,
+    pub icon_data_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppNetworkLeaderboard {
+    pub measurement_mode: String, // "EXACT_ESTATS" | "ESTIMATED_STANDARD"
+    pub estats_tracked_connections: usize,
+    pub total_download_bps: u64,
+    pub total_upload_bps: u64,
+    pub apps: Vec<AppNetworkUsage>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NetworkSnapshot {
+    pub measurement_mode: String,
+    pub estats_tracked_connections: usize,
     pub total_download_bps: u64,
     pub total_upload_bps: u64,
     pub total_received_bytes: u64,
     pub total_transmitted_bytes: u64,
     pub adapters: Vec<NetworkAdapterInfo>,
     pub connections: Vec<NetworkConnectionInfo>,
+    pub app_usage: Vec<AppNetworkUsage>,
     pub established_count: usize,
     pub listening_count: usize,
+}
+
+#[derive(Clone)]
+struct RawTcpRow {
+    key: TcpConnKey,
+    state: u32,
+    owning_pid: u32,
 }
 
 pub fn collect_network(
     networks: &mut Networks,
     last_refresh: &mut Instant,
     sys: &System,
+    tracker: &mut NetworkBandwidthTracker,
 ) -> NetworkSnapshot {
     let elapsed = last_refresh.elapsed().as_secs_f64().max(0.25);
     *last_refresh = Instant::now();
@@ -109,21 +171,78 @@ pub fn collect_network(
         .iter()
         .map(|(pid, p)| (pid.as_u32(), p.name().to_string_lossy().into_owned()))
         .collect();
+    let app_exe_paths: HashMap<String, String> = sys
+        .processes()
+        .iter()
+        .filter_map(|(_, p)| {
+            let key = normalize_app_key(&p.name().to_string_lossy());
+            let path = p.exe()?.to_string_lossy().into_owned();
+            Some((key, path))
+        })
+        .collect();
 
-    let connections = read_active_connections(&pid_names);
+    let (connections, tcp_rows) = read_active_connections_and_tcp(&pid_names);
     let established_count = connections
         .iter()
         .filter(|c| c.state == "ESTABLISHED")
         .count();
     let listening_count = connections.iter().filter(|c| c.state == "LISTEN").count();
 
+    let mut udp_by_pid: HashMap<u32, usize> = HashMap::new();
+    for conn in &connections {
+        if conn.protocol == "UDP" && conn.pid > 4 {
+            *udp_by_pid.entry(conn.pid).or_insert(0) += 1;
+        }
+    }
+
+    let (measurement_mode, estats_tracked_connections, pid_dl_ul_bps) = compute_per_pid_bandwidth(
+        &tcp_rows,
+        &udp_by_pid,
+        &pid_names,
+        total_download_bps,
+        total_upload_bps,
+        elapsed,
+        tracker,
+    );
+
+    let mut established_by_pid: HashMap<u32, usize> = HashMap::new();
+    for conn in &connections {
+        if conn.state == "ESTABLISHED" {
+            *established_by_pid.entry(conn.pid).or_insert(0) += 1;
+        }
+    }
+
+    let mut app_usage = aggregate_app_network_usage(
+        &pid_names,
+        &pid_dl_ul_bps,
+        &established_by_pid,
+        elapsed,
+        total_download_bps.saturating_add(total_upload_bps),
+        &mut tracker.session_app_bytes,
+    );
+
+    // Attach cached real Windows `.exe` icons for Top 10 network apps only.
+    for app in app_usage.iter_mut().take(10) {
+        if let Some(exe_path) = app_exe_paths.get(&app.app_key) {
+            app.icon_data_url = super::app_icons::extract_exe_icon_data_url(exe_path);
+        }
+    }
+
+    tracker.last_app_bps = app_usage
+        .iter()
+        .map(|a| (a.app_key.clone(), a.total_bps))
+        .collect();
+
     NetworkSnapshot {
+        measurement_mode,
+        estats_tracked_connections,
         total_download_bps,
         total_upload_bps,
         total_received_bytes,
         total_transmitted_bytes,
         adapters,
         connections,
+        app_usage,
         established_count,
         listening_count,
     }
@@ -132,10 +251,426 @@ pub fn collect_network(
 pub fn count_connections_by_pid() -> HashMap<u32, usize> {
     let empty = HashMap::new();
     let mut counts = HashMap::new();
-    for conn in read_active_connections(&empty) {
+    let (conns, _) = read_active_connections_and_tcp(&empty);
+    for conn in conns {
         *counts.entry(conn.pid).or_insert(0) += 1;
     }
     counts
+}
+
+fn compute_per_pid_bandwidth(
+    tcp_rows: &[RawTcpRow],
+    udp_by_pid: &HashMap<u32, usize>,
+    pid_names: &HashMap<u32, String>,
+    total_dl_bps: u64,
+    total_ul_bps: u64,
+    elapsed: f64,
+    tracker: &mut NetworkBandwidthTracker,
+) -> (String, usize, HashMap<u32, (u64, u64)>) {
+    // Layer 1: Exact Win32 TCP EStats (works when running as Administrator)
+    if let Some(mut exact_map) = try_read_tcp_estats(tcp_rows, elapsed, tracker) {
+        let tracked = tracker.estats_enabled.len();
+
+        // Supplement QUIC / HTTP3 / Discord / Game UDP traffic using residual adapter throughput
+        let tcp_dl_sum: u64 = exact_map.values().map(|v| v.0).sum();
+        let tcp_ul_sum: u64 = exact_map.values().map(|v| v.1).sum();
+        let residual_dl = total_dl_bps.saturating_sub(tcp_dl_sum);
+        let residual_ul = total_ul_bps.saturating_sub(tcp_ul_sum);
+
+        if (residual_dl > 2_000 || residual_ul > 2_000) && !udp_by_pid.is_empty() {
+            let mut udp_weights: HashMap<u32, f64> = HashMap::new();
+            for (&pid, &udp_count) in udp_by_pid {
+                if pid <= 4 || !pid_names.contains_key(&pid) {
+                    continue;
+                }
+                let io_delta = read_process_other_io_delta(pid, &mut tracker.prev_io_other);
+                if io_delta > 0 {
+                    udp_weights.insert(pid, io_delta as f64 + udp_count as f64 * 64.0);
+                }
+            }
+            let total_w: f64 = udp_weights.values().sum();
+            if total_w > 0.0 {
+                for (pid, w) in udp_weights {
+                    let ratio = w / total_w;
+                    let entry = exact_map.entry(pid).or_insert((0, 0));
+                    entry.0 = entry.0.saturating_add((residual_dl as f64 * ratio).round() as u64);
+                    entry.1 = entry.1.saturating_add((residual_ul as f64 * ratio).round() as u64);
+                }
+            }
+        }
+
+        return ("EXACT_ESTATS".to_string(), tracked, exact_map);
+    }
+
+    // Layer 2: Non-Admin fallback using `GetProcessIoCounters` (`OtherTransferCount`) delta +
+    // ESTABLISHED TCP / active UDP weighting normalized to total adapter throughput.
+    let mut pid_conn_counts: HashMap<u32, usize> = HashMap::new();
+    for row in tcp_rows {
+        if row.state == 5 {
+            *pid_conn_counts.entry(row.owning_pid).or_insert(0) += 1;
+        }
+    }
+    for (&pid, &udp_c) in udp_by_pid {
+        *pid_conn_counts.entry(pid).or_insert(0) += udp_c.min(2);
+    }
+
+    let mut weights: HashMap<u32, f64> = HashMap::new();
+    let mut current_io_seen = HashSet::new();
+    for (&pid, &est_count) in &pid_conn_counts {
+        if pid <= 4 || !pid_names.contains_key(&pid) {
+            continue;
+        }
+        current_io_seen.insert(pid);
+        let io_delta = read_process_other_io_delta(pid, &mut tracker.prev_io_other);
+        let weight = if io_delta > 0 {
+            io_delta as f64 + (est_count as f64 * 128.0)
+        } else {
+            est_count as f64 * 64.0
+        };
+        if weight > 0.0 {
+            weights.insert(pid, weight);
+        }
+    }
+    tracker
+        .prev_io_other
+        .retain(|pid, _| current_io_seen.contains(pid));
+
+    let total_weight: f64 = weights.values().sum();
+    let mut result = HashMap::new();
+    if total_weight > 0.0 {
+        for (pid, w) in weights {
+            let ratio = w / total_weight;
+            let dl = (total_dl_bps as f64 * ratio).round() as u64;
+            let ul = (total_ul_bps as f64 * ratio).round() as u64;
+            result.insert(pid, (dl, ul));
+        }
+    }
+
+    ("ESTIMATED_STANDARD".to_string(), 0, result)
+}
+
+#[cfg(target_os = "windows")]
+fn try_read_tcp_estats(
+    tcp_rows: &[RawTcpRow],
+    elapsed: f64,
+    tracker: &mut NetworkBandwidthTracker,
+) -> Option<HashMap<u32, (u64, u64)>> {
+    use crate::privilege::is_current_process_elevated;
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetPerTcpConnectionEStats, SetPerTcpConnectionEStats, TcpConnectionEstatsData,
+        MIB_TCPROW_LH, MIB_TCPROW_LH_0, TCP_ESTATS_DATA_ROD_v0, TCP_ESTATS_DATA_RW_v0,
+    };
+
+    if !is_current_process_elevated() {
+        return None;
+    }
+
+    let mut active_keys = HashSet::new();
+    let mut pid_bps: HashMap<u32, (u64, u64)> = HashMap::new();
+    let mut any_success = false;
+
+    for row in tcp_rows {
+        if row.state != 5 || row.owning_pid <= 4 {
+            continue;
+        }
+        active_keys.insert(row.key.clone());
+
+        let mib_row = MIB_TCPROW_LH {
+            Anonymous: MIB_TCPROW_LH_0 { dwState: row.state },
+            dwLocalAddr: row.key.local_addr,
+            dwLocalPort: row.key.local_port,
+            dwRemoteAddr: row.key.remote_addr,
+            dwRemotePort: row.key.remote_port,
+        };
+
+        if !tracker.estats_enabled.contains(&row.key) {
+            let rw = TCP_ESTATS_DATA_RW_v0 {
+                EnableCollection: true.into(),
+            };
+            let rw_bytes = unsafe {
+                std::slice::from_raw_parts(
+                    (&raw const rw).cast::<u8>(),
+                    std::mem::size_of::<TCP_ESTATS_DATA_RW_v0>(),
+                )
+            };
+            let status = unsafe {
+                SetPerTcpConnectionEStats(
+                    &mib_row,
+                    TcpConnectionEstatsData,
+                    rw_bytes,
+                    0,
+                    0,
+                )
+            };
+            if status == 0 {
+                tracker.estats_enabled.insert(row.key.clone());
+            } else {
+                continue;
+            }
+        }
+
+        let mut rod = TCP_ESTATS_DATA_ROD_v0::default();
+        let rod_bytes = unsafe {
+            std::slice::from_raw_parts_mut(
+                (&raw mut rod).cast::<u8>(),
+                std::mem::size_of::<TCP_ESTATS_DATA_ROD_v0>(),
+            )
+        };
+        let status = unsafe {
+            GetPerTcpConnectionEStats(
+                &mib_row,
+                TcpConnectionEstatsData,
+                None,
+                0,
+                None,
+                0,
+                Some(rod_bytes),
+                0,
+            )
+        };
+
+        if status == 0 {
+            any_success = true;
+            let (prev_in, prev_out) = tracker
+                .prev_estats
+                .insert(row.key.clone(), (rod.DataBytesIn, rod.DataBytesOut))
+                .unwrap_or((rod.DataBytesIn, rod.DataBytesOut));
+            let delta_in = rod.DataBytesIn.saturating_sub(prev_in);
+            let delta_out = rod.DataBytesOut.saturating_sub(prev_out);
+            let dl_bps = (delta_in as f64 / elapsed).round() as u64;
+            let ul_bps = (delta_out as f64 / elapsed).round() as u64;
+
+            let entry = pid_bps.entry(row.owning_pid).or_insert((0, 0));
+            entry.0 = entry.0.saturating_add(dl_bps);
+            entry.1 = entry.1.saturating_add(ul_bps);
+        }
+    }
+
+    tracker.estats_enabled.retain(|k| active_keys.contains(k));
+    tracker.prev_estats.retain(|k, _| active_keys.contains(k));
+
+    if any_success {
+        Some(pid_bps)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn try_read_tcp_estats(
+    _tcp_rows: &[RawTcpRow],
+    _elapsed: f64,
+    _tracker: &mut NetworkBandwidthTracker,
+) -> Option<HashMap<u32, (u64, u64)>> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn read_process_other_io_delta(pid: u32, prev_map: &mut HashMap<u32, u64>) -> u64 {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        GetProcessIoCounters, OpenProcess, IO_COUNTERS, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return 0;
+        };
+        let mut counters = IO_COUNTERS::default();
+        let ok = GetProcessIoCounters(handle, &mut counters).is_ok();
+        let _ = CloseHandle(handle);
+
+        if !ok {
+            return 0;
+        }
+        let current = counters.OtherTransferCount;
+        let prev = prev_map.insert(pid, current).unwrap_or(current);
+        current.saturating_sub(prev)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_process_other_io_delta(_pid: u32, _prev_map: &mut HashMap<u32, u64>) -> u64 {
+    0
+}
+
+pub fn aggregate_app_network_usage(
+    pid_names: &HashMap<u32, String>,
+    pid_dl_ul_bps: &HashMap<u32, (u64, u64)>,
+    established_by_pid: &HashMap<u32, usize>,
+    elapsed_secs: f64,
+    adapter_total_bps: u64,
+    session_app_bytes: &mut HashMap<String, (u64, u64)>,
+) -> Vec<AppNetworkUsage> {
+    struct Acc {
+        process_name: String,
+        pids: HashSet<u32>,
+        dl_bps: u64,
+        ul_bps: u64,
+        active_connections: usize,
+    }
+
+    let mut grouped: HashMap<String, Acc> = HashMap::new();
+
+    for (&pid, &conns) in established_by_pid {
+        if conns == 0 {
+            continue;
+        }
+        let Some(name) = pid_names.get(&pid) else {
+            continue;
+        };
+        let app_key = normalize_app_key(name);
+        let (dl, ul) = pid_dl_ul_bps.get(&pid).copied().unwrap_or((0, 0));
+
+        let acc = grouped.entry(app_key).or_insert_with(|| Acc {
+            process_name: name.clone(),
+            pids: HashSet::new(),
+            dl_bps: 0,
+            ul_bps: 0,
+            active_connections: 0,
+        });
+        acc.pids.insert(pid);
+        acc.dl_bps = acc.dl_bps.saturating_add(dl);
+        acc.ul_bps = acc.ul_bps.saturating_add(ul);
+        acc.active_connections += conns;
+    }
+
+    // Also include PIDs with EStats bandwidth even if connection just transitioned
+    for (&pid, &(dl, ul)) in pid_dl_ul_bps {
+        if dl == 0 && ul == 0 {
+            continue;
+        }
+        let Some(name) = pid_names.get(&pid) else {
+            continue;
+        };
+        let app_key = normalize_app_key(name);
+        if !grouped.contains_key(&app_key) {
+            let mut pids = HashSet::new();
+            pids.insert(pid);
+            grouped.insert(
+                app_key,
+                Acc {
+                    process_name: name.clone(),
+                    pids,
+                    dl_bps: dl,
+                    ul_bps: ul,
+                    active_connections: *established_by_pid.get(&pid).unwrap_or(&0),
+                },
+            );
+        }
+    }
+
+    let denom_bps = grouped
+        .values()
+        .map(|a| a.dl_bps.saturating_add(a.ul_bps))
+        .sum::<u64>()
+        .max(adapter_total_bps)
+        .max(1);
+
+    let mut result: Vec<AppNetworkUsage> = grouped
+        .into_iter()
+        .map(|(app_key, acc)| {
+            let total_bps = acc.dl_bps.saturating_add(acc.ul_bps);
+            let dl_bytes_add = (acc.dl_bps as f64 * elapsed_secs).round() as u64;
+            let ul_bytes_add = (acc.ul_bps as f64 * elapsed_secs).round() as u64;
+            let sess = session_app_bytes.entry(app_key.clone()).or_insert((0, 0));
+            sess.0 = sess.0.saturating_add(dl_bytes_add);
+            sess.1 = sess.1.saturating_add(ul_bytes_add);
+
+            let download_mbps = (((acc.dl_bps as f64 * 8.0) / 1_000_000.0) * 100.0).round() / 100.0;
+            let upload_mbps = (((acc.ul_bps as f64 * 8.0) / 1_000_000.0) * 100.0).round() / 100.0;
+            let session_total_mb =
+                ((((sess.0.saturating_add(sess.1)) as f64) / 1_048_576.0) * 100.0).round() / 100.0;
+            let share_percent = if total_bps > 0 {
+                ((total_bps as f64 / denom_bps as f64) * 1000.0).round() as f32 / 10.0
+            } else {
+                0.0
+            };
+
+            let (friendly_name, category_label) = describe_network_app(&acc.process_name);
+            let plain_status = classify_network_status(download_mbps, upload_mbps, acc.active_connections);
+
+            AppNetworkUsage {
+                app_key,
+                friendly_name,
+                process_name: acc.process_name,
+                process_count: acc.pids.len(),
+                download_bps: acc.dl_bps,
+                upload_bps: acc.ul_bps,
+                total_bps,
+                download_mbps,
+                upload_mbps,
+                session_total_mb,
+                active_connections: acc.active_connections,
+                share_percent: share_percent.clamp(0.0, 100.0),
+                category_label,
+                plain_status,
+                icon_data_url: None,
+            }
+        })
+        .collect();
+
+    result.sort_by(|a, b| {
+        b.total_bps
+            .cmp(&a.total_bps)
+            .then_with(|| b.active_connections.cmp(&a.active_connections))
+    });
+    result
+}
+
+pub fn normalize_app_key(process_name: &str) -> String {
+    process_name
+        .trim()
+        .to_ascii_lowercase()
+        .trim_end_matches(".exe")
+        .to_string()
+}
+
+fn describe_network_app(name: &str) -> (String, String) {
+    let key = normalize_app_key(name);
+    match key.as_str() {
+        "chrome" => ("Google Chrome".to_string(), "Browser".to_string()),
+        "msedge" => ("Microsoft Edge".to_string(), "Browser".to_string()),
+        "firefox" => ("Mozilla Firefox".to_string(), "Browser".to_string()),
+        "brave" => ("Brave Browser".to_string(), "Browser".to_string()),
+        "opera" => ("Opera Browser".to_string(), "Browser".to_string()),
+        "discord" => ("Discord".to_string(), "Komunikasi".to_string()),
+        "slack" => ("Slack".to_string(), "Komunikasi".to_string()),
+        "zoom" => ("Zoom Workplace".to_string(), "Komunikasi".to_string()),
+        "teams" | "ms-teams" => ("Microsoft Teams".to_string(), "Komunikasi".to_string()),
+        "whatsapp" => ("WhatsApp Desktop".to_string(), "Komunikasi".to_string()),
+        "telegram" => ("Telegram".to_string(), "Komunikasi".to_string()),
+        "spotify" => ("Spotify".to_string(), "Media".to_string()),
+        "obs64" => ("OBS Studio".to_string(), "Streaming".to_string()),
+        "steam" | "steamwebhelper" => ("Steam".to_string(), "Game / Launcher".to_string()),
+        "epicgameslauncher" => ("Epic Games".to_string(), "Game / Launcher".to_string()),
+        "code" => ("Visual Studio Code".to_string(), "Pengembangan".to_string()),
+        "node" => ("Node.js".to_string(), "Pengembangan".to_string()),
+        "cargo" | "rustc" => ("Rust Toolchain".to_string(), "Pengembangan".to_string()),
+        "figma" | "figma_agent" => ("Figma".to_string(), "Desain".to_string()),
+        "onedrive" | "onedriveupdater" => ("OneDrive".to_string(), "Sinkronisasi Cloud".to_string()),
+        "googledrivefs" => ("Google Drive".to_string(), "Sinkronisasi Cloud".to_string()),
+        "svchost" | "system" | "msmpeng" | "tiworker" | "backgroundtaskhost" => {
+            (name.trim_end_matches(".exe").to_string(), "Sistem".to_string())
+        }
+        _ => (name.trim_end_matches(".exe").to_string(), "Aplikasi".to_string()),
+    }
+}
+
+fn classify_network_status(dl_mbps: f64, ul_mbps: f64, active_conns: usize) -> String {
+    if dl_mbps >= 10.0 {
+        "Sedang mengunduh cepat".to_string()
+    } else if ul_mbps >= 4.0 {
+        "Mengunggah data besar".to_string()
+    } else if dl_mbps >= 1.5 || ul_mbps >= 0.8 {
+        "Streaming / panggilan aktif".to_string()
+    } else if dl_mbps >= 0.08 || ul_mbps >= 0.05 {
+        "Sinkronisasi latar belakang".to_string()
+    } else if active_conns > 0 {
+        "Siaga".to_string()
+    } else {
+        "Idle".to_string()
+    }
 }
 
 pub fn port_service_hint(port: u16, protocol: &str) -> &'static str {
@@ -154,7 +689,7 @@ pub fn port_service_hint(port: u16, protocol: &str) -> &'static str {
         5432 => "Database PostgreSQL",
         6379 => "Redis Cache",
         27017 => "Database MongoDB",
-        1420 | 3000 | 4173 | 5173 | 8000 | 8080 | 8443 => "Server Pengembangan Lokal",
+        1420 | 3000 | 4173 | 5173 | 8000 | 8080 | 8443 | 19420 => "Server Pengembangan / Aegis",
         5353 => "mDNS (Penemuan Perangkat Lokal)",
         1900 => "SSDP / UPnP Jaringan Lokal",
         123 => "NTP (Sinkronisasi Waktu)",
@@ -165,7 +700,9 @@ pub fn port_service_hint(port: u16, protocol: &str) -> &'static str {
 }
 
 #[cfg(target_os = "windows")]
-fn read_active_connections(pid_names: &HashMap<u32, String>) -> Vec<NetworkConnectionInfo> {
+fn read_active_connections_and_tcp(
+    pid_names: &HashMap<u32, String>,
+) -> (Vec<NetworkConnectionInfo>, Vec<RawTcpRow>) {
     use windows::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
         MIB_UDPROW_OWNER_PID, MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
@@ -174,9 +711,9 @@ fn read_active_connections(pid_names: &HashMap<u32, String>) -> Vec<NetworkConne
     use windows::Win32::Networking::WinSock::AF_INET;
 
     let mut list = Vec::new();
+    let mut raw_tcp = Vec::new();
     let af_inet = u32::from(AF_INET.0);
 
-    // 1. Enumerate IPv4 TCP connections mapped to PID
     unsafe {
         let mut size: u32 = 0;
         let _ = GetExtendedTcpTable(
@@ -215,6 +752,17 @@ fn read_active_connections(pid_names: &HashMap<u32, String>) -> Vec<NetworkConne
                     let state = tcp_state_name(row.dwState).to_string();
                     let hint_port = if remote_port > 0 { remote_port } else { local_port };
 
+                    raw_tcp.push(RawTcpRow {
+                        key: TcpConnKey {
+                            local_addr: row.dwLocalAddr,
+                            local_port: row.dwLocalPort,
+                            remote_addr: row.dwRemoteAddr,
+                            remote_port: row.dwRemotePort,
+                        },
+                        state: row.dwState,
+                        owning_pid: pid,
+                    });
+
                     list.push(NetworkConnectionInfo {
                         pid,
                         process_name: resolve_pid_name(pid, pid_names),
@@ -231,7 +779,6 @@ fn read_active_connections(pid_names: &HashMap<u32, String>) -> Vec<NetworkConne
         }
     }
 
-    // 2. Enumerate IPv4 UDP endpoints mapped to PID
     unsafe {
         let mut size: u32 = 0;
         let _ = GetExtendedUdpTable(None, &mut size, false, af_inet, UDP_TABLE_OWNER_PID, 0);
@@ -287,12 +834,14 @@ fn read_active_connections(pid_names: &HashMap<u32, String>) -> Vec<NetworkConne
             .then_with(|| a.process_name.cmp(&b.process_name))
     });
     list.truncate(220);
-    list
+    (list, raw_tcp)
 }
 
 #[cfg(not(target_os = "windows"))]
-fn read_active_connections(_pid_names: &HashMap<u32, String>) -> Vec<NetworkConnectionInfo> {
-    Vec::new()
+fn read_active_connections_and_tcp(
+    _pid_names: &HashMap<u32, String>,
+) -> (Vec<NetworkConnectionInfo>, Vec<RawTcpRow>) {
+    (Vec::new(), Vec::new())
 }
 
 fn resolve_pid_name(pid: u32, pid_names: &HashMap<u32, String>) -> String {
@@ -328,12 +877,42 @@ fn tcp_state_name(code: u32) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::port_service_hint;
+    use super::{aggregate_app_network_usage, port_service_hint};
+    use std::collections::HashMap;
 
     #[test]
     fn maps_common_ports_to_plain_language_hints() {
         assert_eq!(port_service_hint(443, "TCP"), "HTTPS (Web Terenkripsi)");
         assert_eq!(port_service_hint(53, "UDP"), "DNS (Resolusi Domain)");
-        assert_eq!(port_service_hint(5173, "TCP"), "Server Pengembangan Lokal");
+        assert_eq!(port_service_hint(5173, "TCP"), "Server Pengembangan / Aegis");
+    }
+
+    #[test]
+    fn aggregates_and_sorts_app_network_usage() {
+        let mut names = HashMap::new();
+        names.insert(101, "chrome.exe".to_string());
+        names.insert(102, "chrome.exe".to_string());
+        names.insert(201, "discord.exe".to_string());
+
+        let mut bps = HashMap::new();
+        bps.insert(101, (1_000_000, 100_000));
+        bps.insert(102, (500_000, 50_000));
+        bps.insert(201, (200_000, 150_000));
+
+        let mut conns = HashMap::new();
+        conns.insert(101, 4);
+        conns.insert(102, 2);
+        conns.insert(201, 3);
+
+        let mut session = HashMap::new();
+        let ranked = aggregate_app_network_usage(&names, &bps, &conns, 1.0, 2_000_000, &mut session);
+
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].app_key, "chrome");
+        assert_eq!(ranked[0].process_count, 2);
+        assert_eq!(ranked[0].download_bps, 1_500_000);
+        assert_eq!(ranked[0].active_connections, 6);
+        assert_eq!(ranked[1].app_key, "discord");
+        assert!(ranked[0].share_percent > ranked[1].share_percent);
     }
 }

@@ -21,7 +21,11 @@
   --obsidian-bg: #141416;
   --obsidian-fg: #fafafa;
   --obsidian-pill-bg: #e4e4e7;
+  --obsidian-pill-hover: #ffffff;
+  --obsidian-pill-border: rgba(255, 255, 255, 0.35);
   --obsidian-pill-fg: #141416;
+  --obsidian-pill-muted: #52525b;
+  --obsidian-track-bg: rgba(20, 20, 22, 0.14);
   --shell-border: rgba(255, 255, 255, 0.65);
   --shell-specular: inset 0 1px 0 0 rgba(255, 255, 255, 0.9), inset 0 0 24px rgba(255, 255, 255, 0.18);
   --card-shadow: 0 10px 28px -8px rgba(15, 23, 42, 0.08);
@@ -32,24 +36,28 @@
 }
 
 [data-glass-theme="dark"] {
-  --shell-rgb: 18, 20, 26;
-  --card-rgb: 30, 32, 40;
-  --sidebar-rgb: 24, 26, 33;
-  --sticky-rgb: 24, 26, 33;
+  --shell-rgb: 12, 14, 19;
+  --card-rgb: 22, 24, 31;
+  --sidebar-rgb: 18, 20, 26;
+  --sticky-rgb: 20, 22, 29;
   --border-rgb: 255, 255, 255;
   --card-border-alpha: 0.14;
-  --text-primary: rgba(255, 255, 255, 0.95);
+  --text-primary: rgba(255, 255, 255, 0.96);
   --text-secondary: #d4d4d8;
   --text-muted: #a1a1aa;
   --subtle-bg: rgba(255, 255, 255, 0.08);
   --subtle-border: rgba(255, 255, 255, 0.12);
-  --obsidian-bg: #0c0d11;
+  --obsidian-bg: #0a0b0f;
   --obsidian-fg: #fafafa;
-  --obsidian-pill-bg: rgba(255, 255, 255, 0.12);
+  --obsidian-pill-bg: rgba(255, 255, 255, 0.08);
+  --obsidian-pill-hover: rgba(255, 255, 255, 0.12);
+  --obsidian-pill-border: rgba(255, 255, 255, 0.12);
   --obsidian-pill-fg: #fafafa;
-  --shell-border: rgba(255, 255, 255, 0.16);
-  --shell-specular: inset 0 1px 0 0 rgba(255, 255, 255, 0.16), inset 0 0 24px rgba(255, 255, 255, 0.04);
-  --card-shadow: 0 12px 32px -10px rgba(0, 0, 0, 0.45);
+  --obsidian-pill-muted: #a1a1aa;
+  --obsidian-track-bg: rgba(255, 255, 255, 0.12);
+  --shell-border: rgba(255, 255, 255, 0.12);
+  --shell-specular: inset 0 1px 0 0 rgba(255, 255, 255, 0.12), inset 0 0 24px rgba(255, 255, 255, 0.02);
+  --card-shadow: 0 12px 32px -10px rgba(0, 0, 0, 0.5);
   --header-halo: 0 1px 6px rgba(0, 0, 0, 0.45);
   --chart-stroke: #f4f4f5;
   --chart-secondary: #a1a1aa;
@@ -84,14 +92,14 @@ body,
 
 .aegis-shell-mica-win10 {
   background-image:
-    radial-gradient(circle at 12% 10%, rgba(255, 255, 255, 0.24), transparent 45%),
-    radial-gradient(circle at 88% 85%, rgba(186, 204, 235, 0.18), transparent 48%);
+    radial-gradient(circle at 12% 10%, rgba(255, 255, 255, 0.18), transparent 45%),
+    radial-gradient(circle at 88% 85%, rgba(186, 204, 235, 0.12), transparent 48%);
 }
 
 [data-glass-theme="dark"] .aegis-shell-mica-win10 {
   background-image:
-    radial-gradient(circle at 12% 10%, rgba(148, 163, 184, 0.12), transparent 45%),
-    radial-gradient(circle at 88% 85%, rgba(59, 130, 246, 0.08), transparent 48%);
+    radial-gradient(circle at 12% 10%, rgba(30, 41, 59, 0.28), transparent 48%),
+    radial-gradient(circle at 88% 85%, rgba(15, 23, 42, 0.24), transparent 52%);
 }
 
 .aegis-sidebar {
@@ -115,6 +123,24 @@ body,
   color: var(--obsidian-fg);
   border: 1px solid rgba(255, 255, 255, 0.09);
   box-shadow: 0 18px 40px -12px rgba(10, 12, 16, 0.42);
+}
+
+.aegis-obsidian-pill {
+  background-color: var(--obsidian-pill-bg);
+  color: var(--obsidian-pill-fg);
+  border: 1px solid var(--obsidian-pill-border);
+}
+
+.aegis-obsidian-pill:hover {
+  background-color: var(--obsidian-pill-hover);
+}
+
+.aegis-obsidian-pill-muted {
+  color: var(--obsidian-pill-muted);
+}
+
+.aegis-obsidian-track {
+  background-color: var(--obsidian-track-bg);
 }
 
 .aegis-sticky-glass {
@@ -175,4 +201,57 @@ body,
 
 .aegis-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(113, 113, 122, 0.48);
+}
+
+/* Floating Pill ("Dynamic Island" HUD) Surfaces */
+.aegis-pill-root {
+  background: transparent;
+}
+
+.aegis-pill-dark {
+  background: rgba(15, 16, 20, 0.88);
+  color: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.aegis-pill-light {
+  background: rgba(248, 250, 255, 0.88);
+  color: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  box-shadow:
+    0 12px 28px rgba(15, 23, 42, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.aegis-pill-spring {
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease;
+}
+
+@keyframes aegisPillPop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.aegis-pill-enter {
+  animation: aegisPillPop 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.reduce-motion .aegis-pill-enter {
+  animation: none !important;
 }

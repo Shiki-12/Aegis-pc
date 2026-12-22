@@ -15,6 +15,7 @@ import { aegisBridge } from "../services/aegisBridge";
 import type {
   DetailsSubTab,
   DiagnosticTriggerContext,
+  GroupedProcessesSnapshot,
   NetworkSnapshot,
   PerformanceSnapshot,
   ProcessesSnapshot,
@@ -48,6 +49,7 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
 
   const [performance, setPerformance] = useState<PerformanceSnapshot | null>(null);
   const [processes, setProcesses] = useState<ProcessesSnapshot | null>(null);
+  const [groupedProcesses, setGroupedProcesses] = useState<GroupedProcessesSnapshot | null>(null);
   const [network, setNetwork] = useState<NetworkSnapshot | null>(null);
   const [thermal, setThermal] = useState<ThermalSnapshot | null>(null);
   const [startupServices, setStartupServices] = useState<StartupServicesSnapshot | null>(null);
@@ -63,7 +65,12 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
         if (subTab === "performance") {
           setPerformance(await aegisBridge.getDetailsPerformance());
         } else if (subTab === "processes") {
-          setProcesses(await aegisBridge.getDetailsProcesses());
+          const [grouped, flat] = await Promise.all([
+            aegisBridge.getGroupedHeavyProcesses(),
+            aegisBridge.getDetailsProcesses(),
+          ]);
+          setGroupedProcesses(grouped);
+          setProcesses(flat);
         } else if (subTab === "network") {
           setNetwork(await aegisBridge.getDetailsNetwork());
         } else if (subTab === "thermal") {
@@ -83,12 +90,17 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
     [subTab],
   );
 
-  // Zero-idle-overhead lifecycle polling: ONLY polls while DetailsView is mounted and active tab needs live updates.
+  // Zero-idle-overhead lifecycle polling with in-flight guard so IPC calls never pile up.
   useEffect(() => {
     let cancelled = false;
+    let inFlight = false;
     const load = async () => {
-      if (!cancelled) {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
         await fetchActiveSubTab(false);
+      } finally {
+        inFlight = false;
       }
     };
     void load();
@@ -101,9 +113,7 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
 
     const intervalMs = subTab === "thermal" ? 5000 : 2000;
     const timer = window.setInterval(() => {
-      if (!cancelled) {
-        void fetchActiveSubTab(false);
-      }
+      void load();
     }, intervalMs);
 
     return () => {
@@ -125,7 +135,12 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
     try {
       const msg = await aegisBridge.terminateProcessSafe(pid, name);
       setFeedback({ kind: "ok", message: msg });
-      setProcesses(await aegisBridge.getDetailsProcesses());
+      const [grouped, flat] = await Promise.all([
+        aegisBridge.getGroupedHeavyProcesses(),
+        aegisBridge.getDetailsProcesses(),
+      ]);
+      setGroupedProcesses(grouped);
+      setProcesses(flat);
     } catch (err) {
       setFeedback({ kind: "err", message: String(err) });
     }
@@ -241,13 +256,18 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
       {subTab === "processes" && (
         <ProcessesSubTab
           data={processes}
+          groupedData={groupedProcesses}
           onOpenLocation={(pid) => void handleOpenLocation(pid)}
           onTerminateProcess={(pid, name) => void handleTerminateProcess(pid, name)}
           onAnalyzeWithAI={onAnalyzeWithAI}
         />
       )}
       {subTab === "network" && (
-        <NetworkSubTab data={network} onAnalyzeWithAI={onAnalyzeWithAI} />
+        <NetworkSubTab
+          data={network}
+          onRestartAsAdmin={() => void aegisBridge.restartAsAdmin()}
+          onAnalyzeWithAI={onAnalyzeWithAI}
+        />
       )}
       {subTab === "startup" && (
         <StartupServicesSubTab

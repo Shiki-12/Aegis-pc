@@ -3,55 +3,99 @@ import {
   Minus,
   Moon,
   PanelRight,
+  PictureInPicture2,
   Search,
+  Smartphone,
   Square,
   Sun,
   WifiOff,
   X,
 } from "lucide-react";
 import { aegisBridge } from "../services/aegisBridge";
-import type { AgentState, GlassTheme } from "../types/agent";
+import type { ActiveView, AgentState, GlassTheme } from "../types/agent";
 import { AgentStatePill } from "./ui/StateBadge";
 
 interface TitleBarProps {
+  activeView: ActiveView;
   agentState: AgentState;
   glassTheme: GlassTheme;
   simulationMode: boolean;
   offlineMode: boolean;
+  remoteRunning: boolean;
+  remoteClients: number;
+  pillOpen: boolean;
   traceOpen: boolean;
   traceCount: number;
   onOpenCommandPalette: () => void;
+  onOpenRemote: () => void;
+  onTogglePill: () => void;
   onToggleTheme: () => void;
   onToggleTraceDrawer: () => void;
 }
 
+const VIEW_TITLES: Record<ActiveView, string> = {
+  health: "Overview — AegisPC",
+  details: "Details — System Monitor",
+  plan: "Action Plan Console",
+  trace: "Execution Trace",
+  rollback: "Rollback History",
+  remote: "Remote Phone Monitor",
+  settings: "Settings",
+};
+
+/**
+ * NOTE: In Tauri v2 Windows, NEVER place `<button>` or `<input>` inside a parent
+ * element carrying `data-tauri-drag-region` because mouse-down gets intercepted
+ * by the OS move handler. Only the title text and empty spacer carry the attribute.
+ */
 export function TitleBar({
+  activeView,
   agentState,
   glassTheme,
   simulationMode,
   offlineMode,
+  remoteRunning,
+  remoteClients,
+  pillOpen,
   traceOpen,
   traceCount,
   onOpenCommandPalette,
+  onOpenRemote,
+  onTogglePill,
   onToggleTheme,
   onToggleTraceDrawer,
 }: TitleBarProps) {
   const showActiveState = agentState !== "MONITORING" && agentState !== "COMPLETED";
 
   return (
-    <header
-      data-tauri-drag-region
-      className="flex h-13 shrink-0 items-center justify-between gap-3 border-b border-zinc-500/12 px-4 md:px-5"
-    >
-      <div data-tauri-drag-region className="flex min-w-0 items-center gap-2.5">
+    <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-zinc-500/12 px-4 md:px-5">
+      {/* Left: non-interactive title drag region + sibling status chips */}
+      <div className="flex min-w-0 items-center gap-2.5">
         <span
           data-tauri-drag-region
-          className="aegis-glass-heading truncate text-sm font-semibold tracking-tight"
+          className="aegis-glass-heading cursor-default truncate text-sm font-semibold tracking-tight select-none"
         >
-          Selamat Datang di AegisPC
+          {VIEW_TITLES[activeView]}
         </span>
 
-        {showActiveState && <AgentStatePill state={agentState} />}
+        {showActiveState && (
+          <div className="relative z-20 shrink-0">
+            <AgentStatePill state={agentState} />
+          </div>
+        )}
+
+        {remoteRunning && (
+          <button
+            type="button"
+            onClick={onOpenRemote}
+            title="Remote Phone Monitor sedang aktif — klik untuk mengelola"
+            className="aegis-subtle-surface aegis-text-primary relative z-20 inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-85"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            <Smartphone className="h-3 w-3" />
+            <span className="hidden sm:inline tabular-nums">Remote • {remoteClients} HP</span>
+          </button>
+        )}
 
         {simulationMode && (
           <span className="aegis-subtle-surface aegis-text-secondary inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium">
@@ -68,7 +112,15 @@ export function TitleBar({
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      {/* Center: Dedicated empty drag spacer (zero interactive descendants) */}
+      <div
+        data-tauri-drag-region
+        className="h-full min-w-[24px] flex-1"
+        aria-hidden="true"
+      />
+
+      {/* Right: Interactive controls strictly outside any drag region */}
+      <div className="relative z-20 flex shrink-0 items-center gap-1.5">
         <button
           type="button"
           onClick={onOpenCommandPalette}
@@ -80,6 +132,24 @@ export function TitleBar({
           <kbd className="hidden rounded bg-zinc-500/15 px-1.5 py-0.5 font-mono text-[10px] md:inline">
             Ctrl K
           </kbd>
+        </button>
+
+        <button
+          type="button"
+          onClick={onTogglePill}
+          title={
+            pillOpen
+              ? "Tutup Floating Pill (Dynamic HUD)"
+              : "Buka Floating Pill (Dynamic HUD)"
+          }
+          aria-label="Toggle Floating Pill"
+          className={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition-all duration-200 ${
+            pillOpen
+              ? "border-[#141416] bg-[#141416] text-white"
+              : "aegis-subtle-surface aegis-text-primary hover:opacity-85"
+          }`}
+        >
+          <PictureInPicture2 className="h-3.5 w-3.5" />
         </button>
 
         <button

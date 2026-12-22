@@ -1,18 +1,30 @@
+import { useEffect, useState } from "react";
 import {
+  Check,
+  ChevronDown,
+  ChevronUp,
   FlaskConical,
   Layers,
   Moon,
+  PictureInPicture2,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
+  Thermometer,
   WifiOff,
 } from "lucide-react";
+import { aegisBridge } from "../services/aegisBridge";
 import type {
   AppearanceSettings,
+  AutoStartStatus,
   DaemonSettings,
   GlassTheme,
+  PillAnchor,
+  PillConfig,
+  PillMetricSlot,
   PrivilegeStatus,
+  SensorSourceDiagnostic,
   SimulationScenarioId,
   SurfaceContrast,
   WindowMaterial,
@@ -22,15 +34,37 @@ interface SettingsViewProps {
   appearance: AppearanceSettings;
   daemonSettings: DaemonSettings;
   privilege: PrivilegeStatus;
+  autostart: AutoStartStatus;
+  pillOpen: boolean;
+  pillConfig: PillConfig;
   simulationMode: boolean;
   offlineMode: boolean;
   onChangeAppearance: (next: Partial<AppearanceSettings>) => void;
   onChangeDaemonSettings: (next: Partial<DaemonSettings>) => void;
+  onChangeAutostart: (enabled: boolean, runAsAdmin: boolean, startMinimized: boolean) => void;
+  onElevateAndEnableAdminAutostart: () => void;
+  onTogglePill: (enabled: boolean) => void;
+  onChangePillConfig: (next: PillConfig) => void;
   onRestartAsAdmin: () => void;
   onToggleSimulation: (enabled: boolean) => void;
   onTriggerScenario: (scenarioId: SimulationScenarioId) => void;
   onToggleOffline: (offline: boolean) => void;
 }
+
+const PILL_SLOT_OPTIONS: Array<{ id: PillMetricSlot; label: string }> = [
+  { id: "clock", label: "Waktu" },
+  { id: "cpu", label: "CPU" },
+  { id: "ram", label: "RAM" },
+  { id: "network", label: "Network" },
+  { id: "thermal", label: "Suhu" },
+];
+
+const PILL_ANCHOR_OPTIONS: Array<{ id: PillAnchor; label: string }> = [
+  { id: "top-center", label: "Atas Tengah" },
+  { id: "top-right", label: "Atas Kanan" },
+  { id: "bottom-right", label: "Bawah Kanan" },
+  { id: "free", label: "Bebas Geser" },
+];
 
 const CONTRAST_OPTIONS: Array<{ id: SurfaceContrast; label: string }> = [
   { id: "soft", label: "Soft" },
@@ -53,15 +87,51 @@ export function SettingsView({
   appearance,
   daemonSettings,
   privilege,
+  autostart,
+  pillOpen,
+  pillConfig,
   simulationMode,
   offlineMode,
   onChangeAppearance,
   onChangeDaemonSettings,
+  onChangeAutostart,
+  onElevateAndEnableAdminAutostart,
+  onTogglePill,
+  onChangePillConfig,
   onRestartAsAdmin,
   onToggleSimulation,
   onTriggerScenario,
   onToggleOffline,
 }: SettingsViewProps) {
+  const [sensorDiagOpen, setSensorDiagOpen] = useState(false);
+  const [sensorDiags, setSensorDiags] = useState<SensorSourceDiagnostic[]>([]);
+
+  useEffect(() => {
+    if (!sensorDiagOpen) return;
+    let cancelled = false;
+    void aegisBridge
+      .getSensorDiagnostics()
+      .then((list) => {
+        if (!cancelled) setSensorDiags(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [sensorDiagOpen]);
+  const togglePillSlot = (slot: PillMetricSlot) => {
+    const exists = pillConfig.slots.includes(slot);
+    if (exists) {
+      if (pillConfig.slots.length <= 1) return;
+      onChangePillConfig({
+        ...pillConfig,
+        slots: pillConfig.slots.filter((s) => s !== slot),
+      });
+    } else {
+      if (pillConfig.slots.length >= 4) return;
+      onChangePillConfig({ ...pillConfig, slots: [...pillConfig.slots, slot] });
+    }
+  };
   const materialOptions: Array<{ id: WindowMaterial; label: string; desc: string }> = [
     { id: "acrylic", label: "Acrylic", desc: "Apple Deep Frost" },
     {
@@ -231,7 +301,143 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* 2. System Access & Privileges */}
+      {/* 2. Floating Pill (Dynamic HUD) */}
+      <section className="aegis-card space-y-3.5 rounded-[24px] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <PictureInPicture2 className="aegis-text-primary h-4 w-4" />
+            <div>
+              <h3 className="aegis-text-primary text-sm font-semibold">
+                Floating Pill (Dynamic HUD)
+              </h3>
+              <p className="aegis-text-muted text-[11px]">
+                Kapsul mengambang always-on-top ala Dynamic Island — WebView dihancurkan saat OFF.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onTogglePill(!pillOpen)}
+            className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+              pillOpen
+                ? "bg-[#141416] text-white"
+                : "aegis-subtle-surface aegis-text-primary"
+            }`}
+          >
+            {pillOpen ? "Pill Aktif" : "Aktifkan Pill"}
+          </button>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="aegis-subtle-surface rounded-2xl p-3.5">
+            <div className="mb-2 flex items-center justify-between text-xs">
+              <span className="aegis-text-primary font-medium">Slot Metrik Default (1–4)</span>
+              <span className="aegis-text-muted text-[10px] tabular-nums">
+                {pillConfig.slots.length}/4
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {PILL_SLOT_OPTIONS.map((opt) => {
+                const active = pillConfig.slots.includes(opt.id);
+                const disabled = !active && pillConfig.slots.length >= 4;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => togglePillSlot(opt.id)}
+                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold transition disabled:opacity-40 ${
+                      active
+                        ? "bg-[#141416] text-white"
+                        : "aegis-subtle-surface aegis-text-secondary"
+                    }`}
+                  >
+                    {active && <Check className="h-3 w-3" />}
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="aegis-subtle-surface rounded-2xl p-3.5">
+            <p className="aegis-text-primary mb-2 text-xs font-medium">Posisi Jangkar</p>
+            <div className="grid grid-cols-2 gap-1.5">
+              {PILL_ANCHOR_OPTIONS.map((opt) => {
+                const active = pillConfig.anchor === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangePillConfig({ ...pillConfig, anchor: opt.id })}
+                    className={`rounded-xl py-1.5 text-[11px] font-semibold transition ${
+                      active
+                        ? "bg-[#141416] text-white"
+                        : "aegis-subtle-surface aegis-text-secondary"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
+          <div>
+            <p className="aegis-text-primary text-xs font-semibold">
+              Auto-Collapse saat klik di luar
+            </p>
+            <p className="aegis-text-muted text-[11px]">
+              Panel yang terbuka otomatis menciut kembali saat jendela kehilangan fokus.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onChangePillConfig({ ...pillConfig, autoCollapse: !pillConfig.autoCollapse })
+            }
+            className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-semibold transition ${
+              pillConfig.autoCollapse
+                ? "bg-[#141416] text-white"
+                : "aegis-subtle-surface aegis-text-secondary"
+            }`}
+          >
+            {pillConfig.autoCollapse ? "Aktif" : "Manual"}
+          </button>
+        </div>
+
+        <div className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
+          <div>
+            <p className="aegis-text-primary text-xs font-semibold">
+              Auto-Hide saat Fullscreen
+            </p>
+            <p className="aegis-text-muted text-[11px]">
+              Otomatis bersembunyi saat menonton video layar penuh, presentasi, atau bermain game.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onChangePillConfig({
+                ...pillConfig,
+                autoHideFullscreen: !pillConfig.autoHideFullscreen,
+              })
+            }
+            className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-semibold transition ${
+              pillConfig.autoHideFullscreen
+                ? "bg-[#141416] text-white"
+                : "aegis-subtle-surface aegis-text-secondary"
+            }`}
+          >
+            {pillConfig.autoHideFullscreen ? "Aktif" : "Mati"}
+          </button>
+        </div>
+      </section>
+
+      {/* 3. System Access & Startup */}
       <section className="aegis-card space-y-3.5 rounded-[24px] p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -242,7 +448,7 @@ export function SettingsView({
             )}
             <div>
               <h3 className="aegis-text-primary text-sm font-semibold">
-                System Access &amp; Privileges
+                System Access &amp; Startup
               </h3>
               <p className="aegis-text-muted text-[11px]">
                 {privilege.osVersion} · Perangkat {privilege.computerNameMasked}
@@ -257,15 +463,15 @@ export function SettingsView({
                 : "aegis-subtle-surface aegis-text-primary"
             }`}
           >
-            {privilege.isAdmin ? "Administrator Mode" : "Standard Mode"}
+            {privilege.isAdmin ? "Administrator Mode Active" : "Standard Mode"}
           </span>
         </div>
 
         <div className="aegis-subtle-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
           <p className="aegis-text-secondary max-w-md text-xs leading-relaxed">
             {privilege.isAdmin
-              ? "Akses penuh aktif: mendukung pembacaan path proses sistem, HKLM, dan pembuatan Windows System Restore Point."
-              : "Mode Standar sudah cukup untuk pemantauan, hapus cache aman, dan startup user. Jalankan sebagai Administrator bila perlu membuat System Restore Point."}
+              ? "Akses penuh aktif: sensor ACPI/SMART, Mbps presisi EStats, HKLM Startup, dan Windows System Restore Point."
+              : "Mode Standar cukup untuk pemantauan ringan & hapus cache aman. Aktifkan mode Administrator untuk sensor suhu & EStats penuh."}
           </p>
 
           {!privilege.isAdmin && (
@@ -276,6 +482,150 @@ export function SettingsView({
             >
               Restart as Administrator
             </button>
+          )}
+        </div>
+
+        {/* Auto-Start Controls */}
+        <div className="space-y-2 border-t border-zinc-500/12 pt-3">
+          <div className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
+            <div>
+              <p className="aegis-text-primary text-xs font-semibold">
+                Jalankan Otomatis saat Windows Menyala
+              </p>
+              <p className="aegis-text-muted text-[11px]">
+                {autostart.enabled
+                  ? autostart.runAsAdmin
+                    ? "Aktif via Task Scheduler (HighestAvailable — tanpa pop-up UAC)."
+                    : "Aktif via Registry HKCU Run (Mode Standar)."
+                  : "Nonaktif saat ini."}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeAutostart(
+                  !autostart.enabled,
+                  privilege.isAdmin ? true : autostart.runAsAdmin,
+                  autostart.startMinimized,
+                )
+              }
+              className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-semibold transition ${
+                autostart.enabled
+                  ? "bg-[#141416] text-white"
+                  : "aegis-subtle-surface aegis-text-secondary"
+              }`}
+            >
+              {autostart.enabled ? "Aktif" : "Mati"}
+            </button>
+          </div>
+
+          <div className="aegis-subtle-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
+            <div>
+              <p className="aegis-text-primary text-xs font-semibold">
+                Selalu Jalankan sebagai Administrator (Tanpa Pop-Up UAC)
+              </p>
+              <p className="aegis-text-muted text-[11px]">
+                Memakai Windows Task Scheduler (<code>AegisPC_AutoStart</code>).
+              </p>
+            </div>
+            {privilege.isAdmin ? (
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeAutostart(true, !autostart.runAsAdmin, autostart.startMinimized)
+                }
+                className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-semibold transition ${
+                  autostart.enabled && autostart.runAsAdmin
+                    ? "bg-[#141416] text-white"
+                    : "aegis-subtle-surface aegis-text-secondary"
+                }`}
+              >
+                {autostart.enabled && autostart.runAsAdmin ? "Aktif" : "Aktifkan"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onElevateAndEnableAdminAutostart}
+                className="shrink-0 rounded-full bg-[#141416] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-zinc-800"
+              >
+                Elevasi &amp; Aktifkan Auto-Start Admin
+              </button>
+            )}
+          </div>
+
+          <div className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
+            <div>
+              <p className="aegis-text-primary text-xs font-semibold">
+                Mulai Senyap di System Tray (<code>--minimized</code>)
+              </p>
+              <p className="aegis-text-muted text-[11px]">
+                Tidak membuka jendela WebView saat login agar RAM boot &lt; 20 MB.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={!autostart.enabled}
+              onClick={() =>
+                onChangeAutostart(
+                  autostart.enabled,
+                  autostart.runAsAdmin,
+                  !autostart.startMinimized,
+                )
+              }
+              className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-semibold transition disabled:opacity-45 ${
+                autostart.startMinimized
+                  ? "bg-[#141416] text-white"
+                  : "aegis-subtle-surface aegis-text-secondary"
+              }`}
+            >
+              {autostart.startMinimized ? "Aktif" : "Buka UI"}
+            </button>
+          </div>
+        </div>
+
+        {/* Collapsible Sensor Diagnostics */}
+        <div className="border-t border-zinc-500/12 pt-3">
+          <button
+            type="button"
+            onClick={() => setSensorDiagOpen((o) => !o)}
+            className="aegis-subtle-surface flex w-full items-center justify-between rounded-2xl px-4 py-2.5 text-xs font-semibold aegis-text-primary"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Thermometer className="h-3.5 w-3.5" />
+              Status Sumber Sensor (5-Lapis)
+            </span>
+            {sensorDiagOpen ? (
+              <ChevronUp className="h-4 w-4" />
+            ) : (
+              <ChevronDown className="h-4 w-4" />
+            )}
+          </button>
+
+          {sensorDiagOpen && (
+            <div className="mt-2 space-y-1.5">
+              {sensorDiags.map((d) => (
+                <div
+                  key={d.source}
+                  className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-xl px-3.5 py-2 text-[11px]"
+                >
+                  <div className="min-w-0">
+                    <p className="aegis-text-primary truncate font-semibold">{d.source}</p>
+                    <p className="aegis-text-muted truncate text-[10px]">{d.detail}</p>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-[9.5px] font-bold ${
+                      d.status === "OK"
+                        ? "bg-emerald-500/15 text-emerald-600"
+                        : d.status === "REQUIRES_ADMIN"
+                          ? "bg-amber-500/15 text-amber-600"
+                          : "bg-zinc-500/15 aegis-text-muted"
+                    }`}
+                  >
+                    {d.status}
+                  </span>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       </section>

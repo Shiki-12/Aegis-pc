@@ -1,21 +1,30 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit as emitTauriEvent, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   ActionPlan,
   AegisStoreSnapshot,
   AppearanceSettings,
+  AppNetworkLeaderboard,
+  AutoStartStatus,
   DaemonSettings,
   DiagnosticTriggerContext,
   GlassTheme,
+  GroupedProcessesSnapshot,
   HygieneBreakdown,
   NetworkSnapshot,
   PerformanceSnapshot,
+  PillConfig,
+  PillMetricSlot,
   PlanItem,
   PrivilegeStatus,
   ProcessEntry,
   ProcessesSnapshot,
+  RamTrimResult,
+  RemoteMonitorStatus,
   RollbackSession,
+  SensorSourceDiagnostic,
   SimulationScenarioId,
   StartupServicesSnapshot,
   SurfaceContrast,
@@ -26,15 +35,49 @@ import type {
   WindowMaterial,
 } from "../types/agent";
 import {
+  buildBrowserGroupedProcessesFallback,
   buildBrowserNetworkFallback,
+  buildBrowserNetworkLeaderboardFallback,
   buildBrowserPerformanceFallback,
   buildBrowserProcessesFallback,
+  buildBrowserRamTrimFallback,
+  buildBrowserRemoteStatusFallback,
   buildBrowserStartupServicesFallback,
   buildBrowserThermalFallback,
 } from "./monitorFallbacks";
 
 const STORAGE_APPEARANCE_KEY = "aegis.appearance.v2";
 const STORAGE_DAEMON_KEY = "aegis.daemon.v1";
+const STORAGE_PILL_KEY = "aegis.pill.v1";
+
+const DEFAULT_PILL_CONFIG: PillConfig = {
+  enabled: false,
+  anchor: "top-center",
+  slots: ["clock", "cpu", "ram"],
+  autoCollapse: true,
+  autoHideFullscreen: true,
+  lastX: null,
+  lastY: null,
+};
+
+function loadPillConfig(): PillConfig {
+  if (typeof window === "undefined") return DEFAULT_PILL_CONFIG;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_PILL_KEY);
+    if (!raw) return DEFAULT_PILL_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<PillConfig>;
+    return {
+      ...DEFAULT_PILL_CONFIG,
+      ...parsed,
+      slots:
+        Array.isArray(parsed.slots) && parsed.slots.length > 0
+          ? (parsed.slots.slice(0, 4) as PillMetricSlot[])
+          : DEFAULT_PILL_CONFIG.slots,
+    };
+  } catch {
+    return DEFAULT_PILL_CONFIG;
+  }
+}
 
 interface RustTelemetryPayload {
   cpuPercent: number;
@@ -63,6 +106,7 @@ interface RustAppearancePayload {
   contrast: SurfaceContrast;
   glassTheme: GlassTheme;
   supportsNativeMica: boolean;
+  isWindows11?: boolean;
 }
 
 interface ScenarioBlueprint {
@@ -415,12 +459,14 @@ export function applyCssAppearanceTokens(appearance: AppearanceSettings): void {
   const clamped = Math.min(95, Math.max(15, appearance.opacity));
   const t = (clamped - 15) / 80; // 0.0 at 15%, 1.0 at 95%
 
-  // Map opacity 15..95 proportionally across ALL glass layers so slider feels dramatic
-  let shellAlpha = 0.1 + t * 0.68; // 0.10 .. 0.78
+  // Map opacity 15..95 proportionally across ALL glass layers.
+  // In Dark Smoked Glass, add a slight floor so the window reads rich obsidian instead of washed gray.
+  const isDarkTheme = appearance.glassTheme === "dark";
+  let shellAlpha = isDarkTheme ? 0.28 + t * 0.62 : 0.1 + t * 0.68;
   if (appearance.material === "solid") {
-    shellAlpha = 0.9 + t * 0.08;
+    shellAlpha = 0.92 + t * 0.07;
   } else if (appearance.material === "mica") {
-    shellAlpha = 0.16 + t * 0.64;
+    shellAlpha = isDarkTheme ? 0.34 + t * 0.56 : 0.16 + t * 0.64;
   }
 
   const contrastDelta: Record<SurfaceContrast, number> = {
@@ -469,6 +515,7 @@ class AegisBridgeService {
   private tickerStarted = false;
   private lastRealTelemetry: SystemTelemetry | null = null;
   private lastRealHygiene: HygieneBreakdown | null = null;
+  private browserRemoteStatus: RemoteMonitorStatus = buildBrowserRemoteStatusFallback(false, false);
 
   private state: AegisStoreSnapshot = {
     isTauriRuntime: isTauriEnvironment(),
@@ -593,6 +640,16 @@ class AegisBridgeService {
   private emit() {
     const snap = this.getSnapshot();
     this.listeners.forEach((fn) => fn(snap));
+    if (this.state.isTauriRuntime) {
+      void this.syncRemoteAgentState(
+        snap.agentState,
+        snap.agentState === "AWAITING_HUMAN_APPROVAL" ? (snap.activePlan?.triggerTitle ?? null) : null,
+      );
+      void emitTauriEvent("aegis://agent-state-changed", {
+        agentState: snap.agentState,
+        planTitle: snap.activePlan?.triggerTitle ?? null,
+      }).catch(() => {});
+    }
   }
 
   private pushTrace(event: Omit<TraceEvent, "id" | "timestamp">) {
@@ -883,6 +940,11 @@ class AegisBridgeService {
 
   clearBanner(): void {
     this.state.statusBanner = null;
+    this.emit();
+  }
+
+  reportBanner(message: string): void {
+    this.state.statusBanner = message;
     this.emit();
   }
 
@@ -1312,6 +1374,62 @@ class AegisBridgeService {
     return buildBrowserThermalFallback();
   }
 
+  async getSensorDiagnostics(): Promise<SensorSourceDiagnostic[]> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<SensorSourceDiagnostic[]>("get_sensor_diagnostics");
+    }
+    return [
+      {
+        source: "LibreHardwareMonitor / OpenHardwareMonitor",
+        status: "N/A",
+        sensorsFound: 0,
+        detail: "Mode Preview Browser.",
+      },
+      {
+        source: "NVML (nvidia-smi)",
+        status: "OK",
+        sensorsFound: 1,
+        detail: "Preview GPU fallback.",
+      },
+    ];
+  }
+
+  async getAutostartStatus(): Promise<AutoStartStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AutoStartStatus>("get_autostart_status");
+    }
+    return {
+      enabled: false,
+      runAsAdmin: false,
+      startMinimized: true,
+      exePath: "C:\\Program Files\\AegisPC\\aegis-pc.exe",
+      needsAdminToConfigure: true,
+      taskMatchesCurrentExe: true,
+    };
+  }
+
+  async setAutostart(
+    enabled: boolean,
+    runAsAdmin: boolean,
+    startMinimized: boolean,
+  ): Promise<AutoStartStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AutoStartStatus>("set_autostart", {
+        enabled,
+        runAsAdmin,
+        startMinimized,
+      });
+    }
+    return {
+      enabled,
+      runAsAdmin,
+      startMinimized,
+      exePath: "C:\\Program Files\\AegisPC\\aegis-pc.exe",
+      needsAdminToConfigure: false,
+      taskMatchesCurrentExe: true,
+    };
+  }
+
   async getDetailsStartupServices(forceRefresh = false): Promise<StartupServicesSnapshot> {
     if (this.state.isTauriRuntime) {
       return await invoke<StartupServicesSnapshot>("get_details_startup_services", {
@@ -1350,6 +1468,182 @@ class AegisBridgeService {
       return await invoke<string>("control_windows_service", { serviceName, action });
     }
     return `Mode Preview: Layanan '${serviceName}' disimulasikan ${action}.`;
+  }
+
+  async getAppNetworkLeaderboard(): Promise<AppNetworkLeaderboard> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AppNetworkLeaderboard>("get_app_network_leaderboard");
+    }
+    return buildBrowserNetworkLeaderboardFallback();
+  }
+
+  async getGroupedHeavyProcesses(): Promise<GroupedProcessesSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<GroupedProcessesSnapshot>("get_grouped_heavy_processes");
+    }
+    return buildBrowserGroupedProcessesFallback();
+  }
+
+  async runSafeRamTrim(): Promise<RamTrimResult> {
+    if (this.state.isTauriRuntime) {
+      const result = await invoke<RamTrimResult>("run_safe_ram_trim");
+      try {
+        const refreshed = await invoke<RustTelemetryPayload>("get_live_telemetry");
+        this.applyRealRustSnapshot(refreshed);
+      } catch {
+        // Ignore gracefully
+      }
+      this.pushTrace({
+        phase: "Focus Boost",
+        state: this.state.agentState,
+        thought: `Safe RAM Trim selesai pada ${result.trimmedProcesses} proses pengguna (+${result.freedMb.toFixed(0)} MB bebas).`,
+        status: "SUCCESS",
+      });
+      this.emit();
+      return result;
+    }
+    const result = buildBrowserRamTrimFallback();
+    this.pushTrace({
+      phase: "Focus Boost (Preview)",
+      state: this.state.agentState,
+      thought: `Mode Preview: simulasi RAM trim membebaskan +${result.freedMb.toFixed(0)} MB.`,
+      status: "SUCCESS",
+    });
+    this.emit();
+    return result;
+  }
+
+  async startRemoteMonitor(enableTunnel: boolean): Promise<RemoteMonitorStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<RemoteMonitorStatus>("start_remote_monitor", { enableTunnel });
+    }
+    this.browserRemoteStatus = buildBrowserRemoteStatusFallback(true, enableTunnel);
+    return { ...this.browserRemoteStatus };
+  }
+
+  async stopRemoteMonitor(): Promise<RemoteMonitorStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<RemoteMonitorStatus>("stop_remote_monitor");
+    }
+    this.browserRemoteStatus = buildBrowserRemoteStatusFallback(false, false);
+    return { ...this.browserRemoteStatus };
+  }
+
+  async getRemoteMonitorStatus(): Promise<RemoteMonitorStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<RemoteMonitorStatus>("get_remote_monitor_status");
+    }
+    return { ...this.browserRemoteStatus };
+  }
+
+  async regenerateRemotePin(): Promise<RemoteMonitorStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<RemoteMonitorStatus>("regenerate_remote_pin");
+    }
+    const nextPin = String(Math.floor(100000 + Math.random() * 900000));
+    this.browserRemoteStatus = {
+      ...this.browserRemoteStatus,
+      pin: nextPin,
+      token: `preview-${Math.random().toString(36).slice(2, 10)}`,
+    };
+    return { ...this.browserRemoteStatus };
+  }
+
+  async setRemoteControlEnabled(enabled: boolean): Promise<RemoteMonitorStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<RemoteMonitorStatus>("set_remote_control_enabled", { enabled });
+    }
+    this.browserRemoteStatus = {
+      ...this.browserRemoteStatus,
+      remoteControlEnabled: enabled,
+    };
+    return { ...this.browserRemoteStatus };
+  }
+
+  async syncRemoteAgentState(
+    agentState: string,
+    awaitingPlanTitle: string | null,
+  ): Promise<void> {
+    if (!this.state.isTauriRuntime) return;
+    try {
+      await invoke("sync_remote_agent_state", { agentState, awaitingPlanTitle });
+    } catch {
+      // Ignore quietly if remote monitor isn't active
+    }
+  }
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (this.state.isTauriRuntime) {
+      try {
+        await openUrl(url);
+        return;
+      } catch {
+        // Fallback below
+      }
+    }
+    if (typeof window !== "undefined") {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  getStoredPillConfig(): PillConfig {
+    return loadPillConfig();
+  }
+
+  async toggleFloatingPill(enabled?: boolean): Promise<boolean> {
+    if (this.state.isTauriRuntime) {
+      try {
+        const target = enabled ?? undefined;
+        return await invoke<boolean>("toggle_floating_pill", { enabled: target });
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+              ? err
+              : "Gagal membuka Floating Pill.";
+        console.error("[AegisBridge] toggleFloatingPill failed:", err);
+        this.reportBanner(`Floating Pill gagal dibuka: ${message}`);
+        throw err;
+      }
+    }
+    const url = `${window.location.origin}/?window=pill`;
+    window.open(url, "aegis-pill-preview", "width=390,height=340");
+    return true;
+  }
+
+  async getPillStatus(): Promise<boolean> {
+    if (this.state.isTauriRuntime) {
+      try {
+        return await invoke<boolean>("get_pill_status");
+      } catch (err) {
+        console.error("[AegisBridge] getPillStatus failed:", err);
+        return false;
+      }
+    }
+    return false;
+  }
+
+  async updatePillConfig(config: PillConfig): Promise<PillConfig> {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(STORAGE_PILL_KEY, JSON.stringify(config));
+    }
+    if (this.state.isTauriRuntime) {
+      try {
+        return await invoke<PillConfig>("update_pill_config", { config });
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+              ? err
+              : "Gagal menyimpan pengaturan Floating Pill.";
+        console.error("[AegisBridge] updatePillConfig failed:", err);
+        this.reportBanner(`Floating Pill config error: ${message}`);
+        throw err;
+      }
+    }
+    return config;
   }
 
   /**

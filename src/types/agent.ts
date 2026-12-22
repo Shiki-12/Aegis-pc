@@ -16,7 +16,14 @@ export type SurfaceContrast = "soft" | "balanced" | "high";
 
 export type GlassTheme = "light" | "dark";
 
-export type ActiveView = "health" | "details" | "plan" | "trace" | "rollback" | "settings";
+export type ActiveView =
+  | "health"
+  | "details"
+  | "plan"
+  | "trace"
+  | "rollback"
+  | "remote"
+  | "settings";
 
 export type DetailsSubTab = "performance" | "processes" | "network" | "startup" | "thermal";
 
@@ -36,6 +43,7 @@ export interface AppearanceSettings {
   glassTheme: GlassTheme;
   reduceMotion: boolean;
   supportsNativeMica: boolean;
+  isWindows11?: boolean;
 }
 
 export interface DaemonSettings {
@@ -49,6 +57,23 @@ export interface PrivilegeStatus {
   osVersion: string;
   computerNameMasked: string;
   supportsNativeMica: boolean;
+  isWindows11?: boolean;
+}
+
+export interface AutoStartStatus {
+  enabled: boolean;
+  runAsAdmin: boolean;
+  startMinimized: boolean;
+  exePath: string;
+  needsAdminToConfigure: boolean;
+  taskMatchesCurrentExe: boolean;
+}
+
+export interface SensorSourceDiagnostic {
+  source: string;
+  status: "OK" | "REQUIRES_ADMIN" | "N/A" | string;
+  sensorsFound: number;
+  detail: string;
 }
 
 export interface ProcessEntry {
@@ -126,13 +151,42 @@ export interface NetworkConnectionInfo {
   serviceHint: string;
 }
 
+export interface AppNetworkUsage {
+  appKey: string;
+  friendlyName: string;
+  processName: string;
+  processCount: number;
+  downloadBps: number;
+  uploadBps: number;
+  totalBps: number;
+  downloadMbps: number;
+  uploadMbps: number;
+  sessionTotalMb: number;
+  activeConnections: number;
+  sharePercent: number;
+  categoryLabel: string;
+  plainStatus: string;
+  iconDataUrl?: string | null;
+}
+
+export interface AppNetworkLeaderboard {
+  measurementMode: "EXACT_ESTATS" | "ESTIMATED_STANDARD" | string;
+  estatsTrackedConnections?: number;
+  totalDownloadBps: number;
+  totalUploadBps: number;
+  apps: AppNetworkUsage[];
+}
+
 export interface NetworkSnapshot {
+  measurementMode: "EXACT_ESTATS" | "ESTIMATED_STANDARD" | string;
+  estatsTrackedConnections?: number;
   totalDownloadBps: number;
   totalUploadBps: number;
   totalReceivedBytes: number;
   totalTransmittedBytes: number;
   adapters: NetworkAdapterInfo[];
   connections: NetworkConnectionInfo[];
+  appUsage: AppNetworkUsage[];
   establishedCount: number;
   listeningCount: number;
 }
@@ -189,6 +243,67 @@ export interface ProcessesSnapshot {
   backgroundCount: number;
   windowsCount: number;
   processes: DetailedProcessInfo[];
+}
+
+export interface GroupedAppProcess {
+  appKey: string;
+  friendlyName: string;
+  processName: string;
+  plainDescription: string;
+  processCount: number;
+  pids: number[];
+  totalRamMb: number;
+  ramSharePercent: number;
+  totalCpuPercent: number;
+  diskIoBps: number;
+  networkBps: number;
+  activeConnections: number;
+  isProtected: boolean;
+  severity: "HEAVY" | "MODERATE" | "LIGHT" | string;
+  impactScore: number;
+  plainImpactLabel: string;
+  iconDataUrl?: string | null;
+  children: DetailedProcessInfo[];
+}
+
+export interface GroupedProcessesSnapshot {
+  totalApps: number;
+  totalProcesses: number;
+  totalRamGb: number;
+  apps: GroupedAppProcess[];
+}
+
+export interface RamTrimResult {
+  trimmedProcesses: number;
+  ramBeforeGb: number;
+  ramAfterGb: number;
+  freedMb: number;
+}
+
+export interface RemoteActionLog {
+  id: string;
+  timestamp: string;
+  actionType: string;
+  targetLabel: string;
+  success: boolean;
+  message: string;
+}
+
+export interface RemoteMonitorStatus {
+  running: boolean;
+  port: number;
+  pin: string;
+  token: string;
+  localUrl: string | null;
+  localUrlWithToken: string | null;
+  tailscaleUrl: string | null;
+  publicUrl: string | null;
+  publicUrlWithToken: string | null;
+  tunnelState: "OFF" | "STARTING" | "CONNECTED" | "UNAVAILABLE" | "ERROR" | string;
+  cloudflaredInstalled: boolean;
+  connectedClients: number;
+  remoteControlEnabled: boolean;
+  recentActions: RemoteActionLog[];
 }
 
 export interface StartupAppEntry {
@@ -323,6 +438,20 @@ export interface RollbackSession {
   canRollback: boolean;
   rolledBack: boolean;
   snapshotId: string;
+}
+
+export type PillAnchor = "top-center" | "top-right" | "bottom-right" | "free";
+
+export type PillMetricSlot = "clock" | "cpu" | "ram" | "network" | "thermal";
+
+export interface PillConfig {
+  enabled: boolean;
+  anchor: PillAnchor;
+  slots: PillMetricSlot[];
+  autoCollapse: boolean;
+  autoHideFullscreen: boolean;
+  lastX: number | null;
+  lastY: number | null;
 }
 
 export interface AegisStoreSnapshot {

@@ -1,14 +1,19 @@
 import { useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, Globe, Network, Search, Sparkles } from "lucide-react";
+import { ArrowDown, ArrowUp, Gauge, Globe, Network, Search, ShieldCheck, Sparkles } from "lucide-react";
 import type { DiagnosticTriggerContext, NetworkSnapshot } from "../../types/agent";
 import { formatBps, formatBytesTotal } from "./formatters";
 
 interface NetworkSubTabProps {
   data: NetworkSnapshot | null;
+  onRestartAsAdmin?: () => void;
   onAnalyzeWithAI: (ctx: DiagnosticTriggerContext) => void;
 }
 
-export function NetworkSubTab({ data, onAnalyzeWithAI }: NetworkSubTabProps) {
+export function NetworkSubTab({
+  data,
+  onRestartAsAdmin,
+  onAnalyzeWithAI,
+}: NetworkSubTabProps) {
   const [query, setQuery] = useState("");
   const [stateFilter, setStateFilter] = useState<"ALL" | "ESTABLISHED" | "LISTEN">("ALL");
 
@@ -134,6 +139,108 @@ export function NetworkSubTab({ data, onAnalyzeWithAI }: NetworkSubTabProps) {
           </div>
         </section>
       </div>
+
+      {/* Top Bandwidth Hogs Leaderboard */}
+      <section className="aegis-card flex flex-col gap-3 rounded-[24px] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Gauge className="aegis-text-primary h-4 w-4" />
+            <h3 className="aegis-text-primary text-sm font-semibold">
+              Penyedot Internet Terkenceng (Per Aplikasi)
+            </h3>
+          </div>
+          <span className="aegis-subtle-surface aegis-text-secondary inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-semibold">
+            {data.measurementMode === "EXACT_ESTATS" ? (
+              <>
+                <ShieldCheck className="h-3 w-3 text-emerald-500" />
+                Presisi Tinggi (TCP EStats
+                {data.estatsTrackedConnections ? ` · ${data.estatsTrackedConnections} kon.` : ""})
+              </>
+            ) : (
+              "Estimasi Standard Mode"
+            )}
+          </span>
+        </div>
+
+        {data.measurementMode !== "EXACT_ESTATS" && onRestartAsAdmin && (
+          <div className="aegis-subtle-surface flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2 text-xs">
+            <span className="aegis-text-secondary">
+              Mode Standard memperkirakan Mbps per aplikasi dari I/O &amp; koneksi aktif.
+            </span>
+            <button
+              type="button"
+              onClick={onRestartAsAdmin}
+              className="rounded-full bg-[#141416] px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-zinc-800"
+            >
+              Aktifkan Mode Admin untuk Mbps Presisi
+            </button>
+          </div>
+        )}
+
+        {data.appUsage.length === 0 ? (
+          <p className="aegis-text-muted py-4 text-center text-xs">
+            Belum ada aplikasi dengan aktivitas jaringan signifikan saat ini.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {data.appUsage.slice(0, 8).map((app) => {
+              const barPct = Math.max(4, Math.min(100, app.sharePercent));
+              return (
+                <div
+                  key={app.appKey}
+                  className="aegis-subtle-surface flex flex-col gap-1.5 rounded-2xl px-3.5 py-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="aegis-text-primary truncate font-semibold">
+                        {app.friendlyName}
+                      </span>
+                      <span className="aegis-subtle-surface aegis-text-muted rounded-full px-2 py-0.5 text-[10px]">
+                        {app.categoryLabel}
+                      </span>
+                      {app.processCount > 1 && (
+                        <span className="aegis-text-muted text-[10px] tabular-nums">
+                          {app.processCount} proses
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-3 text-xs tabular-nums">
+                      <span className="aegis-text-primary inline-flex items-center gap-0.5 font-bold">
+                        <ArrowDown className="h-3 w-3 text-emerald-500" />
+                        {app.downloadMbps.toFixed(1)} Mbps
+                      </span>
+                      <span className="aegis-text-secondary inline-flex items-center gap-0.5 font-semibold">
+                        <ArrowUp className="h-3 w-3 text-sky-500" />
+                        {app.uploadMbps.toFixed(1)} Mbps
+                      </span>
+                      <span className="aegis-text-muted text-[11px]">
+                        {app.sessionTotalMb >= 1024
+                          ? `${(app.sessionTotalMb / 1024).toFixed(2)} GB`
+                          : `${app.sessionTotalMb.toFixed(1)} MB`}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-500/15">
+                    <div
+                      className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                      style={{ width: `${barPct}%` }}
+                    />
+                  </div>
+
+                  <div className="aegis-text-muted flex items-center justify-between text-[10px]">
+                    <span>{app.plainStatus}</span>
+                    <span className="tabular-nums">
+                      {app.sharePercent.toFixed(0)}% porsi • {app.activeConnections} koneksi aktif
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {/* Active TCP/UDP Connections Table */}
       <section className="aegis-card overflow-hidden rounded-[24px]">
