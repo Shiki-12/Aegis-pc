@@ -632,10 +632,25 @@ fn build_snapshot(shared: &RemoteSharedContext) -> RemoteSnapshotPayload {
     let download_mbps = (((net.total_download_bps as f64 * 8.0) / 1_000_000.0) * 100.0).round() / 100.0;
     let upload_mbps = (((net.total_upload_bps as f64 * 8.0) / 1_000_000.0) * 100.0).round() / 100.0;
 
+    let top_heavy_apps: Vec<crate::monitor::processes::GroupedAppProcess> = grouped
+        .apps
+        .into_iter()
+        .take(8)
+        .map(|mut g| {
+            if g.icon_data_url.is_none() {
+                if let Some(ref k) = g.icon_key {
+                    g.icon_data_url = crate::monitor::app_icons::get_app_icons_batch_impl(&[k.clone()])
+                        .remove(k);
+                }
+            }
+            g
+        })
+        .collect();
+
     // Cross-reference grouped PIDs & protected flag onto top network apps for safe remote termination
     let mut app_lookup: std::collections::HashMap<String, (Vec<u32>, bool, Option<String>)> =
         std::collections::HashMap::new();
-    for g in &grouped.apps {
+    for g in &top_heavy_apps {
         app_lookup.insert(
             g.app_key.clone(),
             (g.pids.clone(), g.is_protected, g.icon_data_url.clone()),
@@ -651,6 +666,11 @@ fn build_snapshot(shared: &RemoteSharedContext) -> RemoteSnapshotPayload {
                 .get(&n.app_key)
                 .cloned()
                 .unwrap_or_else(|| (Vec::new(), is_protected_process(&n.process_name), None));
+            let resolved_icon = n.icon_data_url.or(fallback_icon).or_else(|| {
+                n.icon_key.as_ref().and_then(|k| {
+                    crate::monitor::app_icons::get_app_icons_batch_impl(&[k.clone()]).remove(k)
+                })
+            });
             RemoteNetworkAppDto {
                 app_key: n.app_key,
                 friendly_name: n.friendly_name,
@@ -665,7 +685,7 @@ fn build_snapshot(shared: &RemoteSharedContext) -> RemoteSnapshotPayload {
                 plain_status: n.plain_status,
                 is_protected: protected,
                 pids,
-                icon_data_url: n.icon_data_url.or(fallback_icon),
+                icon_data_url: resolved_icon,
             }
         })
         .collect();
@@ -721,7 +741,7 @@ fn build_snapshot(shared: &RemoteSharedContext) -> RemoteSnapshotPayload {
         total_upload_bps: net.total_upload_bps,
         active_adapter_name,
         network_mode: net.measurement_mode,
-        top_heavy_apps: grouped.apps.into_iter().take(8).collect(),
+        top_heavy_apps,
         top_network_apps,
         agent_state,
         pending_action_plan_title,

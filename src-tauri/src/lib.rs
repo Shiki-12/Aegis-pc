@@ -2,8 +2,10 @@ pub mod agent;
 pub mod autostart;
 pub mod daemon;
 pub mod db;
+pub mod hotkeys;
 pub mod monitor;
 pub mod pill_window;
+pub mod preferences;
 pub mod privilege;
 pub mod remote;
 pub mod tools;
@@ -165,12 +167,18 @@ async fn get_privilege_status() -> Result<PrivilegeStatus, String> {
 }
 
 #[tauri::command]
+fn get_standard_fallback_status(shell_state: State<'_, WindowShellState>) -> bool {
+    shell_state.standard_fallback_active.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
 async fn restart_as_admin(
     app: AppHandle,
     shell_state: State<'_, WindowShellState>,
     remote_state: State<'_, RemoteMonitorState>,
 ) -> Result<(), String> {
     launch_elevated_instance()?;
+    hotkeys::stop_global_hotkeys();
     destroy_floating_pill(&app);
     remote_state.shutdown_cleanly();
     shell_state.is_quitting.store(true, Ordering::SeqCst);
@@ -252,6 +260,40 @@ pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     let start_minimized = args.iter().any(|a| a == "--minimized");
     let is_handover = args.iter().any(|a| a == "--elevated-handover");
+    let is_from_task = args.iter().any(|a| a == "--from-task");
+    let is_startup_run = args.iter().any(|a| a == "--startup-run");
+    let is_standard_fallback_arg = args.iter().any(|a| a == "--standard-fallback");
+
+    // 1. Respect user disabling AegisPC in Windows Task Manager -> Startup tab
+    if (is_from_task || is_startup_run) && autostart::is_disabled_in_task_manager_startup() {
+        return;
+    }
+
+    // 2. Load cross-privilege preferences (`%APPDATA%\AegisPC\preferences.json`)
+    let prefs = preferences::load_preferences();
+    let mut standard_fallback_active = false;
+
+    // 3. Coordinate HKCU\Run (`--startup-run`) -> prefer elevated Task Scheduler task if present
+    if is_startup_run && !privilege::is_current_process_elevated() && autostart::has_admin_autostart_task() {
+        if autostart::trigger_admin_autostart_task() {
+            return;
+        }
+    }
+
+    // 4. Default Always-Admin auto-elevation after TOS consent (with graceful Standard Fallback)
+    if prefs.tos_accepted
+        && prefs.default_admin
+        && !privilege::is_current_process_elevated()
+        && !is_handover
+        && !is_standard_fallback_arg
+        && !is_startup_run
+    {
+        if launch_elevated_instance().is_ok() {
+            return;
+        }
+        // User declined UAC or elevation failed -> continue safely in Standard Mode
+        standard_fallback_active = true;
+    }
 
     #[cfg(target_os = "windows")]
     let _single_instance_guard = match acquire_single_instance_or_focus(is_handover) {
@@ -259,8 +301,13 @@ pub fn run() {
         None => return,
     };
 
+    let shell_state = WindowShellState::default();
+    shell_state
+        .standard_fallback_active
+        .store(standard_fallback_active, Ordering::SeqCst);
+
     let app = tauri::Builder::default()
-        .manage(WindowShellState::default())
+        .manage(shell_state)
         .manage(TelemetryState::default())
         .manage(MonitorState::default())
         .manage(RemoteMonitorState::default())
@@ -270,6 +317,18 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle();
             init_system_tray(handle)?;
+            hotkeys::start_global_hotkeys(handle.clone());
+
+            // Auto-sync dual autostart registration if user accepted TOS with auto-start enabled
+            if prefs.tos_accepted && prefs.auto_start_requested && privilege::is_current_process_elevated() {
+                let start_min = prefs.start_minimized;
+                tauri::async_runtime::spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        autostart::apply_autostart(true, true, start_min)
+                    })
+                    .await;
+                });
+            }
 
             if let Some(telemetry_state) = app.try_state::<TelemetryState>() {
                 telemetry_state.start_background_loop(handle.clone());
@@ -278,7 +337,6 @@ pub fn run() {
             if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 attach_close_to_tray_handler(&main_window);
                 if start_minimized {
-                    // Destroy main WebView on silent boot so idle RAM stays minimal in System Tray
                     let _ = main_window.destroy();
                 } else {
                     let effective =
@@ -298,9 +356,12 @@ pub fn run() {
             get_top_processes,
             update_daemon_settings,
             get_privilege_status,
+            get_standard_fallback_status,
             restart_as_admin,
             close_to_tray,
             consume_pending_deep_audit,
+            preferences::get_app_preferences,
+            preferences::save_app_preferences,
             monitor::get_details_performance,
             monitor::get_details_processes,
             monitor::get_details_network,
@@ -314,6 +375,8 @@ pub fn run() {
             monitor::run_safe_ram_trim,
             monitor::get_app_network_leaderboard,
             monitor::get_sensor_diagnostics,
+            monitor::get_app_icons_batch,
+            monitor::get_perf_diagnostics,
             autostart::get_autostart_status,
             autostart::set_autostart,
             remote::start_remote_monitor,
@@ -342,6 +405,7 @@ pub fn run() {
             if !is_quitting {
                 api.prevent_exit();
             } else {
+                hotkeys::stop_global_hotkeys();
                 destroy_floating_pill(app_handle);
                 if let Some(remote_state) = app_handle.try_state::<RemoteMonitorState>() {
                     remote_state.shutdown_cleanly();
@@ -349,6 +413,7 @@ pub fn run() {
             }
         }
         RunEvent::Exit => {
+            hotkeys::stop_global_hotkeys();
             destroy_floating_pill(app_handle);
             if let Some(remote_state) = app_handle.try_state::<RemoteMonitorState>() {
                 remote_state.shutdown_cleanly();

@@ -90,12 +90,12 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
     [subTab],
   );
 
-  // Zero-idle-overhead lifecycle polling with in-flight guard so IPC calls never pile up.
+  // Zero-idle-overhead lifecycle polling with in-flight guard and hidden-window pause.
   useEffect(() => {
     let cancelled = false;
     let inFlight = false;
     const load = async () => {
-      if (cancelled || inFlight) return;
+      if (cancelled || inFlight || document.visibilityState === "hidden") return;
       inFlight = true;
       try {
         await fetchActiveSubTab(false);
@@ -111,7 +111,7 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
       };
     }
 
-    const intervalMs = subTab === "thermal" ? 5000 : 2000;
+    const intervalMs = subTab === "thermal" ? 5000 : 3000;
     const timer = window.setInterval(() => {
       void load();
     }, intervalMs);

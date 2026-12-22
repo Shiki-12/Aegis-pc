@@ -15,6 +15,7 @@ import {
   buildBrowserNetworkLeaderboardFallback,
   buildBrowserRamTrimFallback,
 } from "../services/monitorFallbacks";
+import { aegisBridge } from "../services/aegisBridge";
 import { PillCollapsedBar } from "./PillCollapsedBar";
 import { PillExpandedPanel, type PillTab } from "./PillExpandedPanel";
 import "../App.css";
@@ -290,6 +291,17 @@ function FloatingPillInner() {
           if (needNetSlot || (expanded && activeTab === "network")) {
             try {
               const net = await invoke<AppNetworkLeaderboard>("get_app_network_leaderboard");
+              const keys = net.apps
+                .slice(0, 6)
+                .map((a) => a.iconKey)
+                .filter((k): k is string => Boolean(k));
+              if (keys.length > 0) {
+                const icons = await aegisBridge.getAppIconsBatch(keys);
+                net.apps = net.apps.map((a) => ({
+                  ...a,
+                  iconDataUrl: a.iconDataUrl ?? (a.iconKey ? (icons.get(a.iconKey) ?? null) : null),
+                }));
+              }
               if (!cancelled) setNetworkData(net);
             } catch (err) {
               console.error("[FloatingPill] get_app_network_leaderboard failed:", err);
@@ -310,6 +322,17 @@ function FloatingPillInner() {
           if (expanded && activeTab === "apps") {
             try {
               const apps = await invoke<GroupedProcessesSnapshot>("get_grouped_heavy_processes");
+              const keys = apps.apps
+                .slice(0, 8)
+                .map((a) => a.iconKey)
+                .filter((k): k is string => Boolean(k));
+              if (keys.length > 0) {
+                const icons = await aegisBridge.getAppIconsBatch(keys);
+                apps.apps = apps.apps.map((a) => ({
+                  ...a,
+                  iconDataUrl: a.iconDataUrl ?? (a.iconKey ? (icons.get(a.iconKey) ?? null) : null),
+                }));
+              }
               if (!cancelled) setGroupedApps(apps);
             } catch (err) {
               console.error("[FloatingPill] get_grouped_heavy_processes failed:", err);

@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import {
+  Activity,
   Check,
   ChevronDown,
   ChevronUp,
+  FileText,
   FlaskConical,
+  Keyboard,
   Layers,
   Moon,
   PictureInPicture2,
@@ -20,6 +23,7 @@ import type {
   AutoStartStatus,
   DaemonSettings,
   GlassTheme,
+  PerfDiagnosticsSnapshot,
   PillAnchor,
   PillConfig,
   PillMetricSlot,
@@ -34,6 +38,7 @@ interface SettingsViewProps {
   appearance: AppearanceSettings;
   daemonSettings: DaemonSettings;
   privilege: PrivilegeStatus;
+  standardFallbackActive: boolean;
   autostart: AutoStartStatus;
   pillOpen: boolean;
   pillConfig: PillConfig;
@@ -43,6 +48,7 @@ interface SettingsViewProps {
   onChangeDaemonSettings: (next: Partial<DaemonSettings>) => void;
   onChangeAutostart: (enabled: boolean, runAsAdmin: boolean, startMinimized: boolean) => void;
   onElevateAndEnableAdminAutostart: () => void;
+  onOpenTosModal: () => void;
   onTogglePill: (enabled: boolean) => void;
   onChangePillConfig: (next: PillConfig) => void;
   onRestartAsAdmin: () => void;
@@ -87,6 +93,7 @@ export function SettingsView({
   appearance,
   daemonSettings,
   privilege,
+  standardFallbackActive,
   autostart,
   pillOpen,
   pillConfig,
@@ -96,6 +103,7 @@ export function SettingsView({
   onChangeDaemonSettings,
   onChangeAutostart,
   onElevateAndEnableAdminAutostart,
+  onOpenTosModal,
   onTogglePill,
   onChangePillConfig,
   onRestartAsAdmin,
@@ -105,6 +113,27 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [sensorDiagOpen, setSensorDiagOpen] = useState(false);
   const [sensorDiags, setSensorDiags] = useState<SensorSourceDiagnostic[]>([]);
+  const [perfDiagOpen, setPerfDiagOpen] = useState(false);
+  const [perfDiag, setPerfDiag] = useState<PerfDiagnosticsSnapshot | null>(null);
+
+  useEffect(() => {
+    if (!perfDiagOpen) return;
+    let cancelled = false;
+    const load = () => {
+      void aegisBridge
+        .getPerfDiagnostics()
+        .then((d) => {
+          if (!cancelled) setPerfDiag(d);
+        })
+        .catch(() => {});
+    };
+    load();
+    const timer = window.setInterval(load, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [perfDiagOpen]);
 
   useEffect(() => {
     if (!sensorDiagOpen) return;
@@ -471,7 +500,9 @@ export function SettingsView({
           <p className="aegis-text-secondary max-w-md text-xs leading-relaxed">
             {privilege.isAdmin
               ? "Akses penuh aktif: sensor ACPI/SMART, Mbps presisi EStats, HKLM Startup, dan Windows System Restore Point."
-              : "Mode Standar cukup untuk pemantauan ringan & hapus cache aman. Aktifkan mode Administrator untuk sensor suhu & EStats penuh."}
+              : standardFallbackActive
+                ? "Fallback Standard Mode: elevasi UAC dibatalkan saat start. Aplikasi tetap berjalan aman tanpa fitur Admin."
+                : "Mode Standar cukup untuk pemantauan ringan & hapus cache aman. Aktifkan mode Administrator untuk sensor suhu & EStats penuh."}
           </p>
 
           {!privilege.isAdmin && (
@@ -495,8 +526,8 @@ export function SettingsView({
               <p className="aegis-text-muted text-[11px]">
                 {autostart.enabled
                   ? autostart.runAsAdmin
-                    ? "Aktif via Task Scheduler (HighestAvailable — tanpa pop-up UAC)."
-                    : "Aktif via Registry HKCU Run (Mode Standar)."
+                    ? `Aktif via Task Scheduler (HighestAvailable — tanpa pop-up UAC)${autostart.visibleInTaskManager ? " · Terlihat di Task Manager" : ""}.`
+                    : "Aktif via Registry HKCU Run (Terlihat di Task Manager Startup)."
                   : "Nonaktif saat ini."}
               </p>
             </div>
@@ -627,6 +658,112 @@ export function SettingsView({
               ))}
             </div>
           )}
+        </div>
+
+        {/* Collapsible Perf Diagnostics */}
+        <div className="space-y-2 border-t border-zinc-500/12 pt-3">
+          <button
+            type="button"
+            onClick={() => setPerfDiagOpen((o) => !o)}
+            className="aegis-subtle-surface flex w-full items-center justify-between rounded-2xl px-4 py-2.5 text-xs font-semibold aegis-text-primary"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Activity className="h-3.5 w-3.5" />
+              Diagnostik Performa AegisPC
+            </span>
+            {perfDiagOpen ? (
+              <ChevronUp className="h-4 w-4" />
+            ) : (
+              <ChevronDown className="h-4 w-4" />
+            )}
+          </button>
+
+          {perfDiagOpen && perfDiag && (
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="aegis-subtle-surface rounded-xl px-3 py-2 text-[11px]">
+                  <p className="aegis-text-muted text-[10px]">Rust Core</p>
+                  <p className="aegis-text-primary font-bold tabular-nums">
+                    {perfDiag.aegisRssMb} MB
+                  </p>
+                </div>
+                <div className="aegis-subtle-surface rounded-xl px-3 py-2 text-[11px]">
+                  <p className="aegis-text-muted text-[10px]">
+                    WebView2 ({perfDiag.webview2ProcessCount})
+                  </p>
+                  <p className="aegis-text-primary font-bold tabular-nums">
+                    {perfDiag.webview2RssMb} MB
+                  </p>
+                </div>
+                <div className="aegis-subtle-surface rounded-xl px-3 py-2 text-[11px]">
+                  <p className="aegis-text-muted text-[10px]">Total RSS</p>
+                  <p className="aegis-text-primary font-bold tabular-nums">
+                    {perfDiag.totalRssMb} MB
+                  </p>
+                </div>
+                <div className="aegis-subtle-surface rounded-xl px-3 py-2 text-[11px]">
+                  <p className="aegis-text-muted text-[10px]">Icon Cache</p>
+                  <p className="aegis-text-primary font-bold tabular-nums">
+                    {perfDiag.iconCacheEntries} item
+                  </p>
+                </div>
+              </div>
+
+              {perfDiag.collectors.length > 0 && (
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                  {perfDiag.collectors.map((c) => (
+                    <div
+                      key={c.name}
+                      className="aegis-subtle-surface flex items-center justify-between rounded-xl px-3 py-1.5 text-[10.5px]"
+                    >
+                      <span className="aegis-text-secondary font-medium">{c.name}</span>
+                      <span className="aegis-text-primary font-mono tabular-nums">
+                        {c.lastMs.toFixed(1)} / {c.avgMs.toFixed(1)} ms
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Global Shortcuts & TOS */}
+        <div className="grid gap-2 border-t border-zinc-500/12 pt-3 sm:grid-cols-2">
+          <div className="aegis-subtle-surface rounded-2xl px-4 py-3 text-xs">
+            <p className="aegis-text-primary inline-flex items-center gap-1.5 font-semibold">
+              <Keyboard className="h-3.5 w-3.5" />
+              Global Keyboard Shortcuts
+            </p>
+            <div className="mt-2 space-y-1 text-[11px] aegis-text-secondary">
+              <div className="flex justify-between">
+                <span>Toggle AegisPC</span>
+                <kbd className="font-mono font-semibold">Ctrl+Shift+A</kbd>
+              </div>
+              <div className="flex justify-between">
+                <span>Toggle Floating Pill</span>
+                <kbd className="font-mono font-semibold">Ctrl+Shift+P</kbd>
+              </div>
+              <div className="flex justify-between">
+                <span>Instant Focus Boost</span>
+                <kbd className="font-mono font-semibold">Ctrl+Shift+B</kbd>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenTosModal}
+            className="aegis-subtle-surface flex flex-col items-start justify-center gap-1 rounded-2xl px-4 py-3 text-left transition hover:opacity-85"
+          >
+            <span className="aegis-text-primary inline-flex items-center gap-1.5 text-xs font-semibold">
+              <FileText className="h-3.5 w-3.5" />
+              Lihat Terms of Service &amp; Privacy Policy
+            </span>
+            <span className="aegis-text-muted text-[11px]">
+              Tinjau ulang komitmen privasi lokal &amp; lisensi MIT AegisPC v1.0.
+            </span>
+          </button>
         </div>
       </section>
 

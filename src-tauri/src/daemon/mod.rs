@@ -251,6 +251,7 @@ impl TelemetryState {
                 tokio::time::sleep(Duration::from_secs(sleep_secs)).await;
                 tick_count = tick_count.wrapping_add(1);
 
+                let tick_start = std::time::Instant::now();
                 let emitted_snapshot = if let Ok(mut guard) = inner.lock() {
                     if let Some(ref mut sys) = guard.system {
                         sys.refresh_cpu_usage();
@@ -305,8 +306,15 @@ impl TelemetryState {
                     None
                 };
 
-                if window_visible {
-                    if let Some(snap) = emitted_snapshot {
+                crate::monitor::perf::record_timing("telemetry", tick_start.elapsed());
+
+                if let Some(snap) = emitted_snapshot {
+                    crate::window_shell::update_tray_live_status(
+                        &app,
+                        snap.cpu_percent,
+                        snap.ram_percent,
+                    );
+                    if window_visible {
                         let _ = app.emit(EVENT_TELEMETRY_UPDATE, snap);
                     }
                 }

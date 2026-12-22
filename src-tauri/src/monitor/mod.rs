@@ -5,6 +5,7 @@
 
 pub mod app_icons;
 pub mod network;
+pub mod perf;
 pub mod performance;
 pub mod processes;
 pub mod startup_services;
@@ -279,6 +280,7 @@ pub async fn get_grouped_heavy_processes(
 ) -> Result<GroupedProcessesSnapshot, String> {
     let inner = Arc::clone(&state.inner);
     tokio::task::spawn_blocking(move || {
+        let started = Instant::now();
         let net_counts = count_connections_by_pid();
         let mut guard = inner
             .lock()
@@ -296,7 +298,9 @@ pub async fn get_grouped_heavy_processes(
         let app_net = guard.net_tracker.last_app_bps.clone();
         let (_, total_ram_bytes) = read_physical_memory_bytes();
         let total_ram_gb = ((total_ram_bytes as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
-        Ok(group_heavy_processes(&proc_snap, total_ram_gb, &app_net))
+        let res = group_heavy_processes(&proc_snap, total_ram_gb, &app_net);
+        perf::record_timing("processes", started.elapsed());
+        Ok(res)
     })
     .await
     .map_err(|e| format!("Grouped processes task error: {e}"))?
@@ -315,6 +319,7 @@ pub async fn get_details_network(
 ) -> Result<NetworkSnapshot, String> {
     let inner = Arc::clone(&state.inner);
     tokio::task::spawn_blocking(move || {
+        let started = Instant::now();
         let mut guard = inner
             .lock()
             .map_err(|_| "MonitorState lock poisoned".to_string())?;
@@ -335,10 +340,32 @@ pub async fn get_details_network(
         guard.networks = Some(networks);
         guard.sys = Some(sys);
         guard.net_tracker = tracker;
+        perf::record_timing("network", started.elapsed());
         Ok(snap)
     })
     .await
     .map_err(|e| format!("Network task error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_app_icons_batch(
+    keys: Vec<String>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    tokio::task::spawn_blocking(move || {
+        let started = Instant::now();
+        let icons = app_icons::get_app_icons_batch_impl(&keys);
+        perf::record_timing("icons", started.elapsed());
+        icons
+    })
+    .await
+    .map_err(|e| format!("Icons batch task error: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_perf_diagnostics() -> Result<perf::PerfDiagnosticsSnapshot, String> {
+    tokio::task::spawn_blocking(perf::collect_perf_diagnostics)
+        .await
+        .map_err(|e| format!("Perf diagnostics task error: {e}"))
 }
 
 #[tauri::command]
@@ -381,6 +408,7 @@ pub async fn get_details_thermal(
 
     let inner = Arc::clone(&state.inner);
     tokio::task::spawn_blocking(move || {
+        let started = Instant::now();
         let helper = MonitorState {
             inner: Arc::clone(&inner),
         };
@@ -390,6 +418,7 @@ pub async fn get_details_thermal(
         if let Ok(mut guard) = inner.lock() {
             guard.cached_thermal = Some((Instant::now(), snap.clone()));
         }
+        perf::record_timing("thermal", started.elapsed());
         Ok(snap)
     })
     .await
