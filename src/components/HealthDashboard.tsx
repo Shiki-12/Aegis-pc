@@ -128,7 +128,7 @@ export function HealthDashboard({
     let cancelled = false;
     let inFlight = false;
     const run = async () => {
-      if (cancelled || inFlight) return;
+      if (cancelled || inFlight || document.visibilityState === "hidden") return;
       inFlight = true;
       try {
         await loadHotspots();

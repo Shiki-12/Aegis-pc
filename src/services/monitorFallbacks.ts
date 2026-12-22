@@ -382,6 +382,7 @@ export function buildBrowserThermalFallback(): ThermalSnapshot {
       {
         id: "preview-gpu",
         label: "Preview GPU Sensor",
+        rawCode: null,
         category: "GPU",
         valueC: 48.0,
         maxSafeC: 88.0,
@@ -391,8 +392,13 @@ export function buildBrowserThermalFallback(): ThermalSnapshot {
       },
     ],
     cpuTempC: null,
+    systemTempC: null,
+    primaryZoneLabel: null,
     gpuTempC: 48.0,
+    gpuName: "Preview GPU",
+    gpuUtilizationPercent: 12,
     diskTempC: null,
+    insightMessage: null,
     isAdmin: false,
     adminRecommendedReason:
       "Jalankan di Tauri Desktop Windows (mode Administrator untuk ACPI & SMART) untuk membaca sensor perangkat keras nyata.",

@@ -45,6 +45,7 @@ export function ProcessesSubTab({
   const [flatSort, setFlatSort] = useState<FlatSortKey>("memoryMb");
   const [expandedApps, setExpandedApps] = useState<Record<string, boolean>>({});
   const [confirmKill, setConfirmKill] = useState<DetailedProcessInfo | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState<number>(35);
 
   const filteredGrouped = useMemo(() => {
     if (!groupedData) return [];
@@ -275,7 +276,7 @@ export function ProcessesSubTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-500/10">
-                {filteredGrouped.slice(0, 80).map((app) => {
+                {filteredGrouped.slice(0, visibleLimit).map((app) => {
                   const isExpanded = Boolean(expandedApps[app.appKey]);
                   const sev = severityBadge(app.severity);
                   const currentVal =
@@ -332,7 +333,7 @@ export function ProcessesSubTab({
 
                               <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-500/15">
                                 <div
-                                  className={`h-full rounded-full transition-all duration-300 ${sev.bar}`}
+                                  className={`h-full rounded-full ${sev.bar}`}
                                   style={{ width: `${barPct}%` }}
                                 />
                               </div>
@@ -457,6 +458,24 @@ export function ProcessesSubTab({
               </tbody>
             </table>
           </div>
+          {filteredGrouped.length > visibleLimit && (
+            <div className="flex items-center justify-center gap-2 border-t border-zinc-500/12 p-3">
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((n) => n + 35)}
+                className="aegis-subtle-surface aegis-text-primary rounded-full px-4 py-1.5 text-xs font-semibold transition hover:opacity-85"
+              >
+                Tampilkan 35 lagi ({filteredGrouped.length - visibleLimit} tersisa)
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleLimit(filteredGrouped.length)}
+                className="aegis-text-secondary rounded-full px-3 py-1.5 text-xs font-semibold hover:underline"
+              >
+                Semua
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="aegis-card overflow-hidden rounded-[24px]">
@@ -473,7 +492,7 @@ export function ProcessesSubTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-500/10">
-                {filteredFlat.slice(0, 120).map((proc) => {
+                {filteredFlat.slice(0, visibleLimit).map((proc) => {
                   const diskTotal = proc.diskReadKbps + proc.diskWriteKbps;
                   return (
                     <tr

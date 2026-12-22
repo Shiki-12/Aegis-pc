@@ -102,20 +102,20 @@ body,
     radial-gradient(circle at 88% 85%, rgba(15, 23, 42, 0.24), transparent 52%);
 }
 
+/* Double-blur GPU optimization: Windows DWM already blurs the main window backdrop,
+   so inner sidebar and cards use clean translucent specular surfaces without extra blur passes. */
 .aegis-sidebar {
   background-color: rgba(var(--sidebar-rgb), var(--sidebar-alpha));
   border: 1px solid rgba(var(--border-rgb), var(--card-border-alpha));
-  backdrop-filter: blur(var(--card-blur)) saturate(160%);
-  -webkit-backdrop-filter: blur(var(--card-blur)) saturate(160%);
   box-shadow: var(--card-shadow);
+  will-change: auto;
 }
 
 .aegis-card {
   background-color: rgba(var(--card-rgb), var(--card-alpha));
   border: 1px solid rgba(var(--border-rgb), var(--card-border-alpha));
-  backdrop-filter: blur(var(--card-blur)) saturate(160%);
-  -webkit-backdrop-filter: blur(var(--card-blur)) saturate(160%);
   box-shadow: var(--card-shadow);
+  will-change: auto;
 }
 
 .aegis-obsidian {

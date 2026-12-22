@@ -14,6 +14,54 @@ fn icon_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn exe_path_registry() -> &'static Mutex<HashMap<String, String>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn register_app_exe_path(app_key: &str, exe_path: &str) {
+    let key = app_key.trim().to_ascii_lowercase();
+    let path = exe_path.trim().trim_matches('"');
+    if key.is_empty() || path.is_empty() {
+        return;
+    }
+    if let Ok(mut reg) = exe_path_registry().lock() {
+        reg.entry(key).or_insert_with(|| path.to_string());
+    }
+}
+
+pub fn icon_cache_count() -> usize {
+    icon_cache().lock().map(|c| c.len()).unwrap_or(0)
+}
+
+/// Resolves cached real `.exe` icons for a batch of `iconKey` values (app keys or exe paths).
+/// Extracted only once per session; missing/inaccessible keys are omitted cleanly.
+pub fn get_app_icons_batch_impl(keys: &[String]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let registry_snapshot = exe_path_registry()
+        .lock()
+        .map(|r| r.clone())
+        .unwrap_or_default();
+
+    for raw_key in keys.iter().take(40) {
+        let key = raw_key.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            continue;
+        }
+        let target_path = if key.contains('\\') || key.contains('/') || key.ends_with(".exe") {
+            raw_key.trim()
+        } else if let Some(registered) = registry_snapshot.get(&key) {
+            registered.as_str()
+        } else {
+            continue;
+        };
+        if let Some(uri) = extract_exe_icon_data_url(target_path) {
+            out.insert(raw_key.clone(), uri);
+        }
+    }
+    out
+}
+
 fn normalize_cache_key(exe_path: &str) -> String {
     exe_path.trim().trim_matches('"').to_ascii_lowercase()
 }

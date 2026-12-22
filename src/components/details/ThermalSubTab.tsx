@@ -29,8 +29,26 @@ export function ThermalSubTab({
     );
   }
 
-  const formatTemp = (val: number | null) =>
-    val !== null ? `${val.toFixed(1)}°C` : "Tidak terekspos";
+  const effectiveSystemTemp = data.cpuTempC ?? data.systemTempC ?? null;
+  const systemCardTitle = data.cpuTempC !== null ? "Suhu CPU" : "Suhu Sistem / CPU";
+  const systemCardSub =
+    data.cpuTempC !== null
+      ? "Sensor CPU langsung"
+      : data.systemTempC != null
+        ? `Via ACPI Thermal Zone (${data.primaryZoneLabel ?? "TZ0"})`
+        : "Belum ada sensor terbaca";
+
+  const hasGpuTemp = data.gpuTempC !== null;
+  const gpuPrimaryValue = hasGpuTemp
+    ? `${data.gpuTempC!.toFixed(1)}°C`
+    : data.gpuUtilizationPercent != null
+      ? `${data.gpuUtilizationPercent.toFixed(0)}%`
+      : "Siaga";
+  const gpuSubtext = hasGpuTemp
+    ? (data.gpuName ?? "Sensor GPU langsung")
+    : data.gpuName
+      ? `${data.gpuName} · Sensor suhu khusus tidak tersedia`
+      : "Sensor suhu khusus tidak tersedia";
 
   const statusBadgeClass = (status: string) => {
     switch (status) {
@@ -45,6 +63,12 @@ export function ThermalSubTab({
     }
   };
 
+  const formatTempShort = (val: number | null | undefined) =>
+    val != null ? `${val.toFixed(1)}°C` : "N/A";
+
+  const isWarmInsight =
+    (effectiveSystemTemp ?? 0) >= 68 || (data.diskTempC ?? 0) >= 55;
+
   return (
     <div className="flex flex-col gap-4">
       {/* Summary Cards */}
@@ -53,25 +77,29 @@ export function ThermalSubTab({
           <div className="flex items-center justify-between text-xs text-zinc-400">
             <span className="inline-flex items-center gap-1.5">
               <Cpu className="h-3.5 w-3.5" />
-              Suhu CPU
+              {systemCardTitle}
             </span>
             <Thermometer className="h-3.5 w-3.5" />
           </div>
           <p className="mt-2 text-2xl font-light text-white tabular-nums">
-            {formatTemp(data.cpuTempC)}
+            {effectiveSystemTemp !== null ? `${effectiveSystemTemp.toFixed(1)}°C` : "N/A"}
           </p>
+          <p className="mt-1 truncate text-[10.5px] text-zinc-400">{systemCardSub}</p>
         </div>
 
         <div className="aegis-card rounded-[22px] p-4">
           <div className="aegis-text-muted flex items-center justify-between text-xs">
             <span className="inline-flex items-center gap-1.5">
               <Monitor className="h-3.5 w-3.5" />
-              Suhu GPU
+              {hasGpuTemp ? "Suhu GPU" : "GPU"}
             </span>
-            <Thermometer className="h-3.5 w-3.5" />
+            {hasGpuTemp && <Thermometer className="h-3.5 w-3.5" />}
           </div>
           <p className="aegis-text-primary mt-2 text-2xl font-light tabular-nums">
-            {formatTemp(data.gpuTempC)}
+            {gpuPrimaryValue}
+          </p>
+          <p className="aegis-text-muted mt-1 truncate text-[10.5px]" title={gpuSubtext}>
+            {gpuSubtext}
           </p>
         </div>
 
@@ -84,7 +112,10 @@ export function ThermalSubTab({
             <Thermometer className="h-3.5 w-3.5" />
           </div>
           <p className="aegis-text-primary mt-2 text-2xl font-light tabular-nums">
-            {formatTemp(data.diskTempC)}
+            {data.diskTempC !== null ? `${data.diskTempC.toFixed(1)}°C` : "N/A"}
+          </p>
+          <p className="aegis-text-muted mt-1 truncate text-[10.5px]">
+            {data.diskTempC !== null ? "Via SMART Storage" : "Belum terbaca"}
           </p>
         </div>
 
@@ -104,7 +135,7 @@ export function ThermalSubTab({
         </div>
       </div>
 
-      {/* Honest Privilege / Hardware Bridge Notices */}
+      {/* Honest Privilege Notice (only when Standard mode & missing sensors) */}
       {data.adminRecommendedReason && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] border border-amber-500/35 bg-amber-500/14 px-5 py-3.5 text-xs">
           <div className="flex items-start gap-2.5 text-amber-700">
@@ -121,10 +152,20 @@ export function ThermalSubTab({
         </div>
       )}
 
-      {data.hardwareBridgeHint && (
-        <div className="aegis-subtle-surface flex items-start gap-2.5 rounded-[20px] px-4 py-3 text-xs aegis-text-secondary">
-          <Info className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{data.hardwareBridgeHint}</span>
+      {/* Aegis Thermal Insight (1 concise plain-language line) */}
+      {data.insightMessage && (
+        <div
+          className={`flex items-start gap-2.5 rounded-[20px] border px-4 py-3 text-xs leading-relaxed ${
+            isWarmInsight
+              ? "border-amber-500/30 bg-amber-500/10 text-amber-700"
+              : "aegis-subtle-surface aegis-text-secondary"
+          }`}
+        >
+          <Thermometer className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            <strong className="font-semibold">Aegis Thermal Insight:</strong>{" "}
+            {data.insightMessage}
+          </span>
         </div>
       )}
 
@@ -132,11 +173,22 @@ export function ThermalSubTab({
       <section className="aegis-card rounded-[24px] p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="aegis-text-primary text-sm font-semibold">
-              Pembacaan Sensor Perangkat Keras ({data.sensors.length})
-            </h3>
+            <div className="flex items-center gap-1.5">
+              <h3 className="aegis-text-primary text-sm font-semibold">
+                Pembacaan Sensor Perangkat Keras ({data.sensors.length})
+              </h3>
+              {data.hardwareBridgeHint && (
+                <span
+                  title={data.hardwareBridgeHint}
+                  aria-label={data.hardwareBridgeHint}
+                  className="aegis-text-muted inline-flex cursor-help items-center rounded-full p-0.5 transition hover:opacity-80"
+                >
+                  <Info className="h-3.5 w-3.5" />
+                </span>
+              )}
+            </div>
             <p className="aegis-text-muted text-[11px]">
-              Sensor nyata tanpa data palsu — sumber ditampilkan jujur per baris.
+              Sensor nyata yang sudah dideduplikasi — tanpa data palsu.
             </p>
           </div>
           <button
@@ -145,7 +197,7 @@ export function ThermalSubTab({
               onAnalyzeWithAI({
                 sourceTab: "thermal",
                 title: `Evaluasi Termal & Daya (${data.power.powerPlanName})`,
-                summary: `Power Plan: ${data.power.powerPlanName}, CPU Temp: ${formatTemp(data.cpuTempC)}, GPU Temp: ${formatTemp(data.gpuTempC)}, SSD Temp: ${formatTemp(data.diskTempC)}, ${data.sensors.length} sensor aktif.`,
+                summary: `Power Plan: ${data.power.powerPlanName}, ${systemCardTitle}: ${formatTempShort(effectiveSystemTemp)}, GPU Temp: ${formatTempShort(data.gpuTempC)}, SSD Temp: ${formatTempShort(data.diskTempC)}, ${data.sensors.length} sensor aktif.`,
               })
             }
             className="inline-flex items-center gap-1.5 rounded-full bg-[#141416] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
@@ -177,6 +229,7 @@ export function ThermalSubTab({
                         {sensor.label}
                       </p>
                       <p className="aegis-text-muted text-[10px]">
+                        {sensor.rawCode ? `${sensor.rawCode} · ` : ""}
                         {sensor.category} · Sumber: {sensor.source}
                       </p>
                     </div>

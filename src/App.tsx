@@ -3,12 +3,12 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { X } from "lucide-react";
 import { ActionPlanConsole } from "./components/ActionPlanConsole";
-import { AdminOnboardingModal } from "./components/AdminOnboardingModal";
 import { AgentActivityPill } from "./components/AgentActivityPill";
 import { CommandPalette } from "./components/CommandPalette";
 import { DetailsView } from "./components/DetailsView";
 import { ExecutionTrace } from "./components/ExecutionTrace";
 import { HealthDashboard } from "./components/HealthDashboard";
+import { OnboardingConsentModal } from "./components/OnboardingConsentModal";
 import { RemoteMonitorView } from "./components/RemoteMonitorView";
 import { RollbackHistory } from "./components/RollbackHistory";
 import { SettingsView } from "./components/SettingsView";
@@ -28,7 +28,7 @@ import type {
 } from "./types/agent";
 import "./App.css";
 
-const KEY_ADMIN_PROMPT_HANDLED = "aegis_admin_prompt_handled";
+const KEY_TOS_ACCEPTED = "aegis_tos_accepted_v1";
 const KEY_PENDING_ADMIN_AUTOSTART = "pending_enable_admin_autostart";
 
 const INITIAL_AUTOSTART_STATUS: AutoStartStatus = {
@@ -38,6 +38,7 @@ const INITIAL_AUTOSTART_STATUS: AutoStartStatus = {
   exePath: "",
   needsAdminToConfigure: true,
   taskMatchesCurrentExe: true,
+  visibleInTaskManager: false,
 };
 
 const INITIAL_REMOTE_STATUS: RemoteMonitorStatus = {
@@ -64,7 +65,9 @@ function App() {
   const [remoteStatus, setRemoteStatus] = useState<RemoteMonitorStatus>(INITIAL_REMOTE_STATUS);
   const [autostartStatus, setAutostartStatus] =
     useState<AutoStartStatus>(INITIAL_AUTOSTART_STATUS);
-  const [adminPromptOpen, setAdminPromptOpen] = useState<boolean>(false);
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(false);
+  const [tosViewOnlyOpen, setTosViewOnlyOpen] = useState<boolean>(false);
+  const [standardFallbackActive, setStandardFallbackActive] = useState<boolean>(false);
   const [pillOpen, setPillOpen] = useState<boolean>(false);
   const [pillConfig, setPillConfig] = useState<PillConfig>(() =>
     aegisBridge.getStoredPillConfig(),
@@ -94,6 +97,7 @@ function App() {
 
     void aegisBridge.getPillStatus().then(setPillOpen);
     void aegisBridge.getAutostartStatus().then(setAutostartStatus).catch(() => {});
+    void aegisBridge.getStandardFallbackStatus().then(setStandardFallbackActive);
 
     // Sync stored pill config into Rust backend on startup
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
@@ -199,11 +203,27 @@ function App() {
     };
   }, []);
 
-  // One-time Administrator Onboarding Modal & pending Admin Auto-Start handover
+  // Cross-privilege First-Run TOS & Consent Gate + pending Admin Auto-Start handover
   useEffect(() => {
     if (!snapshot.isTauriRuntime) return;
+    let cancelled = false;
+    void aegisBridge
+      .getAppPreferences()
+      .then((prefs) => {
+        if (cancelled) return;
+        if (prefs.tosAccepted) {
+          window.localStorage.setItem(KEY_TOS_ACCEPTED, "true");
+        } else if (window.localStorage.getItem(KEY_TOS_ACCEPTED) !== "true") {
+          setOnboardingOpen(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled && window.localStorage.getItem(KEY_TOS_ACCEPTED) !== "true") {
+          setOnboardingOpen(true);
+        }
+      });
+
     if (snapshot.privilege.isAdmin) {
-      window.localStorage.setItem(KEY_ADMIN_PROMPT_HANDLED, "true");
       if (window.localStorage.getItem(KEY_PENDING_ADMIN_AUTOSTART) === "true") {
         window.localStorage.removeItem(KEY_PENDING_ADMIN_AUTOSTART);
         void aegisBridge
@@ -211,17 +231,11 @@ function App() {
           .then(setAutostartStatus)
           .catch((err) => console.error("[App] pending admin autostart failed:", err));
       }
-      return;
     }
 
-    if (window.localStorage.getItem(KEY_ADMIN_PROMPT_HANDLED) === "true") return;
-    const timer = window.setTimeout(() => {
-      // Confirm real privilege status before displaying modal once
-      if (!aegisBridge.getSnapshot().privilege.isAdmin) {
-        setAdminPromptOpen(true);
-      }
-    }, 700);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+    };
   }, [snapshot.isTauriRuntime, snapshot.privilege.isAdmin]);
 
   // Lightweight status poll with in-flight guard ONLY while Remote Monitor is active or user is viewing Remote tab
@@ -284,8 +298,53 @@ function App() {
 
   const handleElevateAndEnableAdminAutostart = () => {
     window.localStorage.setItem(KEY_PENDING_ADMIN_AUTOSTART, "true");
-    window.localStorage.setItem(KEY_ADMIN_PROMPT_HANDLED, "true");
+    window.localStorage.setItem(KEY_TOS_ACCEPTED, "true");
     void aegisBridge.restartAsAdmin();
+  };
+
+  const handleAcceptOnboarding = async ({
+    defaultAdmin,
+    autoStart,
+  }: {
+    defaultAdmin: boolean;
+    autoStart: boolean;
+  }) => {
+    window.localStorage.setItem(KEY_TOS_ACCEPTED, "true");
+    setOnboardingOpen(false);
+    try {
+      await aegisBridge.saveAppPreferences({
+        tosAccepted: true,
+        tosVersion: "1.0",
+        defaultAdmin,
+        autoStartRequested: autoStart,
+        startMinimized: true,
+      });
+    } catch (err) {
+      console.error("[App] saveAppPreferences failed:", err);
+    }
+
+    if (defaultAdmin && !snapshot.privilege.isAdmin) {
+      if (autoStart) {
+        window.localStorage.setItem(KEY_PENDING_ADMIN_AUTOSTART, "true");
+      }
+      try {
+        await aegisBridge.restartAsAdmin();
+      } catch {
+        // Fallback to Standard Mode gracefully
+        setStandardFallbackActive(true);
+        if (autoStart) {
+          void aegisBridge.setAutostart(true, false, true).then(setAutostartStatus).catch(() => {});
+        }
+      }
+      return;
+    }
+
+    if (autoStart) {
+      void aegisBridge
+        .setAutostart(true, snapshot.privilege.isAdmin, true)
+        .then(setAutostartStatus)
+        .catch(() => {});
+    }
   };
 
   const handleTogglePill = (explicit?: boolean) => {
@@ -433,6 +492,7 @@ function App() {
               appearance={snapshot.appearance}
               daemonSettings={snapshot.daemonSettings}
               privilege={snapshot.privilege}
+              standardFallbackActive={standardFallbackActive}
               autostart={autostartStatus}
               pillOpen={pillOpen}
               pillConfig={pillConfig}
@@ -442,6 +502,7 @@ function App() {
               onChangeDaemonSettings={(next) => void aegisBridge.updateDaemonSettings(next)}
               onChangeAutostart={handleChangeAutostart}
               onElevateAndEnableAdminAutostart={handleElevateAndEnableAdminAutostart}
+              onOpenTosModal={() => setTosViewOnlyOpen(true)}
               onTogglePill={(enabled) => handleTogglePill(enabled)}
               onChangePillConfig={handleChangePillConfig}
               onRestartAsAdmin={() => void aegisBridge.restartAsAdmin()}
@@ -468,17 +529,15 @@ function App() {
         onOpenActionPlan={() => setActiveView("plan")}
       />
 
-      <AdminOnboardingModal
-        open={adminPromptOpen}
-        onAcceptAdmin={() => {
-          window.localStorage.setItem(KEY_ADMIN_PROMPT_HANDLED, "true");
-          setAdminPromptOpen(false);
-          void aegisBridge.restartAsAdmin();
-        }}
-        onContinueStandard={() => {
-          window.localStorage.setItem(KEY_ADMIN_PROMPT_HANDLED, "true");
-          setAdminPromptOpen(false);
-        }}
+      <OnboardingConsentModal
+        open={onboardingOpen}
+        onAccept={(opts) => void handleAcceptOnboarding(opts)}
+      />
+
+      <OnboardingConsentModal
+        open={tosViewOnlyOpen}
+        viewOnly
+        onClose={() => setTosViewOnlyOpen(false)}
       />
 
       <CommandPalette

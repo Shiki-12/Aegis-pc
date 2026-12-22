@@ -10,16 +10,22 @@ use std::sync::{
     Mutex,
 };
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const TRAY_ID: &str = "aegis-tray";
+pub const MENU_STATUS_ID: &str = "tray-status-header";
 pub const MENU_OPEN_ID: &str = "tray-open";
-pub const MENU_PILL_ID: &str = "tray-toggle-pill";
+pub const MENU_BOOST_ID: &str = "tray-focus-boost";
 pub const MENU_AUDIT_ID: &str = "tray-deep-audit";
+pub const MENU_PILL_ID: &str = "tray-toggle-pill";
+pub const MENU_REMOTE_ID: &str = "tray-remote";
+pub const MENU_DETAILS_ID: &str = "tray-details";
+pub const MENU_SETTINGS_ID: &str = "tray-settings";
+pub const MENU_ADMIN_ID: &str = "tray-restart-admin";
 pub const MENU_QUIT_ID: &str = "tray-quit";
 pub const EVENT_DEEP_AUDIT: &str = "aegis://trigger-deep-audit";
 pub const EVENT_APPEARANCE_CHANGED: &str = "aegis://appearance-changed";
@@ -176,6 +182,9 @@ pub struct WindowShellState {
     pub appearance: Mutex<AppearanceConfig>,
     pub is_quitting: AtomicBool,
     pub pending_deep_audit: AtomicBool,
+    pub standard_fallback_active: AtomicBool,
+    pub tray_status_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    pub tray_pill_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
 }
 
 impl Default for WindowShellState {
@@ -184,6 +193,9 @@ impl Default for WindowShellState {
             appearance: Mutex::new(AppearanceConfig::default()),
             is_quitting: AtomicBool::new(false),
             pending_deep_audit: AtomicBool::new(false),
+            standard_fallback_active: AtomicBool::new(false),
+            tray_status_item: Mutex::new(None),
+            tray_pill_item: Mutex::new(None),
         }
     }
 }
@@ -353,17 +365,134 @@ pub fn update_stored_appearance(app: &AppHandle, config: AppearanceConfig) {
     }
 }
 
+pub fn update_tray_live_status(app: &AppHandle, cpu_pct: u8, ram_pct: u8) {
+    let mode = if crate::privilege::is_current_process_elevated() {
+        "Admin"
+    } else {
+        "Standard"
+    };
+    let header_text = format!("AegisPC • {mode} (CPU {cpu_pct}% | RAM {ram_pct}%)");
+    let tooltip_text = format!("AegisPC ({mode}) — CPU {cpu_pct}% • RAM {ram_pct}% • Klik untuk buka");
+
+    if let Some(state) = app.try_state::<WindowShellState>() {
+        if let Ok(guard) = state.tray_status_item.lock() {
+            if let Some(ref item) = *guard {
+                let _ = item.set_text(header_text);
+            }
+        }
+        if let Ok(guard) = state.tray_pill_item.lock() {
+            if let Some(ref item) = *guard {
+                let pill_open = app
+                    .get_webview_window(crate::pill_window::PILL_WINDOW_LABEL)
+                    .is_some();
+                let _ = item.set_checked(pill_open);
+            }
+        }
+    }
+
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_tooltip(Some(tooltip_text));
+    }
+}
+
 pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open_item = MenuItem::with_id(app, MENU_OPEN_ID, "Open AegisPC", true, None::<&str>)?;
-    let pill_item =
-        MenuItem::with_id(app, MENU_PILL_ID, "Toggle Floating Pill", true, None::<&str>)?;
+    let is_admin = crate::privilege::is_current_process_elevated();
+    let mode_label = if is_admin { "Admin" } else { "Standard Mode" };
+    let status_item = MenuItem::with_id(
+        app,
+        MENU_STATUS_ID,
+        format!("AegisPC • {mode_label}"),
+        false,
+        None::<&str>,
+    )?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let open_item = MenuItem::with_id(
+        app,
+        MENU_OPEN_ID,
+        "Buka AegisPC",
+        true,
+        Some("Ctrl+Shift+A"),
+    )?;
+    let boost_item = MenuItem::with_id(
+        app,
+        MENU_BOOST_ID,
+        "Focus Boost — Bebaskan RAM",
+        true,
+        Some("Ctrl+Shift+B"),
+    )?;
     let audit_item = MenuItem::with_id(app, MENU_AUDIT_ID, "Run Deep Audit", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, "Quit AegisPC", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open_item, &pill_item, &audit_item, &quit_item])?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let pill_item = CheckMenuItem::with_id(
+        app,
+        MENU_PILL_ID,
+        "Floating Pill (HUD)",
+        true,
+        false,
+        Some("Ctrl+Shift+P"),
+    )?;
+    let remote_item = MenuItem::with_id(app, MENU_REMOTE_ID, "Remote Monitor", true, None::<&str>)?;
+    let details_item = MenuItem::with_id(app, MENU_DETAILS_ID, "System Details", true, None::<&str>)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
+    let settings_item =
+        MenuItem::with_id(app, MENU_SETTINGS_ID, "Settings & TOS", true, None::<&str>)?;
+    let admin_item =
+        MenuItem::with_id(app, MENU_ADMIN_ID, "Restart as Administrator", true, None::<&str>)?;
+    let sep4 = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, "Keluar dari AegisPC", true, None::<&str>)?;
+
+    let menu = if is_admin {
+        Menu::with_items(
+            app,
+            &[
+                &status_item,
+                &sep1,
+                &open_item,
+                &boost_item,
+                &audit_item,
+                &sep2,
+                &pill_item,
+                &remote_item,
+                &details_item,
+                &sep3,
+                &settings_item,
+                &sep4,
+                &quit_item,
+            ],
+        )?
+    } else {
+        Menu::with_items(
+            app,
+            &[
+                &status_item,
+                &sep1,
+                &open_item,
+                &boost_item,
+                &audit_item,
+                &sep2,
+                &pill_item,
+                &remote_item,
+                &details_item,
+                &sep3,
+                &settings_item,
+                &admin_item,
+                &sep4,
+                &quit_item,
+            ],
+        )?
+    };
+
+    if let Some(state) = app.try_state::<WindowShellState>() {
+        if let Ok(mut g) = state.tray_status_item.lock() {
+            *g = Some(status_item);
+        }
+        if let Ok(mut g) = state.tray_pill_item.lock() {
+            *g = Some(pill_item);
+        }
+    }
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
-        .tooltip("AegisPC — Autonomous Windows Health Daemon")
+        .tooltip(format!("AegisPC ({mode_label}) — Klik untuk buka"))
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_OPEN_ID => {
@@ -372,11 +501,53 @@ pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
                     let _ = ensure_main_window(&handle);
                 });
             }
+            MENU_BOOST_ID => {
+                crate::hotkeys::trigger_focus_boost_with_notification(app);
+            }
             MENU_PILL_ID => {
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = crate::pill_window::toggle_floating_pill(handle, None).await;
+                    if let Ok(open) = crate::pill_window::toggle_floating_pill(handle.clone(), None).await {
+                        if let Some(state) = handle.try_state::<WindowShellState>() {
+                            if let Ok(g) = state.tray_pill_item.lock() {
+                                if let Some(ref item) = *g {
+                                    let _ = item.set_checked(open);
+                                }
+                            }
+                        }
+                    }
                 });
+            }
+            MENU_REMOTE_ID => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = crate::pill_window::open_main_window_to_tab(handle, "remote".to_string(), None).await;
+                });
+            }
+            MENU_DETAILS_ID => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = crate::pill_window::open_main_window_to_tab(handle, "details".to_string(), None).await;
+                });
+            }
+            MENU_SETTINGS_ID => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = crate::pill_window::open_main_window_to_tab(handle, "settings".to_string(), None).await;
+                });
+            }
+            MENU_ADMIN_ID => {
+                if crate::privilege::launch_elevated_instance().is_ok() {
+                    crate::hotkeys::stop_global_hotkeys();
+                    crate::pill_window::destroy_floating_pill(app);
+                    if let Some(remote) = app.try_state::<crate::remote::RemoteMonitorState>() {
+                        remote.shutdown_cleanly();
+                    }
+                    if let Some(state) = app.try_state::<WindowShellState>() {
+                        state.is_quitting.store(true, Ordering::SeqCst);
+                    }
+                    app.exit(0);
+                }
             }
             MENU_AUDIT_ID => {
                 let handle = app.clone();
@@ -391,6 +562,7 @@ pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
                 });
             }
             MENU_QUIT_ID => {
+                crate::hotkeys::stop_global_hotkeys();
                 crate::pill_window::destroy_floating_pill(app);
                 if let Some(remote) = app.try_state::<crate::remote::RemoteMonitorState>() {
                     remote.shutdown_cleanly();
@@ -409,7 +581,16 @@ pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                let _ = ensure_main_window(tray.app_handle());
+                let handle = tray.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(win) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
+                        if win.is_focused().unwrap_or(false) {
+                            let _ = win.destroy();
+                            return;
+                        }
+                    }
+                    let _ = ensure_main_window(&handle);
+                });
             }
         });
 

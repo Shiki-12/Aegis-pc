@@ -14,6 +14,7 @@ use sysinfo::Components;
 pub struct ThermalSensor {
     pub id: String,
     pub label: String,
+    pub raw_code: Option<String>,
     pub category: String, // "CPU" | "GPU" | "STORAGE" | "SYSTEM" | "FAN"
     pub value_c: f32,
     pub max_safe_c: f32,
@@ -45,8 +46,13 @@ pub struct SensorSourceDiagnostic {
 pub struct ThermalSnapshot {
     pub sensors: Vec<ThermalSensor>,
     pub cpu_temp_c: Option<f32>,
+    pub system_temp_c: Option<f32>,
+    pub primary_zone_label: Option<String>,
     pub gpu_temp_c: Option<f32>,
+    pub gpu_name: Option<String>,
+    pub gpu_utilization_percent: Option<f32>,
     pub disk_temp_c: Option<f32>,
+    pub insight_message: Option<String>,
     pub is_admin: bool,
     pub admin_recommended_reason: Option<String>,
     pub hardware_bridge_hint: Option<String>,
@@ -179,6 +185,7 @@ pub fn probe_thermal_blocking(
                 sensors.push(ThermalSensor {
                     id: format!("gpu-nvml-{idx}"),
                     label: gpu.name.clone(),
+                    raw_code: None,
                     category: "GPU".to_string(),
                     value_c: (temp * 10.0).round() / 10.0,
                     max_safe_c: 88.0,
@@ -212,9 +219,11 @@ pub fn probe_thermal_blocking(
                         .iter()
                         .any(|s| s.label.eq_ignore_ascii_case(&label));
                     if !duplicate {
+                        let (friendly, raw_code) = humanize_thermal_label(&label);
                         sensors.push(ThermalSensor {
                             id: format!("sysinfo-comp-{idx}"),
-                            label,
+                            label: friendly,
+                            raw_code,
                             category: category.to_string(),
                             value_c: (temp * 10.0).round() / 10.0,
                             max_safe_c: 90.0,
@@ -231,31 +240,50 @@ pub fn probe_thermal_blocking(
     // Layer 5: Cached SMART storage sensors
     sensors.extend(cached_smart_sensors);
 
+    // Deduplicate physical thermal zones (e.g. `\_TZ.TZ0` vs `ACPI Thermal Zone (TZ0_)`)
+    sensors = deduplicate_thermal_sensors(sensors);
+
     let cpu_temp_c = sensors
         .iter()
         .find(|s| s.category == "CPU" && s.unit == "°C")
         .map(|s| s.value_c);
+
+    let primary_system_sensor = sensors
+        .iter()
+        .find(|s| s.category == "SYSTEM" && s.unit == "°C" && s.raw_code.as_deref() == Some("TZ0"))
+        .or_else(|| sensors.iter().find(|s| s.category == "SYSTEM" && s.unit == "°C"));
+
+    let system_temp_c = primary_system_sensor.map(|s| s.value_c);
+    let primary_zone_label = primary_system_sensor.and_then(|s| s.raw_code.clone());
+
     let gpu_temp_c = sensors
         .iter()
         .find(|s| s.category == "GPU" && s.unit == "°C")
         .map(|s| s.value_c);
+    let primary_gpu = gpu_list.first();
+    let gpu_name = primary_gpu.map(|g| g.name.clone());
+    let gpu_utilization_percent = primary_gpu.and_then(|g| g.utilization_percent);
+
     let disk_temp_c = sensors
         .iter()
         .find(|s| s.category == "STORAGE" && s.unit == "°C")
         .map(|s| s.value_c);
 
-    let admin_recommended_reason = if !is_admin && (cpu_temp_c.is_none() || disk_temp_c.is_none()) {
-        Some(
-            "Sensor ACPI CPU dan suhu SMART SSD/NVMe Windows memerlukan hak akses Administrator untuk dibaca secara langsung."
-                .to_string(),
-        )
-    } else {
-        None
-    };
+    let insight_message = build_thermal_insight(cpu_temp_c.or(system_temp_c), disk_temp_c);
+
+    let admin_recommended_reason =
+        if !is_admin && (cpu_temp_c.is_none() && system_temp_c.is_none() || disk_temp_c.is_none()) {
+            Some(
+                "Sensor ACPI dan suhu SMART SSD/NVMe Windows memerlukan hak akses Administrator untuk dibaca secara langsung."
+                    .to_string(),
+            )
+        } else {
+            None
+        };
 
     let hardware_bridge_hint = if is_admin && cpu_temp_c.is_none() {
         Some(
-            "Motherboard perangkat ini tidak mengekspos register suhu CPU ke Windows ACPI standar. Jalankan LibreHardwareMonitor di latar belakang untuk pembacaan sensor CPU per-core."
+            "Opsional: jalankan LibreHardwareMonitor di latar belakang jika ingin membaca suhu inti CPU per-core selain zona termal ACPI standar."
                 .to_string(),
         )
     } else {
@@ -267,8 +295,13 @@ pub fn probe_thermal_blocking(
     ThermalSnapshot {
         sensors,
         cpu_temp_c,
+        system_temp_c,
+        primary_zone_label,
         gpu_temp_c,
+        gpu_name,
+        gpu_utilization_percent,
         disk_temp_c,
+        insight_message,
         is_admin,
         admin_recommended_reason,
         hardware_bridge_hint,
@@ -378,9 +411,12 @@ fn query_wmi_thermal_layers(is_admin: bool) -> Vec<ThermalSensor> {
                 "NORMAL"
             };
 
+            let (friendly_label, raw_code) = humanize_thermal_label(&label);
+
             Some(ThermalSensor {
                 id: format!("wmi-th-{idx}"),
-                label: clean_sensor_label(&label),
+                label: friendly_label,
+                raw_code,
                 category: cat.to_string(),
                 value_c: val,
                 max_safe_c,
@@ -454,6 +490,7 @@ pub fn probe_storage_smart_blocking() -> Vec<ThermalSensor> {
             Some(ThermalSensor {
                 id: format!("smart-disk-{idx}"),
                 label: full_label,
+                raw_code: None,
                 category: "STORAGE".to_string(),
                 value_c: temp,
                 max_safe_c: 70.0,
@@ -465,11 +502,145 @@ pub fn probe_storage_smart_blocking() -> Vec<ThermalSensor> {
         .collect()
 }
 
-fn clean_sensor_label(raw: &str) -> String {
-    if let Some(stripped) = raw.strip_prefix("ACPI\\ThermalZone\\") {
-        return format!("ACPI Thermal Zone ({})", stripped.trim_end_matches("_0"));
+/// Extracts a normalized thermal zone identifier like `"tz0"` or `"tz1"`
+/// from raw WMI/ACPI names (`"\_TZ.TZ0"`, `"ACPI\ThermalZone\TZ0_0"`, `"ACPI Thermal Zone (TZ0_)"`).
+pub fn extract_thermal_zone_key(raw: &str) -> Option<String> {
+    let lower = raw.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    while let Some(idx) = rest.find("tz") {
+        let after = &rest[idx + 2..];
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() {
+            return Some(format!("tz{digits}"));
+        }
+        rest = after;
     }
-    raw.to_string()
+    None
+}
+
+/// Translates raw Windows thermal zone identifiers into plain-language labels.
+pub fn humanize_thermal_label(raw: &str) -> (String, Option<String>) {
+    if let Some(zone_key) = extract_thermal_zone_key(raw) {
+        let code = zone_key.to_ascii_uppercase();
+        let friendly = if code == "TZ0" {
+            "Zona Termal Utama (CPU / Board)".to_string()
+        } else {
+            format!("Zona Termal Tambahan ({code})")
+        };
+        return (friendly, Some(code));
+    }
+    if let Some(stripped) = raw.strip_prefix("ACPI\\ThermalZone\\") {
+        let code = stripped.trim_end_matches("_0").trim_end_matches('_').to_string();
+        return (format!("Zona Termal ({code})"), Some(code));
+    }
+    (raw.to_string(), None)
+}
+
+fn sensor_precision_score(s: &ThermalSensor) -> (u8, u8) {
+    let has_decimal = u8::from((s.value_c - s.value_c.round()).abs() > 0.001);
+    let src_rank = match s.source.as_str() {
+        "LibreHardwareMonitor" => 4,
+        "NVML" => 3,
+        "WMI ThermalZone" => 2,
+        "SMART" => 2,
+        "ACPI" => 1,
+        _ => 0,
+    };
+    (has_decimal, src_rank)
+}
+
+/// Deduplicates physical thermal zones (e.g. `\_TZ.TZ0` and `ACPI Thermal Zone (TZ0_)`),
+/// keeping the single most precise reading (decimal precision first, then source priority).
+pub fn deduplicate_thermal_sensors(sensors: Vec<ThermalSensor>) -> Vec<ThermalSensor> {
+    let mut zone_indices: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut out: Vec<ThermalSensor> = Vec::new();
+
+    for sensor in sensors {
+        let zone_key = sensor
+            .raw_code
+            .as_deref()
+            .and_then(extract_thermal_zone_key)
+            .or_else(|| extract_thermal_zone_key(&sensor.label));
+
+        if let Some(key) = zone_key {
+            if let Some(&existing_idx) = zone_indices.get(&key) {
+                if sensor_precision_score(&sensor) > sensor_precision_score(&out[existing_idx]) {
+                    out[existing_idx] = sensor;
+                }
+                continue;
+            }
+            zone_indices.insert(key, out.len());
+        }
+        out.push(sensor);
+    }
+    out
+}
+
+fn build_thermal_insight(system_or_cpu: Option<f32>, disk: Option<f32>) -> Option<String> {
+    let fmt_c = |v: f32| {
+        if (v - v.round()).abs() > 0.05 {
+            format!("{v:.1}°C")
+        } else {
+            format!("{v:.0}°C")
+        }
+    };
+
+    match (system_or_cpu, disk) {
+        (Some(sys), Some(ssd)) => {
+            if sys >= 85.0 || ssd >= 68.0 {
+                Some(format!(
+                    "Suhu sistem {} & SSD {} tergolong tinggi. Kurangi beban berat atau pastikan ventilasi udara tidak terhalang.",
+                    fmt_c(sys),
+                    fmt_c(ssd)
+                ))
+            } else if sys >= 68.0 || ssd >= 55.0 {
+                Some(format!(
+                    "Suhu sistem {} & SSD {} tergolong hangat. Pastikan sirkulasi udara laptop lancar jika sedang menjalankan tugas berat.",
+                    fmt_c(sys),
+                    fmt_c(ssd)
+                ))
+            } else {
+                Some(format!(
+                    "Suhu sistem {} & SSD {} berada dalam rentang normal dan aman untuk aktivitas harian.",
+                    fmt_c(sys),
+                    fmt_c(ssd)
+                ))
+            }
+        }
+        (Some(sys), None) => {
+            if sys >= 85.0 {
+                Some(format!(
+                    "Suhu sistem {} tergolong tinggi. Pertimbangkan menutup aplikasi berat atau memeriksa sirkulasi udara.",
+                    fmt_c(sys)
+                ))
+            } else if sys >= 68.0 {
+                Some(format!(
+                    "Suhu sistem {} tergolong hangat. Pastikan ventilasi udara laptop lancar saat beban kerja meningkat.",
+                    fmt_c(sys)
+                ))
+            } else {
+                Some(format!(
+                    "Suhu sistem {} tergolong normal dan stabil.",
+                    fmt_c(sys)
+                ))
+            }
+        }
+        (None, Some(ssd)) => {
+            if ssd >= 65.0 {
+                Some(format!(
+                    "Suhu SSD {} tergolong hangat/tinggi. Pastikan aliran udara di area penyimpanan lancar.",
+                    fmt_c(ssd)
+                ))
+            } else {
+                Some(format!(
+                    "Suhu SSD {} berada dalam kondisi normal.",
+                    fmt_c(ssd)
+                ))
+            }
+        }
+        (None, None) => None,
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -530,7 +701,10 @@ fn read_active_power_plan_name() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_sensor_diagnostics, parse_f32_locale_safe, PowerStatusInfo, ThermalSnapshot};
+    use super::{
+        build_sensor_diagnostics, deduplicate_thermal_sensors, humanize_thermal_label,
+        parse_f32_locale_safe, PowerStatusInfo, ThermalSensor, ThermalSnapshot,
+    };
 
     #[test]
     fn parses_dot_and_indonesian_comma_decimals() {
@@ -540,12 +714,57 @@ mod tests {
     }
 
     #[test]
+    fn deduplicates_tz0_and_prefers_decimal_precision() {
+        let (lbl1, code1) = humanize_thermal_label("ACPI\\ThermalZone\\TZ0_0");
+        let (lbl2, code2) = humanize_thermal_label("\\_TZ.TZ0");
+        assert_eq!(lbl1, "Zona Termal Utama (CPU / Board)");
+        assert_eq!(lbl2, "Zona Termal Utama (CPU / Board)");
+        assert_eq!(code1.as_deref(), Some("TZ0"));
+        assert_eq!(code2.as_deref(), Some("TZ0"));
+
+        let list = vec![
+            ThermalSensor {
+                id: "acpi-1".to_string(),
+                label: lbl1,
+                raw_code: code1,
+                category: "SYSTEM".to_string(),
+                value_c: 73.0,
+                max_safe_c: 85.0,
+                status: "WARM".to_string(),
+                source: "ACPI".to_string(),
+                unit: "°C".to_string(),
+            },
+            ThermalSensor {
+                id: "wmi-1".to_string(),
+                label: lbl2,
+                raw_code: code2,
+                category: "SYSTEM".to_string(),
+                value_c: 72.9,
+                max_safe_c: 85.0,
+                status: "WARM".to_string(),
+                source: "WMI ThermalZone".to_string(),
+                unit: "°C".to_string(),
+            },
+        ];
+
+        let deduped = deduplicate_thermal_sensors(list);
+        assert_eq!(deduped.len(), 1);
+        assert!((deduped[0].value_c - 72.9).abs() < 0.01);
+        assert_eq!(deduped[0].source, "WMI ThermalZone");
+    }
+
+    #[test]
     fn reports_requires_admin_when_not_elevated() {
         let snap = ThermalSnapshot {
             sensors: Vec::new(),
             cpu_temp_c: None,
+            system_temp_c: None,
+            primary_zone_label: None,
             gpu_temp_c: None,
+            gpu_name: None,
+            gpu_utilization_percent: None,
             disk_temp_c: None,
+            insight_message: None,
             is_admin: false,
             admin_recommended_reason: None,
             hardware_bridge_hint: None,

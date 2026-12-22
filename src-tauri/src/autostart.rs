@@ -1,14 +1,15 @@
-//! Native Windows Auto-Start Engine:
-//! - Admin Mode (Zero UAC pop-up on login): Windows Task Scheduler (`schtasks /SC ONLOGON /RL HIGHEST`)
-//! - Standard Mode fallback: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-//! - Prevents double launches by cleaning the opposing registration automatically
-//! - Uses `CREATE_NO_WINDOW` (`0x08000000`) on every spawned `schtasks.exe` process
+//! Dual-Registration Windows Auto-Start Engine:
+//! 1. Visibility in Windows Task Manager -> Startup tab via `HKCU\...\Run\AegisPC`
+//!    (`"<exe>" --minimized --startup-run`) + `StartupApproved\Run` (`0x02` Enabled)
+//! 2. Silent Administrator elevation without UAC pop-up via Task Scheduler
+//!    (`"AegisPC_AutoStart"`, `/SC ONLOGON /RL HIGHEST`, `"<exe>" --minimized --from-task`)
+//! Respects if the user disables AegisPC from Task Manager Startup tab!
 
 use crate::monitor::hidden_command;
 use crate::privilege::is_current_process_elevated;
 use serde::Serialize;
 
-const TASK_NAME: &str = "AegisPC_AutoStart";
+pub const TASK_NAME: &str = "AegisPC_AutoStart";
 const RUN_VALUE_NAME: &str = "AegisPC";
 
 #[derive(Debug, Clone, Serialize)]
@@ -20,6 +21,7 @@ pub struct AutoStartStatus {
     pub exe_path: String,
     pub needs_admin_to_configure: bool,
     pub task_matches_current_exe: bool,
+    pub visible_in_task_manager: bool,
 }
 
 pub fn build_launch_command(exe_path: &str, start_minimized: bool) -> String {
@@ -28,6 +30,28 @@ pub fn build_launch_command(exe_path: &str, start_minimized: bool) -> String {
     } else {
         format!("\"{exe_path}\"")
     }
+}
+
+pub fn build_startup_run_command(exe_path: &str, start_minimized: bool) -> String {
+    if start_minimized {
+        format!("\"{exe_path}\" --minimized --startup-run")
+    } else {
+        format!("\"{exe_path}\" --startup-run")
+    }
+}
+
+pub fn build_task_command(exe_path: &str, start_minimized: bool) -> String {
+    if start_minimized {
+        format!("\"{exe_path}\" --minimized --from-task")
+    } else {
+        format!("\"{exe_path}\" --from-task")
+    }
+}
+
+/// Evaluates Windows Task Manager `StartupApproved\Run` first byte.
+/// Even bytes (`0x02`, `0x06`, etc.) indicate Enabled; odd bytes (`0x03`, `0x07`) indicate Disabled.
+pub fn is_startup_approved_enabled(first_byte: u8) -> bool {
+    first_byte % 2 == 0
 }
 
 pub fn current_exe_string() -> String {
@@ -65,6 +89,76 @@ pub fn parse_task_details(stdout: &str, current_exe: &str) -> (bool, bool, bool)
     } else {
         (false, false, false)
     }
+}
+
+#[cfg(target_os = "windows")]
+pub fn is_disabled_in_task_manager_startup() -> bool {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    };
+
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let mut data = [0u8; 16];
+        let mut len = data.len() as u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            w!("AegisPC"),
+            None,
+            None,
+            Some(data.as_mut_ptr()),
+            Some(&mut len),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+
+        if ok && len >= 1 {
+            return !is_startup_approved_enabled(data[0]);
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_disabled_in_task_manager_startup() -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+pub fn trigger_admin_autostart_task() -> bool {
+    hidden_command("schtasks")
+        .args(["/Run", "/TN", TASK_NAME])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn trigger_admin_autostart_task() -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+pub fn has_admin_autostart_task() -> bool {
+    let (exists, _, _) = query_scheduled_task(&current_exe_string());
+    exists
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn has_admin_autostart_task() -> bool {
+    false
 }
 
 #[cfg(target_os = "windows")]
@@ -156,12 +250,12 @@ fn read_hkcu_run_value() -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
-fn write_hkcu_run_value(command: &str) -> Result<(), String> {
+fn write_hkcu_run_and_enable_approved(command: &str) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::{w, PCWSTR};
     use windows::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
-        REG_OPTION_NON_VOLATILE, REG_SZ,
+        REG_BINARY, REG_OPTION_NON_VOLATILE, REG_SZ,
     };
 
     let mut wide: Vec<u16> = std::ffi::OsStr::new(command).encode_wide().collect();
@@ -197,12 +291,38 @@ fn write_hkcu_run_value(command: &str) -> Result<(), String> {
         set_res
             .ok()
             .map_err(|e| format!("Gagal menulis Registry Run '{RUN_VALUE_NAME}': {e}"))?;
+
+        // Ensure Task Manager StartupApproved\Run marks AegisPC as Enabled (0x02)
+        let mut app_key = HKEY::default();
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"),
+            Some(0),
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut app_key,
+            None,
+        )
+        .is_ok()
+        {
+            let enabled_blob: [u8; 12] = [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            let _ = RegSetValueExW(
+                app_key,
+                PCWSTR(w!("AegisPC").as_ptr()),
+                Some(0),
+                REG_BINARY,
+                Some(&enabled_blob),
+            );
+            let _ = RegCloseKey(app_key);
+        }
     }
     Ok(())
 }
 
 #[cfg(not(target_os = "windows"))]
-fn write_hkcu_run_value(_command: &str) -> Result<(), String> {
+fn write_hkcu_run_and_enable_approved(_command: &str) -> Result<(), String> {
     Err("Hanya didukung di Windows.".to_string())
 }
 
@@ -237,31 +357,35 @@ pub fn collect_autostart_status() -> AutoStartStatus {
     let exe_path = current_exe_string();
     let is_admin = is_current_process_elevated();
     let (task_exists, task_min, task_matches_highest) = query_scheduled_task(&exe_path);
+    let run_value = read_hkcu_run_value();
+    let visible_in_task_manager = run_value.is_some();
 
     if task_exists {
         return AutoStartStatus {
-            enabled: true,
+            enabled: !is_disabled_in_task_manager_startup(),
             run_as_admin: true,
             start_minimized: task_min,
             exe_path,
             needs_admin_to_configure: !is_admin,
             task_matches_current_exe: task_matches_highest,
+            visible_in_task_manager,
         };
     }
 
-    if let Some(run_cmd) = read_hkcu_run_value() {
+    if let Some(run_cmd) = run_value {
         let start_min = run_cmd.to_ascii_lowercase().contains("--minimized");
         let matches = exe_path.is_empty()
             || run_cmd
                 .to_ascii_lowercase()
                 .contains(&exe_path.to_ascii_lowercase());
         return AutoStartStatus {
-            enabled: true,
+            enabled: !is_disabled_in_task_manager_startup(),
             run_as_admin: false,
             start_minimized: start_min,
             exe_path,
             needs_admin_to_configure: !is_admin,
             task_matches_current_exe: matches,
+            visible_in_task_manager: true,
         };
     }
 
@@ -272,6 +396,7 @@ pub fn collect_autostart_status() -> AutoStartStatus {
         exe_path,
         needs_admin_to_configure: !is_admin,
         task_matches_current_exe: true,
+        visible_in_task_manager: false,
     }
 }
 
@@ -290,8 +415,12 @@ pub fn apply_autostart(
     if exe_path.is_empty() {
         return Err("Tidak dapat menemukan path executable AegisPC saat ini.".to_string());
     }
-    let command = build_launch_command(&exe_path, start_minimized);
 
+    // Layer 1: Always register HKCU Run + StartupApproved so AegisPC appears in Task Manager Startup tab
+    let run_cmd = build_startup_run_command(&exe_path, start_minimized);
+    write_hkcu_run_and_enable_approved(&run_cmd)?;
+
+    // Layer 2: Register Task Scheduler HighestAvailable for silent Admin auto-start (no UAC prompt)
     if run_as_admin {
         if !is_current_process_elevated() {
             return Err(
@@ -299,6 +428,7 @@ pub fn apply_autostart(
             );
         }
 
+        let task_cmd = build_task_command(&exe_path, start_minimized);
         let output = hidden_command("schtasks")
             .args([
                 "/Create",
@@ -310,7 +440,7 @@ pub fn apply_autostart(
                 "/RL",
                 "HIGHEST",
                 "/TR",
-                &command,
+                &task_cmd,
             ])
             .output()
             .map_err(|e| format!("Gagal menjalankan schtasks.exe: {e}"))?;
@@ -321,14 +451,8 @@ pub fn apply_autostart(
                 "Gagal mendaftarkan Task Scheduler Auto-Start: {err_text}"
             ));
         }
-
-        // Clean legacy HKCU Run entry to avoid double launches
-        delete_hkcu_run_value();
-    } else {
-        if is_current_process_elevated() {
-            delete_scheduled_task();
-        }
-        write_hkcu_run_value(&command)?;
+    } else if is_current_process_elevated() {
+        delete_scheduled_task();
     }
 
     Ok(collect_autostart_status())
@@ -354,25 +478,40 @@ pub async fn set_autostart(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_launch_command, parse_task_details};
+    use super::{
+        build_launch_command, build_startup_run_command, build_task_command,
+        is_startup_approved_enabled, parse_task_details,
+    };
 
     #[test]
-    fn builds_launch_command_with_optional_minimized_flag() {
+    fn builds_launch_commands_with_coordination_flags() {
         assert_eq!(
             build_launch_command("C:\\Apps\\AegisPC.exe", true),
             "\"C:\\Apps\\AegisPC.exe\" --minimized"
         );
         assert_eq!(
-            build_launch_command("C:\\Apps\\AegisPC.exe", false),
-            "\"C:\\Apps\\AegisPC.exe\""
+            build_startup_run_command("C:\\Apps\\AegisPC.exe", true),
+            "\"C:\\Apps\\AegisPC.exe\" --minimized --startup-run"
         );
+        assert_eq!(
+            build_task_command("C:\\Apps\\AegisPC.exe", true),
+            "\"C:\\Apps\\AegisPC.exe\" --minimized --from-task"
+        );
+    }
+
+    #[test]
+    fn parses_startup_approved_enabled_and_disabled_bytes() {
+        assert!(is_startup_approved_enabled(0x02));
+        assert!(is_startup_approved_enabled(0x06));
+        assert!(!is_startup_approved_enabled(0x03));
+        assert!(!is_startup_approved_enabled(0x07));
     }
 
     #[test]
     fn parses_schtasks_output_for_minimized_and_highest() {
         let sample = r#"
 TaskName:                             \AegisPC_AutoStart
-Task To Run:                          "C:\Apps\AegisPC.exe" --minimized
+Task To Run:                          "C:\Apps\AegisPC.exe" --minimized --from-task
 Run Level:                            Highest
 "#;
         let (exists, minimized, matches) = parse_task_details(sample, "C:\\Apps\\AegisPC.exe");

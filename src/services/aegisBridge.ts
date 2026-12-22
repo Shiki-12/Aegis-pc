@@ -7,6 +7,7 @@ import type {
   AegisStoreSnapshot,
   AppearanceSettings,
   AppNetworkLeaderboard,
+  AppPreferences,
   AutoStartStatus,
   DaemonSettings,
   DiagnosticTriggerContext,
@@ -14,6 +15,7 @@ import type {
   GroupedProcessesSnapshot,
   HygieneBreakdown,
   NetworkSnapshot,
+  PerfDiagnosticsSnapshot,
   PerformanceSnapshot,
   PillConfig,
   PillMetricSlot,
@@ -516,6 +518,8 @@ class AegisBridgeService {
   private lastRealTelemetry: SystemTelemetry | null = null;
   private lastRealHygiene: HygieneBreakdown | null = null;
   private browserRemoteStatus: RemoteMonitorStatus = buildBrowserRemoteStatusFallback(false, false);
+  private iconCache = new Map<string, string>();
+  private iconMissingSet = new Set<string>();
 
   private state: AegisStoreSnapshot = {
     isTauriRuntime: isTauriEnvironment(),
@@ -1405,6 +1409,7 @@ class AegisBridgeService {
       exePath: "C:\\Program Files\\AegisPC\\aegis-pc.exe",
       needsAdminToConfigure: true,
       taskMatchesCurrentExe: true,
+      visibleInTaskManager: false,
     };
   }
 
@@ -1427,7 +1432,87 @@ class AegisBridgeService {
       exePath: "C:\\Program Files\\AegisPC\\aegis-pc.exe",
       needsAdminToConfigure: false,
       taskMatchesCurrentExe: true,
+      visibleInTaskManager: enabled,
     };
+  }
+
+  async getAppPreferences(): Promise<AppPreferences> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AppPreferences>("get_app_preferences");
+    }
+    return {
+      tosAccepted: true,
+      tosVersion: "1.0",
+      defaultAdmin: true,
+      autoStartRequested: true,
+      startMinimized: true,
+    };
+  }
+
+  async saveAppPreferences(prefs: AppPreferences): Promise<AppPreferences> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AppPreferences>("save_app_preferences", { prefs });
+    }
+    return prefs;
+  }
+
+  async getStandardFallbackStatus(): Promise<boolean> {
+    if (this.state.isTauriRuntime) {
+      try {
+        return await invoke<boolean>("get_standard_fallback_status");
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  async getPerfDiagnostics(): Promise<PerfDiagnosticsSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<PerfDiagnosticsSnapshot>("get_perf_diagnostics");
+    }
+    return {
+      aegisRssMb: 11.4,
+      webview2RssMb: 42.1,
+      totalRssMb: 53.5,
+      webview2ProcessCount: 4,
+      iconCacheEntries: this.iconCache.size,
+      collectors: [{ name: "telemetry", lastMs: 2.1, avgMs: 2.4, samples: 8 }],
+    };
+  }
+
+  async getAppIconsBatch(keys: string[]): Promise<Map<string, string>> {
+    const missing = keys.filter(
+      (k) => k && !this.iconCache.has(k) && !this.iconMissingSet.has(k),
+    );
+    if (missing.length > 0 && this.state.isTauriRuntime) {
+      try {
+        const fetched = await invoke<Record<string, string>>("get_app_icons_batch", {
+          keys: missing,
+        });
+        for (const k of missing) {
+          const val = fetched[k];
+          if (val) {
+            this.iconCache.set(k, val);
+          } else {
+            this.iconMissingSet.add(k);
+          }
+        }
+      } catch {
+        // Leave missing uncached for retry on next explicit refresh
+      }
+    }
+    const result = new Map<string, string>();
+    for (const k of keys) {
+      const hit = this.iconCache.get(k);
+      if (hit) result.set(k, hit);
+    }
+    return result;
+  }
+
+  getCachedIcon(key?: string | null): string | null {
+    if (!key) return null;
+    return this.iconCache.get(key) ?? null;
   }
 
   async getDetailsStartupServices(forceRefresh = false): Promise<StartupServicesSnapshot> {

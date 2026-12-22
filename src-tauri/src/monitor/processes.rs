@@ -56,6 +56,7 @@ pub struct GroupedAppProcess {
     pub severity: String, // "HEAVY" | "MODERATE" | "LIGHT"
     pub impact_score: f32,
     pub plain_impact_label: String,
+    pub icon_key: Option<String>,
     pub icon_data_url: Option<String>,
     pub children: Vec<DetailedProcessInfo>,
 }
@@ -236,6 +237,7 @@ pub fn group_heavy_processes(
                 severity,
                 impact_score: (impact_score * 10.0).round() / 10.0,
                 plain_impact_label,
+                icon_key: None,
                 icon_data_url: None,
                 children,
             }
@@ -253,16 +255,16 @@ pub fn group_heavy_processes(
             })
     });
 
-    // Attach cached real Windows `.exe` icons for Top 10 grouped apps only (tiny IPC payload).
-    for app in apps.iter_mut().take(10) {
+    // Register real `.exe` paths for lazy batch icon fetching (keeps routine polling IPC tiny).
+    for app in apps.iter_mut().take(35) {
         if let Some(raw_path) = app
             .children
             .iter()
             .find_map(|c| c.exe_path.as_deref())
         {
-            // Expand masked `C:\Users\<USER>\...` back if needed via current env var
             let resolved = resolve_masked_path(raw_path);
-            app.icon_data_url = super::app_icons::extract_exe_icon_data_url(&resolved);
+            super::app_icons::register_app_exe_path(&app.app_key, &resolved);
+            app.icon_key = Some(app.app_key.clone());
         }
     }
 

@@ -35,6 +35,7 @@ export function StartupServicesSubTab({
   const [section, setSection] = useState<"startup" | "services">("startup");
   const [svcQuery, setSvcQuery] = useState("");
   const [svcFilter, setSvcFilter] = useState<"ALL" | "RUNNING" | "STOPPED">("ALL");
+  const [svcLimit, setSvcLimit] = useState<number>(35);
   const [confirmStartup, setConfirmStartup] = useState<StartupAppEntry | null>(null);
   const [confirmService, setConfirmService] = useState<{
     svc: WindowsServiceEntry;
@@ -230,7 +231,7 @@ export function StartupServicesSubTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-500/10">
-                {filteredServices.slice(0, 150).map((svc) => (
+                {filteredServices.slice(0, svcLimit).map((svc) => (
                   <tr key={svc.serviceName} className="hover:bg-zinc-500/6">
                     <td className="max-w-[360px] px-4 py-2.5">
                       <div className="flex items-center gap-2">
@@ -305,6 +306,24 @@ export function StartupServicesSubTab({
               </tbody>
             </table>
           </div>
+          {filteredServices.length > svcLimit && (
+            <div className="flex items-center justify-center gap-2 border-t border-zinc-500/12 p-3">
+              <button
+                type="button"
+                onClick={() => setSvcLimit((n) => n + 35)}
+                className="aegis-subtle-surface aegis-text-primary rounded-full px-4 py-1.5 text-xs font-semibold transition hover:opacity-85"
+              >
+                Tampilkan 35 lagi ({filteredServices.length - svcLimit} tersisa)
+              </button>
+              <button
+                type="button"
+                onClick={() => setSvcLimit(filteredServices.length)}
+                className="aegis-text-secondary rounded-full px-3 py-1.5 text-xs font-semibold hover:underline"
+              >
+                Semua
+              </button>
+            </div>
+          )}
         </div>
       )}
 

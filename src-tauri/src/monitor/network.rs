@@ -72,6 +72,7 @@ pub struct AppNetworkUsage {
     pub share_percent: f32,
     pub category_label: String,
     pub plain_status: String,
+    pub icon_key: Option<String>,
     pub icon_data_url: Option<String>,
 }
 
@@ -221,10 +222,11 @@ pub fn collect_network(
         &mut tracker.session_app_bytes,
     );
 
-    // Attach cached real Windows `.exe` icons for Top 10 network apps only.
-    for app in app_usage.iter_mut().take(10) {
+    // Register real `.exe` paths for lazy batch icon fetching (keeps routine polling IPC tiny).
+    for app in app_usage.iter_mut().take(20) {
         if let Some(exe_path) = app_exe_paths.get(&app.app_key) {
-            app.icon_data_url = super::app_icons::extract_exe_icon_data_url(exe_path);
+            super::app_icons::register_app_exe_path(&app.app_key, exe_path);
+            app.icon_key = Some(app.app_key.clone());
         }
     }
 
@@ -605,6 +607,7 @@ pub fn aggregate_app_network_usage(
                 share_percent: share_percent.clamp(0.0, 100.0),
                 category_label,
                 plain_status,
+                icon_key: None,
                 icon_data_url: None,
             }
         })

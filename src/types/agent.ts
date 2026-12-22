@@ -67,6 +67,31 @@ export interface AutoStartStatus {
   exePath: string;
   needsAdminToConfigure: boolean;
   taskMatchesCurrentExe: boolean;
+  visibleInTaskManager?: boolean;
+}
+
+export interface AppPreferences {
+  tosAccepted: boolean;
+  tosVersion: string;
+  defaultAdmin: boolean;
+  autoStartRequested: boolean;
+  startMinimized: boolean;
+}
+
+export interface CollectorTiming {
+  name: string;
+  lastMs: number;
+  avgMs: number;
+  samples: number;
+}
+
+export interface PerfDiagnosticsSnapshot {
+  aegisRssMb: number;
+  webview2RssMb: number;
+  totalRssMb: number;
+  webview2ProcessCount: number;
+  iconCacheEntries: number;
+  collectors: CollectorTiming[];
 }
 
 export interface SensorSourceDiagnostic {
@@ -166,6 +191,7 @@ export interface AppNetworkUsage {
   sharePercent: number;
   categoryLabel: string;
   plainStatus: string;
+  iconKey?: string | null;
   iconDataUrl?: string | null;
 }
 
@@ -194,6 +220,7 @@ export interface NetworkSnapshot {
 export interface ThermalSensor {
   id: string;
   label: string;
+  rawCode?: string | null;
   category: "CPU" | "GPU" | "STORAGE" | "SYSTEM" | "FAN" | string;
   valueC: number;
   maxSafeC: number;
@@ -212,8 +239,13 @@ export interface PowerStatusInfo {
 export interface ThermalSnapshot {
   sensors: ThermalSensor[];
   cpuTempC: number | null;
+  systemTempC?: number | null;
+  primaryZoneLabel?: string | null;
   gpuTempC: number | null;
+  gpuName?: string | null;
+  gpuUtilizationPercent?: number | null;
   diskTempC: number | null;
+  insightMessage?: string | null;
   isAdmin: boolean;
   adminRecommendedReason: string | null;
   hardwareBridgeHint: string | null;
@@ -262,6 +294,7 @@ export interface GroupedAppProcess {
   severity: "HEAVY" | "MODERATE" | "LIGHT" | string;
   impactScore: number;
   plainImpactLabel: string;
+  iconKey?: string | null;
   iconDataUrl?: string | null;
   children: DetailedProcessInfo[];
 }
