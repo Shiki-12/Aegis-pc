@@ -1,6 +1,10 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import {
+  ChevronDown,
+  ChevronRight,
   FolderOpen,
+  Layers,
+  List,
   Lock,
   OctagonX,
   Search,
@@ -10,31 +14,60 @@ import {
 import type {
   DetailedProcessInfo,
   DiagnosticTriggerContext,
+  GroupedProcessesSnapshot,
   ProcessesSnapshot,
 } from "../../types/agent";
+import { formatBps } from "./formatters";
 
 interface ProcessesSubTabProps {
   data: ProcessesSnapshot | null;
+  groupedData?: GroupedProcessesSnapshot | null;
   onOpenLocation: (pid: number) => void;
   onTerminateProcess: (pid: number, name: string) => void;
   onAnalyzeWithAI: (ctx: DiagnosticTriggerContext) => void;
 }
 
 type GroupFilter = "ALL" | "APP" | "BACKGROUND" | "WINDOWS";
-type SortKey = "memoryMb" | "cpuPercent" | "disk" | "name";
+type GroupedSortKey = "impact" | "ram" | "cpu" | "network" | "disk";
+type FlatSortKey = "memoryMb" | "cpuPercent" | "disk" | "name";
 
 export function ProcessesSubTab({
   data,
+  groupedData = null,
   onOpenLocation,
   onTerminateProcess,
   onAnalyzeWithAI,
 }: ProcessesSubTabProps) {
+  const [viewMode, setViewMode] = useState<"grouped" | "flat">("grouped");
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState<GroupFilter>("ALL");
-  const [sortBy, setSortBy] = useState<SortKey>("memoryMb");
+  const [groupedSort, setGroupedSort] = useState<GroupedSortKey>("impact");
+  const [flatSort, setFlatSort] = useState<FlatSortKey>("memoryMb");
+  const [expandedApps, setExpandedApps] = useState<Record<string, boolean>>({});
   const [confirmKill, setConfirmKill] = useState<DetailedProcessInfo | null>(null);
 
-  const filtered = useMemo(() => {
+  const filteredGrouped = useMemo(() => {
+    if (!groupedData) return [];
+    const q = query.trim().toLowerCase();
+    return groupedData.apps
+      .filter(
+        (app) =>
+          !q ||
+          app.friendlyName.toLowerCase().includes(q) ||
+          app.processName.toLowerCase().includes(q) ||
+          app.plainDescription.toLowerCase().includes(q) ||
+          app.pids.some((pid) => String(pid).includes(q)),
+      )
+      .sort((a, b) => {
+        if (groupedSort === "ram") return b.totalRamMb - a.totalRamMb;
+        if (groupedSort === "cpu") return b.totalCpuPercent - a.totalCpuPercent;
+        if (groupedSort === "network") return b.networkBps - a.networkBps;
+        if (groupedSort === "disk") return b.diskIoBps - a.diskIoBps;
+        return b.impactScore - a.impactScore;
+      });
+  }, [groupedData, groupedSort, query]);
+
+  const filteredFlat = useMemo(() => {
     if (!data) return [];
     const q = query.trim().toLowerCase();
     return data.processes
@@ -48,16 +81,28 @@ export function ProcessesSubTab({
           String(p.pid).includes(q),
       )
       .sort((a, b) => {
-        if (sortBy === "cpuPercent") return b.cpuPercent - a.cpuPercent;
-        if (sortBy === "disk") {
+        if (flatSort === "cpuPercent") return b.cpuPercent - a.cpuPercent;
+        if (flatSort === "disk") {
           return b.diskReadKbps + b.diskWriteKbps - (a.diskReadKbps + a.diskWriteKbps);
         }
-        if (sortBy === "name") return a.friendlyName.localeCompare(b.friendlyName);
+        if (flatSort === "name") return a.friendlyName.localeCompare(b.friendlyName);
         return b.memoryMb - a.memoryMb;
       });
-  }, [data, groupFilter, query, sortBy]);
+  }, [data, flatSort, groupFilter, query]);
 
-  if (!data) {
+  const maxGroupedMetric = useMemo(() => {
+    if (filteredGrouped.length === 0) return 1;
+    const vals = filteredGrouped.map((a) => {
+      if (groupedSort === "ram") return a.totalRamMb;
+      if (groupedSort === "cpu") return a.totalCpuPercent;
+      if (groupedSort === "network") return a.networkBps;
+      if (groupedSort === "disk") return a.diskIoBps;
+      return a.impactScore;
+    });
+    return Math.max(1, ...vals);
+  }, [filteredGrouped, groupedSort]);
+
+  if (!data && !groupedData) {
     return (
       <div className="aegis-card flex min-h-[280px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
         Membaca daftar proses aktif Windows...
@@ -65,183 +110,469 @@ export function ProcessesSubTab({
     );
   }
 
+  const toggleExpand = (appKey: string) => {
+    setExpandedApps((prev) => ({ ...prev, [appKey]: !prev[appKey] }));
+  };
+
+  const severityBadge = (severity: string) => {
+    if (severity === "HEAVY") {
+      return {
+        label: "Berat",
+        cls: "border border-rose-500/30 bg-rose-500/12 text-rose-600",
+        bar: "bg-rose-500",
+      };
+    }
+    if (severity === "MODERATE") {
+      return {
+        label: "Sedang",
+        cls: "border border-amber-500/30 bg-amber-500/14 text-amber-700",
+        bar: "bg-amber-500",
+      };
+    }
+    return {
+      label: "Ringan",
+      cls: "border border-emerald-500/25 bg-emerald-500/12 text-emerald-700",
+      bar: "bg-zinc-500",
+    };
+  };
+
   return (
     <div className="flex flex-col gap-4">
-      <div className="aegis-card flex flex-wrap items-center justify-between gap-3 rounded-[24px] p-4">
-        <div className="aegis-subtle-surface flex min-w-[220px] flex-1 items-center gap-2 rounded-full px-3.5 py-2">
-          <Search className="aegis-text-muted h-3.5 w-3.5 shrink-0" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Cari nama aplikasi, proses (.exe), atau PID..."
-            className="aegis-text-primary w-full bg-transparent text-xs outline-none placeholder:text-zinc-400"
-          />
-        </div>
+      <div className="aegis-card flex flex-col gap-3 rounded-[24px] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="aegis-subtle-surface flex min-w-[220px] flex-1 items-center gap-2 rounded-full px-3.5 py-2">
+            <Search className="aegis-text-muted h-3.5 w-3.5 shrink-0" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Cari nama aplikasi, proses (.exe), atau PID..."
+              className="aegis-text-primary w-full bg-transparent text-xs outline-none placeholder:text-zinc-400"
+            />
+          </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: "ALL", label: `Semua (${data.totalCount})` },
-              { id: "APP", label: `Aplikasi (${data.appCount})` },
-              { id: "BACKGROUND", label: `Latar (${data.backgroundCount})` },
-              { id: "WINDOWS", label: `Windows (${data.windowsCount})` },
-            ] as const
-          ).map((tab) => (
+          <div className="aegis-subtle-surface inline-flex rounded-full p-1 text-[11px] font-semibold">
             <button
-              key={tab.id}
               type="button"
-              onClick={() => setGroupFilter(tab.id)}
-              className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
-                groupFilter === tab.id
+              onClick={() => setViewMode("grouped")}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition ${
+                viewMode === "grouped"
                   ? "bg-[#141416] text-white"
-                  : "aegis-subtle-surface aegis-text-secondary"
+                  : "aegis-text-secondary"
               }`}
             >
-              {tab.label}
+              <Layers className="h-3 w-3" />
+              Grouped ({groupedData?.totalApps ?? 0})
             </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-1.5 text-[11px]">
-          <span className="aegis-text-muted">Urut:</span>
-          {(
-            [
-              { id: "memoryMb", label: "RAM" },
-              { id: "cpuPercent", label: "CPU" },
-              { id: "disk", label: "Disk" },
-              { id: "name", label: "Nama" },
-            ] as const
-          ).map((s) => (
             <button
-              key={s.id}
               type="button"
-              onClick={() => setSortBy(s.id)}
-              className={`rounded-full px-2.5 py-1 font-semibold transition ${
-                sortBy === s.id
+              onClick={() => setViewMode("flat")}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition ${
+                viewMode === "flat"
                   ? "bg-[#141416] text-white"
-                  : "aegis-subtle-surface aegis-text-secondary"
+                  : "aegis-text-secondary"
               }`}
             >
-              {s.label}
+              <List className="h-3 w-3" />
+              Semua PID ({data?.totalCount ?? 0})
             </button>
-          ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {viewMode === "grouped" ? (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="aegis-text-muted mr-1">Urutkan:</span>
+              {(
+                [
+                  { id: "impact", label: "Paling Berat" },
+                  { id: "ram", label: "RAM" },
+                  { id: "cpu", label: "CPU" },
+                  { id: "network", label: "Internet (Mbps)" },
+                  { id: "disk", label: "Disk" },
+                ] as const
+              ).map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setGroupedSort(s.id)}
+                  className={`rounded-full px-3 py-1 font-semibold transition ${
+                    groupedSort === s.id
+                      ? "bg-[#141416] text-white"
+                      : "aegis-subtle-surface aegis-text-secondary"
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: "ALL", label: `Semua (${data?.totalCount ?? 0})` },
+                    { id: "APP", label: `Aplikasi (${data?.appCount ?? 0})` },
+                    { id: "BACKGROUND", label: `Latar (${data?.backgroundCount ?? 0})` },
+                    { id: "WINDOWS", label: `Windows (${data?.windowsCount ?? 0})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setGroupFilter(tab.id)}
+                    className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                      groupFilter === tab.id
+                        ? "bg-[#141416] text-white"
+                        : "aegis-subtle-surface aegis-text-secondary"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px]">
+                <span className="aegis-text-muted">Urut:</span>
+                {(
+                  [
+                    { id: "memoryMb", label: "RAM" },
+                    { id: "cpuPercent", label: "CPU" },
+                    { id: "disk", label: "Disk" },
+                    { id: "name", label: "Nama" },
+                  ] as const
+                ).map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setFlatSort(s.id)}
+                    className={`rounded-full px-2.5 py-1 font-semibold transition ${
+                      flatSort === s.id
+                        ? "bg-[#141416] text-white"
+                        : "aegis-subtle-surface aegis-text-secondary"
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       </div>
 
-      <div className="aegis-card overflow-hidden rounded-[24px]">
-        <div className="aegis-scroll max-h-[480px] overflow-x-auto overflow-y-auto">
-          <table className="w-full min-w-[720px] text-left text-xs">
-            <thead className="sticky top-0 z-10 border-b border-zinc-500/15 bg-zinc-500/10 backdrop-blur-md">
-              <tr className="aegis-text-muted text-[10px] font-bold tracking-wider uppercase">
-                <th className="px-4 py-3">Aplikasi / Penjelasan Awam</th>
-                <th className="px-3 py-3 text-right">CPU</th>
-                <th className="px-3 py-3 text-right">RAM</th>
-                <th className="px-3 py-3 text-right">Disk I/O</th>
-                <th className="px-3 py-3 text-right">Net</th>
-                <th className="px-4 py-3 text-right">Aksi Aman</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-500/10">
-              {filtered.slice(0, 120).map((proc) => {
-                const diskTotal = proc.diskReadKbps + proc.diskWriteKbps;
-                return (
-                  <tr
-                    key={`${proc.pid}-${proc.name}`}
-                    className="transition hover:bg-zinc-500/6"
-                  >
-                    <td className="max-w-[330px] px-4 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <span className="aegis-text-primary truncate font-semibold">
-                          {proc.friendlyName}
-                        </span>
-                        <span className="aegis-text-muted font-mono text-[10px]">
-                          {proc.name} #{proc.pid}
-                        </span>
-                        {proc.isProtected && (
-                          <span
-                            title="Dilindungi oleh Protected System Denylist"
-                            className="inline-flex items-center gap-1 rounded-full border border-zinc-500/25 bg-zinc-500/10 px-2 py-0.5 text-[9px] font-bold text-zinc-500"
+      {viewMode === "grouped" ? (
+        <div className="aegis-card overflow-hidden rounded-[24px]">
+          <div className="aegis-scroll max-h-[500px] overflow-x-auto overflow-y-auto">
+            <table className="w-full min-w-[760px] text-left text-xs">
+              <thead className="sticky top-0 z-10 border-b border-zinc-500/15 bg-zinc-500/10 backdrop-blur-md">
+                <tr className="aegis-text-muted text-[10px] font-bold tracking-wider uppercase">
+                  <th className="px-4 py-3">Aplikasi (Dikelompokkan)</th>
+                  <th className="px-3 py-3 text-right">RAM</th>
+                  <th className="px-3 py-3 text-right">CPU</th>
+                  <th className="px-3 py-3 text-right">Internet</th>
+                  <th className="px-3 py-3 text-right">Disk I/O</th>
+                  <th className="px-4 py-3 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-500/10">
+                {filteredGrouped.slice(0, 80).map((app) => {
+                  const isExpanded = Boolean(expandedApps[app.appKey]);
+                  const sev = severityBadge(app.severity);
+                  const currentVal =
+                    groupedSort === "ram"
+                      ? app.totalRamMb
+                      : groupedSort === "cpu"
+                        ? app.totalCpuPercent
+                        : groupedSort === "network"
+                          ? app.networkBps
+                          : groupedSort === "disk"
+                            ? app.diskIoBps
+                            : app.impactScore;
+                  const barPct = Math.max(4, Math.min(100, (currentVal / maxGroupedMetric) * 100));
+                  const netMbps = (app.networkBps * 8) / 1_000_000;
+                  const primaryChild = app.children[0];
+
+                  return (
+                    <Fragment key={app.appKey}>
+                      <tr className="transition hover:bg-zinc-500/6">
+                        <td className="max-w-[360px] px-4 py-3">
+                          <div className="flex items-start gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleExpand(app.appKey)}
+                              className="aegis-text-muted mt-0.5 shrink-0 rounded p-0.5 hover:bg-zinc-500/15"
+                              aria-label="Expand sub-processes"
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="aegis-text-primary truncate font-semibold">
+                                  {app.friendlyName}
+                                </span>
+                                <span className="aegis-text-muted font-mono text-[10px]">
+                                  ({app.processCount} proses)
+                                </span>
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${sev.cls}`}
+                                >
+                                  {sev.label}
+                                </span>
+                                {app.isProtected && (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-zinc-500/25 bg-zinc-500/10 px-2 py-0.5 text-[9px] font-bold text-zinc-500">
+                                    <Lock className="h-2.5 w-2.5" />
+                                    Protected
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-500/15">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-300 ${sev.bar}`}
+                                  style={{ width: `${barPct}%` }}
+                                />
+                              </div>
+                              <p className="aegis-text-muted mt-1 truncate text-[10px]">
+                                {app.plainImpactLabel}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="px-3 py-3 text-right tabular-nums">
+                          <div className="aegis-text-primary font-bold">
+                            {app.totalRamMb >= 1024
+                              ? `${(app.totalRamMb / 1024).toFixed(2)} GB`
+                              : `${Math.round(app.totalRamMb)} MB`}
+                          </div>
+                          <div className="aegis-text-muted text-[10px]">
+                            {app.ramSharePercent.toFixed(1)}% RAM
+                          </div>
+                        </td>
+
+                        <td className="aegis-text-primary px-3 py-3 text-right font-semibold tabular-nums">
+                          {app.totalCpuPercent.toFixed(1)}%
+                        </td>
+
+                        <td className="aegis-text-secondary px-3 py-3 text-right tabular-nums">
+                          {netMbps >= 0.05 ? `${netMbps.toFixed(1)} Mbps` : "—"}
+                        </td>
+
+                        <td className="aegis-text-secondary px-3 py-3 text-right tabular-nums">
+                          {app.diskIoBps > 0 ? formatBps(app.diskIoBps) : "—"}
+                        </td>
+
+                        <td className="px-4 py-3">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {primaryChild && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenLocation(primaryChild.pid)}
+                                title="Buka Lokasi File"
+                                className="aegis-subtle-surface aegis-text-secondary inline-flex h-7 w-7 items-center justify-center rounded-full transition hover:opacity-80"
+                              >
+                                <FolderOpen className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            {!app.isProtected && primaryChild && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onAnalyzeWithAI({
+                                    sourceTab: "processes",
+                                    title: `Audit Aplikasi Berat: ${app.friendlyName}`,
+                                    summary: `${app.friendlyName} (${app.processCount} proses) memakai ${app.totalRamMb.toFixed(0)} MB RAM (${app.ramSharePercent.toFixed(1)}%) & ${app.totalCpuPercent.toFixed(1)}% CPU.`,
+                                    targetProcessName: app.processName,
+                                    targetPid: primaryChild.pid,
+                                    targetMemoryMb: app.totalRamMb,
+                                  })
+                                }
+                                title="Analisis dengan Aegis AI"
+                                className="aegis-subtle-surface aegis-text-primary inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[10px] font-semibold transition hover:bg-[#141416] hover:text-white"
+                              >
+                                <Sparkles className="h-3 w-3" />
+                                AI
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+
+                      {isExpanded &&
+                        app.children.map((child) => (
+                          <tr
+                            key={`child-${child.pid}`}
+                            className="bg-zinc-500/[0.04] text-[11px]"
                           >
-                            <Lock className="h-2.5 w-2.5" />
-                            Protected
+                            <td className="py-2 pl-11 pr-4">
+                              <span className="aegis-text-secondary font-mono">
+                                {child.name} #{child.pid}
+                              </span>
+                              <span className="aegis-text-muted ml-2">
+                                {child.status}
+                              </span>
+                            </td>
+                            <td className="aegis-text-secondary px-3 py-2 text-right tabular-nums">
+                              {child.memoryMb >= 1024
+                                ? `${(child.memoryMb / 1024).toFixed(2)} GB`
+                                : `${child.memoryMb.toFixed(0)} MB`}
+                            </td>
+                            <td className="aegis-text-secondary px-3 py-2 text-right tabular-nums">
+                              {child.cpuPercent.toFixed(1)}%
+                            </td>
+                            <td className="aegis-text-muted px-3 py-2 text-right tabular-nums">
+                              {child.activeConnections > 0
+                                ? `${child.activeConnections} kon.`
+                                : "—"}
+                            </td>
+                            <td className="aegis-text-muted px-3 py-2 text-right tabular-nums">
+                              {child.diskReadKbps + child.diskWriteKbps > 0
+                                ? `${(child.diskReadKbps + child.diskWriteKbps).toFixed(0)} KB/s`
+                                : "—"}
+                            </td>
+                            <td className="px-4 py-2 text-right">
+                              <button
+                                type="button"
+                                disabled={child.isProtected}
+                                onClick={() => setConfirmKill(child)}
+                                title={
+                                  child.isProtected
+                                    ? "Proses vital Windows tidak dapat dihentikan"
+                                    : "Hentikan PID ini"
+                                }
+                                className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-rose-500/25 bg-rose-500/10 text-rose-500 transition hover:bg-rose-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                              >
+                                <OctagonX className="h-3 w-3" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <div className="aegis-card overflow-hidden rounded-[24px]">
+          <div className="aegis-scroll max-h-[480px] overflow-x-auto overflow-y-auto">
+            <table className="w-full min-w-[720px] text-left text-xs">
+              <thead className="sticky top-0 z-10 border-b border-zinc-500/15 bg-zinc-500/10 backdrop-blur-md">
+                <tr className="aegis-text-muted text-[10px] font-bold tracking-wider uppercase">
+                  <th className="px-4 py-3">Aplikasi / Penjelasan Awam</th>
+                  <th className="px-3 py-3 text-right">CPU</th>
+                  <th className="px-3 py-3 text-right">RAM</th>
+                  <th className="px-3 py-3 text-right">Disk I/O</th>
+                  <th className="px-3 py-3 text-right">Net</th>
+                  <th className="px-4 py-3 text-right">Aksi Aman</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-500/10">
+                {filteredFlat.slice(0, 120).map((proc) => {
+                  const diskTotal = proc.diskReadKbps + proc.diskWriteKbps;
+                  return (
+                    <tr
+                      key={`${proc.pid}-${proc.name}`}
+                      className="transition hover:bg-zinc-500/6"
+                    >
+                      <td className="max-w-[330px] px-4 py-2.5">
+                        <div className="flex items-center gap-2">
+                          <span className="aegis-text-primary truncate font-semibold">
+                            {proc.friendlyName}
                           </span>
-                        )}
-                      </div>
-                      <p className="aegis-text-muted mt-0.5 truncate text-[11px]">
-                        {proc.plainDescription}
-                      </p>
-                    </td>
+                          <span className="aegis-text-muted font-mono text-[10px]">
+                            {proc.name} #{proc.pid}
+                          </span>
+                          {proc.isProtected && (
+                            <span
+                              title="Dilindungi oleh Protected System Denylist"
+                              className="inline-flex items-center gap-1 rounded-full border border-zinc-500/25 bg-zinc-500/10 px-2 py-0.5 text-[9px] font-bold text-zinc-500"
+                            >
+                              <Lock className="h-2.5 w-2.5" />
+                              Protected
+                            </span>
+                          )}
+                        </div>
+                        <p className="aegis-text-muted mt-0.5 truncate text-[11px]">
+                          {proc.plainDescription}
+                        </p>
+                      </td>
 
-                    <td className="aegis-text-primary px-3 py-2.5 text-right font-semibold tabular-nums">
-                      {proc.cpuPercent.toFixed(1)}%
-                    </td>
-                    <td className="aegis-text-primary px-3 py-2.5 text-right font-bold tabular-nums">
-                      {proc.memoryMb >= 1024
-                        ? `${(proc.memoryMb / 1024).toFixed(2)} GB`
-                        : `${proc.memoryMb.toFixed(0)} MB`}
-                    </td>
-                    <td className="aegis-text-secondary px-3 py-2.5 text-right tabular-nums">
-                      {diskTotal > 0 ? `${diskTotal.toFixed(0)} KB/s` : "—"}
-                    </td>
-                    <td className="aegis-text-secondary px-3 py-2.5 text-right tabular-nums">
-                      {proc.activeConnections > 0 ? `${proc.activeConnections} kon.` : "—"}
-                    </td>
+                      <td className="aegis-text-primary px-3 py-2.5 text-right font-semibold tabular-nums">
+                        {proc.cpuPercent.toFixed(1)}%
+                      </td>
+                      <td className="aegis-text-primary px-3 py-2.5 text-right font-bold tabular-nums">
+                        {proc.memoryMb >= 1024
+                          ? `${(proc.memoryMb / 1024).toFixed(2)} GB`
+                          : `${proc.memoryMb.toFixed(0)} MB`}
+                      </td>
+                      <td className="aegis-text-secondary px-3 py-2.5 text-right tabular-nums">
+                        {diskTotal > 0 ? `${diskTotal.toFixed(0)} KB/s` : "—"}
+                      </td>
+                      <td className="aegis-text-secondary px-3 py-2.5 text-right tabular-nums">
+                        {proc.activeConnections > 0 ? `${proc.activeConnections} kon.` : "—"}
+                      </td>
 
-                    <td className="px-4 py-2.5">
-                      <div className="flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => onOpenLocation(proc.pid)}
-                          title="Buka Lokasi File di Windows Explorer"
-                          className="aegis-subtle-surface aegis-text-secondary inline-flex h-7 w-7 items-center justify-center rounded-full transition hover:opacity-80"
-                        >
-                          <FolderOpen className="h-3.5 w-3.5" />
-                        </button>
-
-                        {!proc.isProtected && (
+                      <td className="px-4 py-2.5">
+                        <div className="flex items-center justify-end gap-1.5">
                           <button
                             type="button"
-                            onClick={() =>
-                              onAnalyzeWithAI({
-                                sourceTab: "processes",
-                                title: `Audit Proses Berat: ${proc.friendlyName} (${proc.name})`,
-                                summary: `Proses ${proc.name} (PID ${proc.pid}) memakai ${proc.memoryMb.toFixed(0)} MB RAM, ${proc.cpuPercent.toFixed(1)}% CPU, dan ${proc.activeConnections} koneksi aktif.`,
-                                targetProcessName: proc.name,
-                                targetPid: proc.pid,
-                                targetMemoryMb: proc.memoryMb,
-                              })
-                            }
-                            title="Analisis dengan Aegis AI"
-                            className="aegis-subtle-surface aegis-text-primary inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[10px] font-semibold transition hover:bg-[#141416] hover:text-white"
+                            onClick={() => onOpenLocation(proc.pid)}
+                            title="Buka Lokasi File di Windows Explorer"
+                            className="aegis-subtle-surface aegis-text-secondary inline-flex h-7 w-7 items-center justify-center rounded-full transition hover:opacity-80"
                           >
-                            <Sparkles className="h-3 w-3" />
-                            AI
+                            <FolderOpen className="h-3.5 w-3.5" />
                           </button>
-                        )}
 
-                        <button
-                          type="button"
-                          disabled={proc.isProtected}
-                          onClick={() => setConfirmKill(proc)}
-                          title={
-                            proc.isProtected
-                              ? "Proses vital Windows tidak dapat dihentikan"
-                              : "Hentikan Proses (End Task)"
-                          }
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-rose-500/25 bg-rose-500/10 text-rose-500 transition hover:bg-rose-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
-                        >
-                          <OctagonX className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                          {!proc.isProtected && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onAnalyzeWithAI({
+                                  sourceTab: "processes",
+                                  title: `Audit Proses Berat: ${proc.friendlyName} (${proc.name})`,
+                                  summary: `Proses ${proc.name} (PID ${proc.pid}) memakai ${proc.memoryMb.toFixed(0)} MB RAM, ${proc.cpuPercent.toFixed(1)}% CPU, dan ${proc.activeConnections} koneksi aktif.`,
+                                  targetProcessName: proc.name,
+                                  targetPid: proc.pid,
+                                  targetMemoryMb: proc.memoryMb,
+                                })
+                              }
+                              title="Analisis dengan Aegis AI"
+                              className="aegis-subtle-surface aegis-text-primary inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[10px] font-semibold transition hover:bg-[#141416] hover:text-white"
+                            >
+                              <Sparkles className="h-3 w-3" />
+                              AI
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={proc.isProtected}
+                            onClick={() => setConfirmKill(proc)}
+                            title={
+                              proc.isProtected
+                                ? "Proses vital Windows tidak dapat dihentikan"
+                                : "Hentikan Proses (End Task)"
+                            }
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-rose-500/25 bg-rose-500/10 text-rose-500 transition hover:bg-rose-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                          >
+                            <OctagonX className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Explicit End Task Confirmation Modal */}
       {confirmKill && (

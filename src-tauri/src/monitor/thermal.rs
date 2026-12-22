@@ -33,6 +33,15 @@ pub struct PowerStatusInfo {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SensorSourceDiagnostic {
+    pub source: String,
+    pub status: String, // "OK" | "REQUIRES_ADMIN" | "N/A"
+    pub sensors_found: usize,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ThermalSnapshot {
     pub sensors: Vec<ThermalSensor>,
     pub cpu_temp_c: Option<f32>,
@@ -42,6 +51,106 @@ pub struct ThermalSnapshot {
     pub admin_recommended_reason: Option<String>,
     pub hardware_bridge_hint: Option<String>,
     pub power: PowerStatusInfo,
+}
+
+/// Parses floating-point values safely across dot (`.`) and Indonesian comma (`,`) locales.
+pub fn parse_f32_locale_safe(raw: &str) -> Option<f32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed
+        .replace(',', ".")
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+}
+
+pub fn build_sensor_diagnostics(snapshot: &ThermalSnapshot) -> Vec<SensorSourceDiagnostic> {
+    let count_src = |needle: &str| {
+        snapshot
+            .sensors
+            .iter()
+            .filter(|s| s.source.eq_ignore_ascii_case(needle))
+            .count()
+    };
+
+    let lhm = count_src("LibreHardwareMonitor");
+    let nvml = count_src("NVML");
+    let wmi_tz = count_src("WMI ThermalZone");
+    let acpi = count_src("ACPI");
+    let smart = count_src("SMART");
+
+    vec![
+        SensorSourceDiagnostic {
+            source: "LibreHardwareMonitor / OpenHardwareMonitor".to_string(),
+            status: if lhm > 0 { "OK" } else { "N/A" }.to_string(),
+            sensors_found: lhm,
+            detail: if lhm > 0 {
+                format!("{lhm} sensor aktif dari WMI bridge.")
+            } else {
+                "Aplikasi bridge belum berjalan di latar belakang.".to_string()
+            },
+        },
+        SensorSourceDiagnostic {
+            source: "NVML (nvidia-smi)".to_string(),
+            status: if nvml > 0 { "OK" } else { "N/A" }.to_string(),
+            sensors_found: nvml,
+            detail: if nvml > 0 {
+                format!("{nvml} GPU NVIDIA terbaca langsung.")
+            } else {
+                "GPU NVIDIA / nvidia-smi tidak terdeteksi.".to_string()
+            },
+        },
+        SensorSourceDiagnostic {
+            source: "WMI ThermalZone".to_string(),
+            status: if wmi_tz > 0 { "OK" } else { "N/A" }.to_string(),
+            sensors_found: wmi_tz,
+            detail: if wmi_tz > 0 {
+                format!("{wmi_tz} zona termal Windows aktif.")
+            } else {
+                "Counter ThermalZone tidak diekspos firmware.".to_string()
+            },
+        },
+        SensorSourceDiagnostic {
+            source: "ACPI ThermalZone (root\\wmi)".to_string(),
+            status: if acpi > 0 {
+                "OK"
+            } else if !snapshot.is_admin {
+                "REQUIRES_ADMIN"
+            } else {
+                "N/A"
+            }
+            .to_string(),
+            sensors_found: acpi,
+            detail: if acpi > 0 {
+                format!("{acpi} sensor ACPI aktif.")
+            } else if !snapshot.is_admin {
+                "Memerlukan mode Administrator untuk membaca ACPI.".to_string()
+            } else {
+                "Motherboard tidak mengekspos register ACPI CPU.".to_string()
+            },
+        },
+        SensorSourceDiagnostic {
+            source: "NVMe / SSD SMART".to_string(),
+            status: if smart > 0 {
+                "OK"
+            } else if !snapshot.is_admin {
+                "REQUIRES_ADMIN"
+            } else {
+                "N/A"
+            }
+            .to_string(),
+            sensors_found: smart,
+            detail: if smart > 0 {
+                format!("{smart} penyimpanan melaporkan suhu SMART.")
+            } else if !snapshot.is_admin {
+                "Memerlukan mode Administrator untuk membaca SMART.".to_string()
+            } else {
+                "Controller penyimpanan tidak melaporkan suhu SMART.".to_string()
+            },
+        },
+    ]
 }
 
 fn classify_temp_status(temp_c: f32, max_safe_c: f32) -> &'static str {
@@ -185,6 +294,7 @@ fn query_wmi_thermal_layers(is_admin: bool) -> Vec<ThermalSensor> {
 
     let script = format!(
         concat!(
+            "[System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::InvariantCulture; ",
             "$out = @(); ",
             "foreach ($ns in @('root/LibreHardwareMonitor', 'root/OpenHardwareMonitor')) {{ ",
             "try {{ ",
@@ -244,7 +354,9 @@ fn query_wmi_thermal_layers(is_admin: bool) -> Vec<ThermalSensor> {
         .enumerate()
         .filter_map(|(idx, item)| {
             let label = item.get("Label")?.as_str()?.trim().to_string();
-            let val = item.get("Val")?.as_f64()? as f32;
+            let val = item
+                .get("Val")
+                .and_then(|v| v.as_f64().map(|f| f as f32).or_else(|| v.as_str().and_then(parse_f32_locale_safe)))?;
             let cat = item.get("Cat").and_then(|v| v.as_str()).unwrap_or("SYSTEM");
             let src = item
                 .get("Src")
@@ -283,6 +395,7 @@ fn query_wmi_thermal_layers(is_admin: bool) -> Vec<ThermalSensor> {
 /// Layer 5: Storage SMART Temperature & Wear via PowerShell (cached 15s, CREATE_NO_WINDOW).
 pub fn probe_storage_smart_blocking() -> Vec<ThermalSensor> {
     let script = concat!(
+        "[System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::InvariantCulture; ",
         "try { ",
         "Get-PhysicalDisk -ErrorAction Stop | ForEach-Object { ",
         "$disk = $_; ",
@@ -326,7 +439,9 @@ pub fn probe_storage_smart_blocking() -> Vec<ThermalSensor> {
         .enumerate()
         .filter_map(|(idx, item)| {
             let label = item.get("Label")?.as_str()?.trim().to_string();
-            let temp = item.get("Temp")?.as_f64()? as f32;
+            let temp = item
+                .get("Temp")
+                .and_then(|v| v.as_f64().map(|f| f as f32).or_else(|| v.as_str().and_then(parse_f32_locale_safe)))?;
             if !(5.0..=110.0).contains(&temp) {
                 return None;
             }
@@ -411,4 +526,39 @@ fn read_active_power_plan_name() -> String {
         }
     }
     "Balanced".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_sensor_diagnostics, parse_f32_locale_safe, PowerStatusInfo, ThermalSnapshot};
+
+    #[test]
+    fn parses_dot_and_indonesian_comma_decimals() {
+        assert_eq!(parse_f32_locale_safe("48.5"), Some(48.5));
+        assert_eq!(parse_f32_locale_safe("48,5"), Some(48.5));
+        assert_eq!(parse_f32_locale_safe("   "), None);
+    }
+
+    #[test]
+    fn reports_requires_admin_when_not_elevated() {
+        let snap = ThermalSnapshot {
+            sensors: Vec::new(),
+            cpu_temp_c: None,
+            gpu_temp_c: None,
+            disk_temp_c: None,
+            is_admin: false,
+            admin_recommended_reason: None,
+            hardware_bridge_hint: None,
+            power: PowerStatusInfo {
+                is_on_battery: false,
+                has_battery: false,
+                battery_percent: None,
+                power_plan_name: "Balanced".to_string(),
+            },
+        };
+        let diags = build_sensor_diagnostics(&snap);
+        assert_eq!(diags.len(), 5);
+        assert!(diags.iter().any(|d| d.source.contains("ACPI") && d.status == "REQUIRES_ADMIN"));
+        assert!(diags.iter().any(|d| d.source.contains("SMART") && d.status == "REQUIRES_ADMIN"));
+    }
 }

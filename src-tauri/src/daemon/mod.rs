@@ -87,6 +87,7 @@ struct TelemetryInner {
     latest: LiveTelemetrySnapshot,
 }
 
+#[derive(Clone)]
 pub struct TelemetryState {
     inner: Arc<Mutex<TelemetryInner>>,
     pub active_interval_secs: Arc<AtomicU64>,

@@ -8,6 +8,7 @@ import {
   ListChecks,
   Settings,
   ShieldCheck,
+  Smartphone,
   Terminal,
 } from "lucide-react";
 import type { ActiveView, AgentState } from "../types/agent";
@@ -51,6 +52,7 @@ export function Sidebar({ activeView, agentState, onSelectView }: SidebarProps) 
     },
     { id: "trace", label: "Execution Trace", icon: Terminal },
     { id: "rollback", label: "Rollback", icon: History },
+    { id: "remote", label: "Remote", icon: Smartphone },
   ];
 
   return (

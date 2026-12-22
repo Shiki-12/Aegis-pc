@@ -1,18 +1,24 @@
 //! Full Windows System Monitor & Task Manager Engine (`src-tauri/src/monitor/`).
 //! - Zero console flashes (`CREATE_NO_WINDOW = 0x08000000`)
-//! - Zero idle overhead (only refreshes on demand / when Details tab is open)
+//! - Zero idle overhead (only refreshes on demand / when Details tab or Remote stream is active)
 //! - TTL caching for expensive probes (GPU / Thermal / SMART / Startup & Services)
 
+pub mod app_icons;
 pub mod network;
 pub mod performance;
 pub mod processes;
 pub mod startup_services;
 pub mod thermal;
 
-use network::{collect_network, count_connections_by_pid, NetworkSnapshot};
+use network::{
+    collect_network, count_connections_by_pid, AppNetworkLeaderboard, NetworkBandwidthTracker,
+    NetworkSnapshot,
+};
 use performance::{collect_performance, probe_gpus_blocking, GpuDeviceInfo, PerformanceSnapshot};
 use processes::{
-    collect_processes, open_process_location_impl, terminate_process_safe_impl, ProcessesSnapshot,
+    collect_processes, group_heavy_processes, open_process_location_impl,
+    read_physical_memory_bytes, run_safe_ram_trim_impl, terminate_process_safe_impl,
+    GroupedProcessesSnapshot, ProcessesSnapshot, RamTrimResult,
 };
 use startup_services::{
     collect_startup_and_services, control_windows_service_impl, toggle_startup_app_impl,
@@ -23,7 +29,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use sysinfo::{Disks, Networks, System};
 use tauri::State;
-use thermal::{probe_storage_smart_blocking, probe_thermal_blocking, ThermalSensor, ThermalSnapshot};
+use thermal::{
+    build_sensor_diagnostics, probe_storage_smart_blocking, probe_thermal_blocking,
+    SensorSourceDiagnostic, ThermalSensor, ThermalSnapshot,
+};
 
 const GPU_CACHE_TTL: Duration = Duration::from_secs(4);
 const THERMAL_CACHE_TTL: Duration = Duration::from_secs(4);
@@ -46,6 +55,7 @@ struct MonitorInner {
     sys: Option<System>,
     disks: Option<Disks>,
     networks: Option<Networks>,
+    net_tracker: NetworkBandwidthTracker,
     last_perf_refresh: Instant,
     last_proc_refresh: Instant,
     last_net_refresh: Instant,
@@ -73,6 +83,7 @@ impl Default for MonitorState {
                 sys,
                 disks,
                 networks,
+                net_tracker: NetworkBandwidthTracker::default(),
                 last_perf_refresh: Instant::now(),
                 last_proc_refresh: Instant::now(),
                 last_net_refresh: Instant::now(),
@@ -125,6 +136,75 @@ impl MonitorState {
             guard.cached_startup_services = None;
         }
     }
+
+    /// Lightweight snapshot helper for the embedded Remote Phone Monitor SSE stream.
+    pub fn sample_remote_details(&self) -> (GroupedProcessesSnapshot, NetworkSnapshot, Option<ThermalSnapshot>) {
+        let net_counts = count_connections_by_pid();
+        let (proc_snap, net_snap, thermal_opt) = if let Ok(mut guard) = self.inner.lock() {
+            let mut sys = guard.sys.take().or_else(|| System::new().ok());
+            let mut networks = guard.networks.take().or_else(|| Networks::new_with_refreshed_list().ok());
+
+            let net = if let (Some(ref mut nets), Some(ref s)) = (networks.as_mut(), sys.as_ref()) {
+                let mut last_n = guard.last_net_refresh;
+                let mut tracker = std::mem::take(&mut guard.net_tracker);
+                let out = collect_network(nets, &mut last_n, s, &mut tracker);
+                guard.last_net_refresh = last_n;
+                guard.net_tracker = tracker;
+                Some(out)
+            } else {
+                None
+            };
+
+            let procs = if let Some(ref mut s) = sys {
+                let mut last_p = guard.last_proc_refresh;
+                let out = collect_processes(s, &mut last_p, &net_counts);
+                guard.last_proc_refresh = last_p;
+                Some(out)
+            } else {
+                None
+            };
+
+            let cached_th = guard.cached_thermal.as_ref().map(|(_, t)| t.clone());
+            guard.sys = sys;
+            guard.networks = networks;
+            (procs, net, cached_th)
+        } else {
+            (None, None, None)
+        };
+
+        let (_, total_ram_bytes) = read_physical_memory_bytes();
+        let total_ram_gb = ((total_ram_bytes as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
+        let last_bps = self
+            .inner
+            .lock()
+            .map(|g| g.net_tracker.last_app_bps.clone())
+            .unwrap_or_default();
+
+        let grouped = proc_snap
+            .map(|p| group_heavy_processes(&p, total_ram_gb, &last_bps))
+            .unwrap_or(GroupedProcessesSnapshot {
+                total_apps: 0,
+                total_processes: 0,
+                total_ram_gb,
+                apps: Vec::new(),
+            });
+
+        let network = net_snap.unwrap_or(NetworkSnapshot {
+            measurement_mode: "ESTIMATED_STANDARD".to_string(),
+            estats_tracked_connections: 0,
+            total_download_bps: 0,
+            total_upload_bps: 0,
+            total_received_bytes: 0,
+            total_transmitted_bytes: 0,
+            adapters: Vec::new(),
+            connections: Vec::new(),
+            app_usage: Vec::new(),
+            established_count: 0,
+            listening_count: 0,
+        });
+
+        (grouped, network, thermal_opt)
+    }
 }
 
 #[tauri::command]
@@ -133,8 +213,7 @@ pub async fn get_details_performance(
 ) -> Result<PerformanceSnapshot, String> {
     let inner = Arc::clone(&state.inner);
     let gpus = {
-        let state_ref = state.inner();
-        let inner_for_gpu = Arc::clone(&state_ref.inner);
+        let inner_for_gpu = Arc::clone(&state.inner);
         tokio::task::spawn_blocking(move || {
             let dummy = MonitorState {
                 inner: inner_for_gpu,
@@ -195,6 +274,42 @@ pub async fn get_details_processes(
 }
 
 #[tauri::command]
+pub async fn get_grouped_heavy_processes(
+    state: State<'_, MonitorState>,
+) -> Result<GroupedProcessesSnapshot, String> {
+    let inner = Arc::clone(&state.inner);
+    tokio::task::spawn_blocking(move || {
+        let net_counts = count_connections_by_pid();
+        let mut guard = inner
+            .lock()
+            .map_err(|_| "MonitorState lock poisoned".to_string())?;
+        let mut sys = guard
+            .sys
+            .take()
+            .or_else(|| System::new().ok())
+            .ok_or_else(|| "Gagal inisialisasi sysinfo System".to_string())?;
+        let mut last = guard.last_proc_refresh;
+        let proc_snap = collect_processes(&mut sys, &mut last, &net_counts);
+        guard.last_proc_refresh = last;
+        guard.sys = Some(sys);
+
+        let app_net = guard.net_tracker.last_app_bps.clone();
+        let (_, total_ram_bytes) = read_physical_memory_bytes();
+        let total_ram_gb = ((total_ram_bytes as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
+        Ok(group_heavy_processes(&proc_snap, total_ram_gb, &app_net))
+    })
+    .await
+    .map_err(|e| format!("Grouped processes task error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn run_safe_ram_trim() -> Result<RamTrimResult, String> {
+    tokio::task::spawn_blocking(run_safe_ram_trim_impl)
+        .await
+        .map_err(|e| format!("RAM trim task error: {e}"))?
+}
+
+#[tauri::command]
 pub async fn get_details_network(
     state: State<'_, MonitorState>,
 ) -> Result<NetworkSnapshot, String> {
@@ -214,14 +329,38 @@ pub async fn get_details_network(
             .or_else(|| System::new().ok())
             .ok_or_else(|| "Gagal inisialisasi sysinfo System".to_string())?;
         let mut last = guard.last_net_refresh;
-        let snap = collect_network(&mut networks, &mut last, &sys);
+        let mut tracker = std::mem::take(&mut guard.net_tracker);
+        let snap = collect_network(&mut networks, &mut last, &sys, &mut tracker);
         guard.last_net_refresh = last;
         guard.networks = Some(networks);
         guard.sys = Some(sys);
+        guard.net_tracker = tracker;
         Ok(snap)
     })
     .await
     .map_err(|e| format!("Network task error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_app_network_leaderboard(
+    state: State<'_, MonitorState>,
+) -> Result<AppNetworkLeaderboard, String> {
+    let snap = get_details_network(state).await?;
+    Ok(AppNetworkLeaderboard {
+        measurement_mode: snap.measurement_mode,
+        estats_tracked_connections: snap.estats_tracked_connections,
+        total_download_bps: snap.total_download_bps,
+        total_upload_bps: snap.total_upload_bps,
+        apps: snap.app_usage,
+    })
+}
+
+#[tauri::command]
+pub async fn get_sensor_diagnostics(
+    state: State<'_, MonitorState>,
+) -> Result<Vec<SensorSourceDiagnostic>, String> {
+    let snap = get_details_thermal(state, Some(false)).await?;
+    Ok(build_sensor_diagnostics(&snap))
 }
 
 #[tauri::command]

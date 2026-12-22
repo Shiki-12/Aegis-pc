@@ -1,0 +1,439 @@
+import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AppNetworkLeaderboard,
+  GlassTheme,
+  GroupedProcessesSnapshot,
+  PillConfig,
+  PillMetricSlot,
+  RamTrimResult,
+  ThermalSnapshot,
+} from "../types/agent";
+import {
+  buildBrowserGroupedProcessesFallback,
+  buildBrowserNetworkLeaderboardFallback,
+  buildBrowserRamTrimFallback,
+} from "../services/monitorFallbacks";
+import { PillCollapsedBar } from "./PillCollapsedBar";
+import { PillExpandedPanel, type PillTab } from "./PillExpandedPanel";
+import "../App.css";
+
+interface RustLiveTelemetry {
+  cpuPercent: number;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  ramPercent: number;
+  diskFreeGb: number;
+  healthScore: number;
+}
+
+const STORAGE_APPEARANCE_KEY = "aegis.appearance.v2";
+const STORAGE_PILL_KEY = "aegis.pill.v1";
+
+const DEFAULT_PILL_CONFIG: PillConfig = {
+  enabled: true,
+  anchor: "top-center",
+  slots: ["clock", "cpu", "ram"],
+  autoCollapse: true,
+  autoHideFullscreen: true,
+  lastX: null,
+  lastY: null,
+};
+
+function isTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function readStoredTheme(): GlassTheme {
+  if (typeof window === "undefined") return "dark";
+  try {
+    const raw = window.localStorage.getItem(STORAGE_APPEARANCE_KEY);
+    if (!raw) return "dark";
+    const parsed = JSON.parse(raw) as { glassTheme?: string };
+    return parsed.glassTheme === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+function readStoredPillConfig(): PillConfig {
+  if (typeof window === "undefined") return DEFAULT_PILL_CONFIG;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_PILL_KEY);
+    if (!raw) return DEFAULT_PILL_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<PillConfig>;
+    return {
+      ...DEFAULT_PILL_CONFIG,
+      ...parsed,
+      slots:
+        Array.isArray(parsed.slots) && parsed.slots.length > 0
+          ? (parsed.slots.slice(0, 4) as PillMetricSlot[])
+          : DEFAULT_PILL_CONFIG.slots,
+    };
+  } catch {
+    return DEFAULT_PILL_CONFIG;
+  }
+}
+
+function computeCollapsedSize(slots: PillMetricSlot[], awaitingApproval: boolean) {
+  let w = 48; // padding + shield handle
+  for (const s of slots) {
+    if (s === "clock") w += 60;
+    else if (s === "cpu") w += 72;
+    else if (s === "ram") w += 72;
+    else if (s === "network") w += 68;
+    else if (s === "thermal") w += 46;
+  }
+  w += Math.max(0, slots.length - 1) * 16;
+  if (awaitingApproval) w += 54;
+  return { width: Math.max(168, Math.min(430, w)), height: 42 };
+}
+
+function formatClock(d: Date): string {
+  return d.toLocaleTimeString("id-ID", {
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function formatDateShort(d: Date): string {
+  return d.toLocaleDateString("id-ID", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+  });
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class PillErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { hasError: false, message: "" };
+
+  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error("[FloatingPill] Render error:", error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="aegis-pill-dark flex h-[42px] w-full items-center justify-center rounded-full px-3 text-[11px] font-medium text-rose-300">
+          HUD error: {this.state.message || "unknown"}
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export function FloatingPillApp() {
+  return (
+    <PillErrorBoundary>
+      <FloatingPillInner />
+    </PillErrorBoundary>
+  );
+}
+
+function FloatingPillInner() {
+  const tauri = isTauri();
+  const [glassTheme, setGlassTheme] = useState<GlassTheme>(() => readStoredTheme());
+  const [pillConfig, setPillConfig] = useState<PillConfig>(() => readStoredPillConfig());
+  const [expanded, setExpanded] = useState(false);
+  const [customizing, setCustomizing] = useState(false);
+  const [activeTab, setActiveTab] = useState<PillTab>("system");
+  const [now, setNow] = useState(() => new Date());
+
+  const [telemetry, setTelemetry] = useState<RustLiveTelemetry>({
+    cpuPercent: 18,
+    ramUsedGb: 8.6,
+    ramTotalGb: 16,
+    ramPercent: 54,
+    diskFreeGb: 54.2,
+    healthScore: 88,
+  });
+  const [networkData, setNetworkData] = useState<AppNetworkLeaderboard | null>(null);
+  const [groupedApps, setGroupedApps] = useState<GroupedProcessesSnapshot | null>(null);
+  const [thermal, setThermal] = useState<ThermalSnapshot | null>(null);
+  const [awaitingApproval, setAwaitingApproval] = useState(false);
+  const [trimBusy, setTrimBusy] = useState(false);
+  const [trimToast, setTrimToast] = useState<string | null>(null);
+
+  const expandGuardUntil = useRef(0);
+  const isDark = glassTheme === "dark";
+
+  // Keep local JS clock ticking every second (zero IPC)
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Ensure pure transparent html/body/root for the pill window
+  useEffect(() => {
+    document.documentElement.classList.add("aegis-pill-root");
+    document.body.style.background = "transparent";
+  }, []);
+
+  // Sync window size cleanly when collapsed/expanded or slots change
+  const resizeWindow = useCallback(
+    async (nextExpanded: boolean, slots: PillMetricSlot[], hasAlert: boolean) => {
+      if (!tauri) return;
+      const target = nextExpanded
+        ? { width: 376, height: 324 }
+        : computeCollapsedSize(slots, hasAlert);
+      try {
+        await invoke("set_pill_expanded", {
+          expanded: nextExpanded,
+          width: target.width,
+          height: target.height,
+        });
+      } catch {
+        // Ignore gracefully in preview
+      }
+    },
+    [tauri],
+  );
+
+  useEffect(() => {
+    void resizeWindow(expanded, pillConfig.slots, awaitingApproval);
+  }, [awaitingApproval, expanded, pillConfig.slots, resizeWindow]);
+
+  const handleExpand = () => {
+    expandGuardUntil.current = Date.now() + 260;
+    setExpanded(true);
+  };
+
+  const handleCollapse = useCallback(() => {
+    setCustomizing(false);
+    setExpanded(false);
+  }, []);
+
+  // Listen to Tauri cross-window events (theme, config, blur auto-collapse, agent state)
+  useEffect(() => {
+    if (!tauri) return;
+    const unlisteners: UnlistenFn[] = [];
+
+    void (async () => {
+      try {
+        const cfg = await invoke<PillConfig>("get_pill_config");
+        setPillConfig(cfg);
+      } catch {
+        // keep stored config
+      }
+
+      unlisteners.push(
+        await listen("aegis://pill-blur", () => {
+          if (Date.now() < expandGuardUntil.current) return;
+          setCustomizing(false);
+          setExpanded(false);
+        }),
+      );
+
+      unlisteners.push(
+        await listen<{ glassTheme?: GlassTheme }>("aegis://appearance-changed", (ev) => {
+          if (ev.payload?.glassTheme === "light" || ev.payload?.glassTheme === "dark") {
+            setGlassTheme(ev.payload.glassTheme);
+          }
+        }),
+      );
+
+      unlisteners.push(
+        await listen<PillConfig>("aegis://pill-config-changed", (ev) => {
+          if (ev.payload) {
+            setPillConfig(ev.payload);
+            window.localStorage.setItem(STORAGE_PILL_KEY, JSON.stringify(ev.payload));
+          }
+        }),
+      );
+
+      unlisteners.push(
+        await listen<{ agentState?: string }>("aegis://agent-state-changed", (ev) => {
+          setAwaitingApproval(ev.payload?.agentState === "AWAITING_HUMAN_APPROVAL");
+        }),
+      );
+    })();
+
+    return () => {
+      unlisteners.forEach((fn) => fn());
+    };
+  }, [tauri]);
+
+  // Smart polling with in-flight guard so IPC requests never overlap/stack:
+  useEffect(() => {
+    let cancelled = false;
+    let inFlight = false;
+    const needNetSlot = !expanded && pillConfig.slots.includes("network");
+    const needTempSlot = !expanded && pillConfig.slots.includes("thermal");
+
+    const fetchTick = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        if (tauri) {
+          try {
+            const live = await invoke<RustLiveTelemetry>("get_live_telemetry");
+            if (!cancelled) setTelemetry(live);
+          } catch (err) {
+            console.error("[FloatingPill] get_live_telemetry failed:", err);
+          }
+
+          if (needNetSlot || (expanded && activeTab === "network")) {
+            try {
+              const net = await invoke<AppNetworkLeaderboard>("get_app_network_leaderboard");
+              if (!cancelled) setNetworkData(net);
+            } catch (err) {
+              console.error("[FloatingPill] get_app_network_leaderboard failed:", err);
+            }
+          }
+
+          if (needTempSlot || (expanded && activeTab === "system")) {
+            try {
+              const th = await invoke<ThermalSnapshot>("get_details_thermal", {
+                forceRefresh: false,
+              });
+              if (!cancelled) setThermal(th);
+            } catch (err) {
+              console.error("[FloatingPill] get_details_thermal failed:", err);
+            }
+          }
+
+          if (expanded && activeTab === "apps") {
+            try {
+              const apps = await invoke<GroupedProcessesSnapshot>("get_grouped_heavy_processes");
+              if (!cancelled) setGroupedApps(apps);
+            } catch (err) {
+              console.error("[FloatingPill] get_grouped_heavy_processes failed:", err);
+            }
+          }
+        } else {
+          if (needNetSlot || (expanded && activeTab === "network")) {
+            setNetworkData(buildBrowserNetworkLeaderboardFallback());
+          }
+          if (expanded && activeTab === "apps") {
+            setGroupedApps(buildBrowserGroupedProcessesFallback());
+          }
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void fetchTick();
+    const timer = window.setInterval(() => void fetchTick(), 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeTab, expanded, pillConfig.slots, tauri]);
+
+  const handleConfigChange = async (next: PillConfig) => {
+    setPillConfig(next);
+    window.localStorage.setItem(STORAGE_PILL_KEY, JSON.stringify(next));
+    if (tauri) {
+      try {
+        await invoke("update_pill_config", { config: next });
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handleFocusBoost = async () => {
+    setTrimBusy(true);
+    try {
+      const res = tauri
+        ? await invoke<RamTrimResult>("run_safe_ram_trim")
+        : buildBrowserRamTrimFallback();
+      const label =
+        res.freedMb >= 10
+          ? `+${Math.round(res.freedMb)} MB bebas`
+          : `RAM sudah optimal`;
+      setTrimToast(label);
+      window.setTimeout(() => setTrimToast(null), 3200);
+    } catch {
+      setTrimToast("Focus Boost gagal");
+      window.setTimeout(() => setTrimToast(null), 2800);
+    } finally {
+      setTrimBusy(false);
+    }
+  };
+
+  const handleOpenMainTab = (tab: string, subTab?: string) => {
+    handleCollapse();
+    if (tauri) {
+      void invoke("open_main_window_to_tab", { tab, subTab: subTab ?? null });
+    }
+  };
+
+  const clockText = formatClock(now);
+  const dateText = formatDateShort(now);
+  const downloadMbps = networkData
+    ? ((networkData.totalDownloadBps * 8) / 1_000_000)
+    : null;
+  const primaryTempC = thermal?.cpuTempC ?? thermal?.gpuTempC ?? thermal?.diskTempC ?? null;
+  const primaryTempStatus =
+    primaryTempC === null
+      ? "Standby"
+      : primaryTempC >= 82
+        ? "Panas"
+        : primaryTempC >= 68
+          ? "Hangat"
+          : "Normal";
+
+  return (
+    <div className="flex h-screen w-screen items-start justify-center overflow-hidden bg-transparent p-[2px]">
+      {expanded ? (
+        <PillExpandedPanel
+          isDark={isDark}
+          clockText={clockText}
+          dateText={dateText}
+          healthScore={telemetry.healthScore}
+          cpuPercent={telemetry.cpuPercent}
+          ramPercent={telemetry.ramPercent}
+          ramUsedGb={telemetry.ramUsedGb}
+          ramTotalGb={telemetry.ramTotalGb}
+          diskFreeGb={telemetry.diskFreeGb}
+          tempC={primaryTempC}
+          tempStatus={primaryTempStatus}
+          awaitingApproval={awaitingApproval}
+          activeTab={activeTab}
+          customizing={customizing}
+          pillConfig={pillConfig}
+          networkData={networkData}
+          activeAdapterName={networkData ? "Wi-Fi / LAN" : null}
+          groupedApps={groupedApps}
+          trimBusy={trimBusy}
+          trimToast={trimToast}
+          onSelectTab={setActiveTab}
+          onToggleCustomize={() => setCustomizing((c) => !c)}
+          onChangeConfig={(cfg) => void handleConfigChange(cfg)}
+          onCollapse={handleCollapse}
+          onFocusBoost={() => void handleFocusBoost()}
+          onOpenMainTab={handleOpenMainTab}
+        />
+      ) : (
+        <PillCollapsedBar
+          isDark={isDark}
+          slots={pillConfig.slots}
+          clockText={clockText}
+          cpuPercent={telemetry.cpuPercent}
+          ramPercent={telemetry.ramPercent}
+          downloadMbps={downloadMbps}
+          tempC={primaryTempC}
+          awaitingApproval={awaitingApproval}
+          onExpand={handleExpand}
+        />
+      )}
+    </div>
+  );
+}

@@ -10,6 +10,7 @@ pub struct PrivilegeStatus {
     pub os_version: String,
     pub computer_name_masked: String,
     pub supports_native_mica: bool,
+    pub is_windows_11: bool,
 }
 
 #[cfg(target_os = "windows")]
@@ -58,11 +59,13 @@ pub fn collect_privilege_status() -> PrivilegeStatus {
     let os_name =
         sysinfo::System::long_os_version().unwrap_or_else(|_| "Windows 10/11".to_string());
 
+    let win11 = is_windows_11();
     PrivilegeStatus {
         is_admin: is_current_process_elevated(),
         os_version: os_name,
         computer_name_masked: mask_computer_name(&raw_host),
-        supports_native_mica: is_windows_11(),
+        supports_native_mica: win11,
+        is_windows_11: win11,
     }
 }
 
@@ -77,13 +80,20 @@ pub fn launch_elevated_instance() -> Result<(), String> {
     let mut wide_path: Vec<u16> = exe_path.as_os_str().encode_wide().collect();
     wide_path.push(0);
 
-    // SAFETY: `wide_path` is null-terminated UTF-16 and lives for the duration of `ShellExecuteW`.
+    // Pass `--elevated-handover` so the newly elevated instance waits briefly for this
+    // process to exit before acquiring the single-instance mutex.
+    let mut wide_args: Vec<u16> = std::ffi::OsStr::new("--elevated-handover")
+        .encode_wide()
+        .collect();
+    wide_args.push(0);
+
+    // SAFETY: `wide_path` and `wide_args` are null-terminated UTF-16 and live across the call.
     let instance = unsafe {
         ShellExecuteW(
             None,
             w!("runas"),
             PCWSTR(wide_path.as_ptr()),
-            PCWSTR::null(),
+            PCWSTR(wide_args.as_ptr()),
             PCWSTR::null(),
             SW_SHOWNORMAL,
         )

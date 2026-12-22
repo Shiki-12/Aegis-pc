@@ -241,19 +241,24 @@ pub fn probe_gpus_blocking() -> Vec<GpuDeviceInfo> {
 }
 
 fn query_nvidia_smi() -> Vec<GpuDeviceInfo> {
-    let Ok(output) = super::hidden_command("nvidia-smi")
-        .args([
-            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,fan.speed,power.draw",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-    else {
-        return Vec::new();
+    let args = [
+        "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,fan.speed,power.draw",
+        "--format=csv,noheader,nounits",
+    ];
+    let primary = super::hidden_command("nvidia-smi").args(args).output();
+    let output = match primary {
+        Ok(out) if out.status.success() => out,
+        _ => {
+            let fallback_path = r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe";
+            if !std::path::Path::new(fallback_path).exists() {
+                return Vec::new();
+            }
+            match super::hidden_command(fallback_path).args(args).output() {
+                Ok(out) if out.status.success() => out,
+                _ => return Vec::new(),
+            }
+        }
     };
-
-    if !output.status.success() {
-        return Vec::new();
-    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     stdout

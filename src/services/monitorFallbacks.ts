@@ -1,7 +1,11 @@
 import type {
+  AppNetworkLeaderboard,
+  GroupedProcessesSnapshot,
   NetworkSnapshot,
   PerformanceSnapshot,
   ProcessesSnapshot,
+  RamTrimResult,
+  RemoteMonitorStatus,
   StartupServicesSnapshot,
   ThermalSnapshot,
 } from "../types/agent";
@@ -128,9 +132,11 @@ export function buildBrowserProcessesFallback(): ProcessesSnapshot {
 }
 
 export function buildBrowserNetworkFallback(): NetworkSnapshot {
+  const leaderboard = buildBrowserNetworkLeaderboardFallback();
   return {
-    totalDownloadBps: 185_000,
-    totalUploadBps: 24_500,
+    measurementMode: leaderboard.measurementMode,
+    totalDownloadBps: leaderboard.totalDownloadBps,
+    totalUploadBps: leaderboard.totalUploadBps,
     totalReceivedBytes: 1_240_000_000,
     totalTransmittedBytes: 310_000_000,
     adapters: [
@@ -138,8 +144,8 @@ export function buildBrowserNetworkFallback(): NetworkSnapshot {
         name: "Wi-Fi",
         ipv4List: ["192.168.1.24"],
         macAddress: "00:1A:2B:3C:4D:5E",
-        downloadBps: 185_000,
-        uploadBps: 24_500,
+        downloadBps: leaderboard.totalDownloadBps,
+        uploadBps: leaderboard.totalUploadBps,
         totalReceivedBytes: 1_240_000_000,
         totalTransmittedBytes: 310_000_000,
         isActive: true,
@@ -169,8 +175,204 @@ export function buildBrowserNetworkFallback(): NetworkSnapshot {
         serviceHint: "Server Pengembangan Lokal",
       },
     ],
+    appUsage: leaderboard.apps,
     establishedCount: 1,
     listeningCount: 1,
+  };
+}
+
+export function buildBrowserNetworkLeaderboardFallback(): AppNetworkLeaderboard {
+  return {
+    measurementMode: "ESTIMATED_STANDARD",
+    totalDownloadBps: 2_312_500,
+    totalUploadBps: 312_500,
+    apps: [
+      {
+        appKey: "chrome.exe",
+        friendlyName: "Google Chrome",
+        processName: "chrome.exe",
+        processCount: 14,
+        downloadBps: 1_750_000,
+        uploadBps: 162_500,
+        totalBps: 1_912_500,
+        downloadMbps: 14.0,
+        uploadMbps: 1.3,
+        sessionTotalMb: 284.6,
+        activeConnections: 9,
+        sharePercent: 72.9,
+        categoryLabel: "Browser",
+        plainStatus: "Sedang mengunduh cepat",
+      },
+      {
+        appKey: "discord.exe",
+        friendlyName: "Discord",
+        processName: "Discord.exe",
+        processCount: 5,
+        downloadBps: 312_500,
+        uploadBps: 112_500,
+        totalBps: 425_000,
+        downloadMbps: 2.5,
+        uploadMbps: 0.9,
+        sessionTotalMb: 92.4,
+        activeConnections: 4,
+        sharePercent: 16.2,
+        categoryLabel: "Komunikasi",
+        plainStatus: "Streaming / panggilan aktif",
+      },
+      {
+        appKey: "spotify.exe",
+        friendlyName: "Spotify",
+        processName: "Spotify.exe",
+        processCount: 4,
+        downloadBps: 187_500,
+        uploadBps: 12_500,
+        totalBps: 200_000,
+        downloadMbps: 1.5,
+        uploadMbps: 0.1,
+        sessionTotalMb: 51.2,
+        activeConnections: 3,
+        sharePercent: 7.6,
+        categoryLabel: "Hiburan",
+        plainStatus: "Sinkronisasi latar belakang",
+      },
+      {
+        appKey: "code.exe",
+        friendlyName: "Visual Studio Code",
+        processName: "Code.exe",
+        processCount: 6,
+        downloadBps: 62_500,
+        uploadBps: 25_000,
+        totalBps: 87_500,
+        downloadMbps: 0.5,
+        uploadMbps: 0.2,
+        sessionTotalMb: 18.7,
+        activeConnections: 2,
+        sharePercent: 3.3,
+        categoryLabel: "Pengembangan",
+        plainStatus: "Siaga",
+      },
+    ],
+  };
+}
+
+export function buildBrowserGroupedProcessesFallback(): GroupedProcessesSnapshot {
+  const flat = buildBrowserProcessesFallback().processes;
+  return {
+    totalApps: 4,
+    totalProcesses: 26,
+    totalRamGb: 16.0,
+    apps: [
+      {
+        appKey: "chrome.exe",
+        friendlyName: "Google Chrome",
+        processName: "chrome.exe",
+        plainDescription: "Browser web — tiap tab dan ekstensi membuka proses terpisah.",
+        processCount: 14,
+        pids: [4120, 4128, 4192],
+        totalRamMb: 2840.5,
+        ramSharePercent: 17.3,
+        totalCpuPercent: 8.4,
+        diskIoBps: 168_000,
+        networkBps: 1_912_500,
+        activeConnections: 9,
+        isProtected: false,
+        severity: "HEAVY",
+        impactScore: 52.4,
+        plainImpactLabel: "Menyedot 17% RAM (14 tab/proses)",
+        children: [flat[0]],
+      },
+      {
+        appKey: "code.exe",
+        friendlyName: "Visual Studio Code",
+        processName: "Code.exe",
+        plainDescription: "Editor kode dan workspace pengembangan perangkat lunak.",
+        processCount: 6,
+        pids: [8820, 8844],
+        totalRamMb: 1420.0,
+        ramSharePercent: 8.7,
+        totalCpuPercent: 4.1,
+        diskIoBps: 51_200,
+        networkBps: 87_500,
+        activeConnections: 2,
+        isProtected: false,
+        severity: "MODERATE",
+        impactScore: 24.8,
+        plainImpactLabel: "Menyedot 9% RAM (6 proses)",
+        children: [flat[1]],
+      },
+      {
+        appKey: "spotify.exe",
+        friendlyName: "Spotify",
+        processName: "Spotify.exe",
+        plainDescription: "Pemutar musik streaming (sering menyala otomatis saat startup).",
+        processCount: 4,
+        pids: [9310],
+        totalRamMb: 480.2,
+        ramSharePercent: 2.9,
+        totalCpuPercent: 1.2,
+        diskIoBps: 5_200,
+        networkBps: 200_000,
+        activeConnections: 3,
+        isProtected: false,
+        severity: "LIGHT",
+        impactScore: 8.6,
+        plainImpactLabel: "Menyedot 3% RAM (4 proses)",
+        children: [flat[2]],
+      },
+      {
+        appKey: "explorer.exe",
+        friendlyName: "Windows Explorer",
+        processName: "explorer.exe",
+        plainDescription: "Antarmuka Desktop, Taskbar, dan pengelola berkas Windows (Protected).",
+        processCount: 1,
+        pids: [1120],
+        totalRamMb: 188.5,
+        ramSharePercent: 1.1,
+        totalCpuPercent: 0.4,
+        diskIoBps: 0,
+        networkBps: 0,
+        activeConnections: 0,
+        isProtected: true,
+        severity: "LIGHT",
+        impactScore: 2.1,
+        plainImpactLabel: "Proses inti Windows (Protected)",
+        children: [flat[3]],
+      },
+    ],
+  };
+}
+
+export function buildBrowserRamTrimFallback(): RamTrimResult {
+  return {
+    trimmedProcesses: 18,
+    ramBeforeGb: 9.8,
+    ramAfterGb: 9.1,
+    freedMb: 642.5,
+  };
+}
+
+export function buildBrowserRemoteStatusFallback(
+  running = false,
+  tunnel = false,
+): RemoteMonitorStatus {
+  const pin = "482910";
+  const token = "preview-session-token";
+  return {
+    running,
+    port: 19420,
+    pin,
+    token,
+    localUrl: running ? "http://192.168.1.24:19420" : null,
+    localUrlWithToken: running ? `http://192.168.1.24:19420/?token=${token}` : null,
+    tailscaleUrl: running ? "http://100.88.14.22:19420" : null,
+    publicUrl: running && tunnel ? "https://aegis-preview.trycloudflare.com" : null,
+    publicUrlWithToken:
+      running && tunnel ? `https://aegis-preview.trycloudflare.com/?token=${token}` : null,
+    tunnelState: running ? (tunnel ? "CONNECTED" : "OFF") : "OFF",
+    cloudflaredInstalled: true,
+    connectedClients: running ? 1 : 0,
+    remoteControlEnabled: true,
+    recentActions: [],
   };
 }
 

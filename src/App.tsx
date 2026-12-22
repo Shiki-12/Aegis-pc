@@ -1,11 +1,15 @@
 import { useEffect, useState } from "react";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { X } from "lucide-react";
 import { ActionPlanConsole } from "./components/ActionPlanConsole";
+import { AdminOnboardingModal } from "./components/AdminOnboardingModal";
 import { AgentActivityPill } from "./components/AgentActivityPill";
 import { CommandPalette } from "./components/CommandPalette";
 import { DetailsView } from "./components/DetailsView";
 import { ExecutionTrace } from "./components/ExecutionTrace";
 import { HealthDashboard } from "./components/HealthDashboard";
+import { RemoteMonitorView } from "./components/RemoteMonitorView";
 import { RollbackHistory } from "./components/RollbackHistory";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
@@ -14,16 +18,60 @@ import { aegisBridge } from "./services/aegisBridge";
 import type {
   ActiveView,
   AegisStoreSnapshot,
+  AutoStartStatus,
+  DetailsSubTab,
   DiagnosticTriggerContext,
+  PillConfig,
+  RemoteActionLog,
+  RemoteMonitorStatus,
   SimulationScenarioId,
 } from "./types/agent";
 import "./App.css";
 
+const KEY_ADMIN_PROMPT_HANDLED = "aegis_admin_prompt_handled";
+const KEY_PENDING_ADMIN_AUTOSTART = "pending_enable_admin_autostart";
+
+const INITIAL_AUTOSTART_STATUS: AutoStartStatus = {
+  enabled: false,
+  runAsAdmin: false,
+  startMinimized: true,
+  exePath: "",
+  needsAdminToConfigure: true,
+  taskMatchesCurrentExe: true,
+};
+
+const INITIAL_REMOTE_STATUS: RemoteMonitorStatus = {
+  running: false,
+  port: 19420,
+  pin: "000000",
+  token: "",
+  localUrl: null,
+  localUrlWithToken: null,
+  tailscaleUrl: null,
+  publicUrl: null,
+  publicUrlWithToken: null,
+  tunnelState: "OFF",
+  cloudflaredInstalled: false,
+  connectedClients: 0,
+  remoteControlEnabled: true,
+  recentActions: [],
+};
+
 function App() {
   const [snapshot, setSnapshot] = useState<AegisStoreSnapshot>(() => aegisBridge.getSnapshot());
   const [activeView, setActiveView] = useState<ActiveView>("health");
+  const [detailsSubTab, setDetailsSubTab] = useState<DetailsSubTab>("performance");
+  const [remoteStatus, setRemoteStatus] = useState<RemoteMonitorStatus>(INITIAL_REMOTE_STATUS);
+  const [autostartStatus, setAutostartStatus] =
+    useState<AutoStartStatus>(INITIAL_AUTOSTART_STATUS);
+  const [adminPromptOpen, setAdminPromptOpen] = useState<boolean>(false);
+  const [pillOpen, setPillOpen] = useState<boolean>(false);
+  const [pillConfig, setPillConfig] = useState<PillConfig>(() =>
+    aegisBridge.getStoredPillConfig(),
+  );
   const [traceDrawerOpen, setTraceDrawerOpen] = useState<boolean>(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState<boolean>(false);
+  const [isMaximized, setIsMaximized] = useState<boolean>(false);
 
   useEffect(() => {
     const unsubscribe = aegisBridge.subscribe(setSnapshot);
@@ -39,6 +87,102 @@ function App() {
         unlistenRuntime = fn;
       });
 
+    void aegisBridge
+      .getRemoteMonitorStatus()
+      .then((st) => setRemoteStatus(st))
+      .catch(() => {});
+
+    void aegisBridge.getPillStatus().then(setPillOpen);
+    void aegisBridge.getAutostartStatus().then(setAutostartStatus).catch(() => {});
+
+    // Sync stored pill config into Rust backend on startup
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      void aegisBridge.updatePillConfig(aegisBridge.getStoredPillConfig()).catch(() => {});
+    }
+
+    const pillUnlisteners: UnlistenFn[] = [];
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      const appWin = getCurrentWindow();
+      void appWin
+        .isMaximized()
+        .then(setIsMaximized)
+        .catch(() => {});
+      void appWin
+        .onResized(() => {
+          void appWin
+            .isMaximized()
+            .then(setIsMaximized)
+            .catch(() => {});
+        })
+        .then((fn) => pillUnlisteners.push(fn))
+        .catch(() => {});
+
+      void (async () => {
+        pillUnlisteners.push(
+          await listen<boolean>("aegis://pill-state-changed", (ev) => {
+            setPillOpen(Boolean(ev.payload));
+          }),
+        );
+        pillUnlisteners.push(
+          await listen<PillConfig>("aegis://pill-config-changed", (ev) => {
+            if (ev.payload) {
+              setPillConfig(ev.payload);
+              window.localStorage.setItem("aegis.pill.v1", JSON.stringify(ev.payload));
+            }
+          }),
+        );
+        pillUnlisteners.push(
+          await listen("aegis://remote-trigger-audit", () => {
+            setTraceDrawerOpen(true);
+            setActiveView("plan");
+            void aegisBridge.runDeepAudit();
+          }),
+        );
+        pillUnlisteners.push(
+          await listen<RemoteActionLog>("aegis://remote-action-log", (ev) => {
+            if (!ev.payload) return;
+            setRemoteStatus((prev) => ({
+              ...prev,
+              recentActions: [ev.payload, ...prev.recentActions].slice(0, 20),
+            }));
+          }),
+        );
+        pillUnlisteners.push(
+          await listen<{ tab: string; subTab?: string | null }>(
+            "aegis://navigate-tab",
+            (ev) => {
+              const { tab, subTab } = ev.payload;
+              if (tab === "deep-audit") {
+                setTraceDrawerOpen(true);
+                setActiveView("plan");
+                void aegisBridge.runDeepAudit();
+              } else if (tab === "details") {
+                if (
+                  subTab === "performance" ||
+                  subTab === "processes" ||
+                  subTab === "network" ||
+                  subTab === "startup" ||
+                  subTab === "thermal"
+                ) {
+                  setDetailsSubTab(subTab);
+                }
+                setActiveView("details");
+              } else if (
+                tab === "health" ||
+                tab === "plan" ||
+                tab === "trace" ||
+                tab === "rollback" ||
+                tab === "remote" ||
+                tab === "settings"
+              ) {
+                setActiveView(tab);
+              }
+            },
+          ),
+        );
+      })();
+    }
+
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -51,8 +195,66 @@ function App() {
       unsubscribe();
       window.removeEventListener("keydown", handleGlobalKeyDown);
       if (unlistenRuntime) unlistenRuntime();
+      pillUnlisteners.forEach((fn) => fn());
     };
   }, []);
+
+  // One-time Administrator Onboarding Modal & pending Admin Auto-Start handover
+  useEffect(() => {
+    if (!snapshot.isTauriRuntime) return;
+    if (snapshot.privilege.isAdmin) {
+      window.localStorage.setItem(KEY_ADMIN_PROMPT_HANDLED, "true");
+      if (window.localStorage.getItem(KEY_PENDING_ADMIN_AUTOSTART) === "true") {
+        window.localStorage.removeItem(KEY_PENDING_ADMIN_AUTOSTART);
+        void aegisBridge
+          .setAutostart(true, true, true)
+          .then(setAutostartStatus)
+          .catch((err) => console.error("[App] pending admin autostart failed:", err));
+      }
+      return;
+    }
+
+    if (window.localStorage.getItem(KEY_ADMIN_PROMPT_HANDLED) === "true") return;
+    const timer = window.setTimeout(() => {
+      // Confirm real privilege status before displaying modal once
+      if (!aegisBridge.getSnapshot().privilege.isAdmin) {
+        setAdminPromptOpen(true);
+      }
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [snapshot.isTauriRuntime, snapshot.privilege.isAdmin]);
+
+  // Lightweight status poll with in-flight guard ONLY while Remote Monitor is active or user is viewing Remote tab
+  useEffect(() => {
+    if (!remoteStatus.running && activeView !== "remote") return;
+    let cancelled = false;
+    let inFlight = false;
+    const poll = () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      void aegisBridge
+        .getRemoteMonitorStatus()
+        .then((st) => {
+          if (!cancelled) setRemoteStatus(st);
+        })
+        .catch((err) => {
+          console.error("[App] getRemoteMonitorStatus failed:", err);
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    const timer = window.setInterval(poll, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeView, remoteStatus.running]);
+
+  const handleOpenDetails = (subTab?: DetailsSubTab) => {
+    if (subTab) setDetailsSubTab(subTab);
+    setActiveView("details");
+  };
 
   const handleTriggerScenario = (scenarioId: SimulationScenarioId) => {
     setTraceDrawerOpen(true);
@@ -64,6 +266,41 @@ function App() {
     setTraceDrawerOpen(true);
     setActiveView("plan");
     void aegisBridge.runDeepAudit();
+  };
+
+  const handleChangeAutostart = (
+    enabled: boolean,
+    runAsAdmin: boolean,
+    startMinimized: boolean,
+  ) => {
+    void aegisBridge
+      .setAutostart(enabled, runAsAdmin, startMinimized)
+      .then(setAutostartStatus)
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        aegisBridge.reportBanner(msg);
+      });
+  };
+
+  const handleElevateAndEnableAdminAutostart = () => {
+    window.localStorage.setItem(KEY_PENDING_ADMIN_AUTOSTART, "true");
+    window.localStorage.setItem(KEY_ADMIN_PROMPT_HANDLED, "true");
+    void aegisBridge.restartAsAdmin();
+  };
+
+  const handleTogglePill = (explicit?: boolean) => {
+    void aegisBridge
+      .toggleFloatingPill(explicit)
+      .then((open) => setPillOpen(open))
+      .catch(async () => {
+        const actual = await aegisBridge.getPillStatus();
+        setPillOpen(actual);
+      });
+  };
+
+  const handleChangePillConfig = (next: PillConfig) => {
+    setPillConfig(next);
+    void aegisBridge.updatePillConfig(next).catch(() => {});
   };
 
   const handleToggleGlassTheme = () => {
@@ -80,20 +317,32 @@ function App() {
   const isWin10MicaAmbient =
     snapshot.appearance.material === "mica" && !snapshot.appearance.supportsNativeMica;
 
+  // Windows 10 HWND is strictly 90° rectangular; rounding outer CSS exposes white WebView corners.
+  const isWin11 = Boolean(
+    snapshot.appearance.isWindows11 ?? snapshot.privilege.isWindows11 ?? snapshot.appearance.supportsNativeMica,
+  );
+  const shellRadiusClass = isWin11 && !isMaximized ? "rounded-[16px]" : "rounded-none";
+
   return (
     <div
-      className={`aegis-shell flex h-screen w-screen flex-col overflow-hidden rounded-[24px] transition-colors duration-200 ${
+      className={`aegis-shell flex h-screen w-screen flex-col overflow-hidden transition-colors duration-200 ${shellRadiusClass} ${
         isWin10MicaAmbient ? "aegis-shell-mica-win10" : ""
       }`}
     >
       <TitleBar
+        activeView={activeView}
         agentState={snapshot.agentState}
         glassTheme={snapshot.appearance.glassTheme}
         simulationMode={snapshot.simulationMode}
         offlineMode={snapshot.offlineMode}
+        remoteRunning={remoteStatus.running}
+        remoteClients={remoteStatus.connectedClients}
+        pillOpen={pillOpen}
         traceOpen={traceDrawerOpen}
         traceCount={snapshot.traceEvents.length}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        onOpenRemote={() => setActiveView("remote")}
+        onTogglePill={() => handleTogglePill()}
         onToggleTheme={handleToggleGlassTheme}
         onToggleTraceDrawer={() => setTraceDrawerOpen((open) => !open)}
       />
@@ -130,12 +379,15 @@ function App() {
               onTriggerScenario={handleTriggerScenario}
               onOpenRollback={() => setActiveView("rollback")}
               onOpenActionPlan={() => setActiveView("plan")}
-              onOpenDetails={() => setActiveView("details")}
+              onOpenDetails={handleOpenDetails}
             />
           )}
 
           {activeView === "details" && (
-            <DetailsView onAnalyzeWithAI={handleAnalyzeFromDetails} />
+            <DetailsView
+              initialSubTab={detailsSubTab}
+              onAnalyzeWithAI={handleAnalyzeFromDetails}
+            />
           )}
 
           {activeView === "plan" && (
@@ -169,15 +421,29 @@ function App() {
             />
           )}
 
+          {activeView === "remote" && (
+            <RemoteMonitorView
+              status={remoteStatus}
+              onStatusChange={setRemoteStatus}
+            />
+          )}
+
           {activeView === "settings" && (
             <SettingsView
               appearance={snapshot.appearance}
               daemonSettings={snapshot.daemonSettings}
               privilege={snapshot.privilege}
+              autostart={autostartStatus}
+              pillOpen={pillOpen}
+              pillConfig={pillConfig}
               simulationMode={snapshot.simulationMode}
               offlineMode={snapshot.offlineMode}
               onChangeAppearance={(next) => void aegisBridge.setAppearance(next)}
               onChangeDaemonSettings={(next) => void aegisBridge.updateDaemonSettings(next)}
+              onChangeAutostart={handleChangeAutostart}
+              onElevateAndEnableAdminAutostart={handleElevateAndEnableAdminAutostart}
+              onTogglePill={(enabled) => handleTogglePill(enabled)}
+              onChangePillConfig={handleChangePillConfig}
               onRestartAsAdmin={() => void aegisBridge.restartAsAdmin()}
               onToggleSimulation={(enabled) => aegisBridge.setSimulationMode(enabled)}
               onTriggerScenario={handleTriggerScenario}
@@ -202,11 +468,27 @@ function App() {
         onOpenActionPlan={() => setActiveView("plan")}
       />
 
+      <AdminOnboardingModal
+        open={adminPromptOpen}
+        onAcceptAdmin={() => {
+          window.localStorage.setItem(KEY_ADMIN_PROMPT_HANDLED, "true");
+          setAdminPromptOpen(false);
+          void aegisBridge.restartAsAdmin();
+        }}
+        onContinueStandard={() => {
+          window.localStorage.setItem(KEY_ADMIN_PROMPT_HANDLED, "true");
+          setAdminPromptOpen(false);
+        }}
+      />
+
       <CommandPalette
         open={commandPaletteOpen}
         glassTheme={snapshot.appearance.glassTheme}
         onClose={() => setCommandPaletteOpen(false)}
         onNavigate={setActiveView}
+        onOpenDetailsSubTab={handleOpenDetails}
+        onRunFocusBoost={() => void aegisBridge.runSafeRamTrim()}
+        onTogglePill={() => handleTogglePill()}
         onRunDeepAudit={handleRunDeepAudit}
         onTriggerScenario={handleTriggerScenario}
         onToggleTheme={handleToggleGlassTheme}

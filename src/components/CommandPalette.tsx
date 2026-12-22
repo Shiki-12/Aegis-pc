@@ -7,14 +7,18 @@ import {
   Layers,
   ListChecks,
   Moon,
+  PictureInPicture2,
   Play,
   Search,
   Settings,
+  Smartphone,
   Sun,
   Terminal,
+  Zap,
 } from "lucide-react";
 import type {
   ActiveView,
+  DetailsSubTab,
   GlassTheme,
   SimulationScenarioId,
   WindowMaterial,
@@ -34,6 +38,9 @@ interface CommandPaletteProps {
   glassTheme: GlassTheme;
   onClose: () => void;
   onNavigate: (view: ActiveView) => void;
+  onOpenDetailsSubTab?: (subTab: DetailsSubTab) => void;
+  onRunFocusBoost?: () => void;
+  onTogglePill?: () => void;
   onRunDeepAudit: () => void;
   onTriggerScenario: (id: SimulationScenarioId) => void;
   onToggleTheme: () => void;
@@ -45,6 +52,9 @@ export function CommandPalette({
   glassTheme,
   onClose,
   onNavigate,
+  onOpenDetailsSubTab,
+  onRunFocusBoost,
+  onTogglePill,
   onRunDeepAudit,
   onTriggerScenario,
   onToggleTheme,
@@ -65,6 +75,22 @@ export function CommandPalette({
         action: onRunDeepAudit,
       },
       {
+        id: "focus-boost",
+        label: "Focus Boost (Bebaskan RAM Menganggur)",
+        section: "Aksi Cepat",
+        keywords: "focus boost ram trim free memory cepat ringan",
+        icon: Zap,
+        action: () => onRunFocusBoost?.(),
+      },
+      {
+        id: "toggle-pill",
+        label: "Toggle Floating Pill (Dynamic HUD)",
+        section: "Aksi Cepat",
+        keywords: "floating pill dynamic island hud widget notch",
+        icon: PictureInPicture2,
+        action: () => onTogglePill?.(),
+      },
+      {
         id: "nav-health",
         label: "Buka Overview (Health Dashboard)",
         section: "Navigasi",
@@ -79,6 +105,32 @@ export function CommandPalette({
         keywords: "details monitor task manager cpu gpu thermal network processes startup services",
         icon: Cpu,
         action: () => onNavigate("details"),
+      },
+      {
+        id: "nav-details-processes",
+        label: "Details → Processes (Grouped Heavy Apps)",
+        section: "Navigasi",
+        keywords: "processes berat grouped ram cpu apps",
+        icon: Cpu,
+        action: () =>
+          onOpenDetailsSubTab ? onOpenDetailsSubTab("processes") : onNavigate("details"),
+      },
+      {
+        id: "nav-details-network",
+        label: "Details → Network (Penyedot Internet Mbps)",
+        section: "Navigasi",
+        keywords: "network internet mbps bandwidth wifi speed",
+        icon: Cpu,
+        action: () =>
+          onOpenDetailsSubTab ? onOpenDetailsSubTab("network") : onNavigate("details"),
+      },
+      {
+        id: "nav-remote",
+        label: "Buka Remote Phone Monitor (QR & Tunnel)",
+        section: "Navigasi",
+        keywords: "remote phone hp qr cloudflared tunnel wifi",
+        icon: Smartphone,
+        action: () => onNavigate("remote"),
       },
       {
         id: "nav-plan",
@@ -172,7 +224,17 @@ export function CommandPalette({
         action: () => onChangeMaterial("solid"),
       },
     ],
-    [glassTheme, onChangeMaterial, onNavigate, onRunDeepAudit, onToggleTheme, onTriggerScenario],
+    [
+      glassTheme,
+      onChangeMaterial,
+      onNavigate,
+      onOpenDetailsSubTab,
+      onRunDeepAudit,
+      onRunFocusBoost,
+      onTogglePill,
+      onToggleTheme,
+      onTriggerScenario,
+    ],
   );
 
   const filtered = useMemo(() => {

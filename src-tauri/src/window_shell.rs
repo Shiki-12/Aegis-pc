@@ -18,9 +18,11 @@ use tauri::{
 pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const TRAY_ID: &str = "aegis-tray";
 pub const MENU_OPEN_ID: &str = "tray-open";
+pub const MENU_PILL_ID: &str = "tray-toggle-pill";
 pub const MENU_AUDIT_ID: &str = "tray-deep-audit";
 pub const MENU_QUIT_ID: &str = "tray-quit";
 pub const EVENT_DEEP_AUDIT: &str = "aegis://trigger-deep-audit";
+pub const EVENT_APPEARANCE_CHANGED: &str = "aegis://appearance-changed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -85,16 +87,19 @@ pub struct AppearanceConfig {
     pub contrast: SurfaceContrast,
     pub glass_theme: GlassTheme,
     pub supports_native_mica: bool,
+    pub is_windows_11: bool,
 }
 
 impl Default for AppearanceConfig {
     fn default() -> Self {
+        let win11 = is_windows_11();
         Self {
             material: WindowMaterial::Acrylic,
             opacity: 68,
             contrast: SurfaceContrast::Balanced,
             glass_theme: GlassTheme::Light,
-            supports_native_mica: is_windows_11(),
+            supports_native_mica: win11,
+            is_windows_11: win11,
         }
     }
 }
@@ -110,7 +115,7 @@ impl AppearanceConfig {
     pub fn tint_rgb(&self) -> (u8, u8, u8) {
         match self.glass_theme {
             GlassTheme::Light => (245, 248, 255),
-            GlassTheme::Dark => (18, 20, 26),
+            GlassTheme::Dark => (14, 16, 22),
         }
     }
 }
@@ -185,6 +190,9 @@ impl Default for WindowShellState {
 
 #[cfg(target_os = "windows")]
 fn apply_native_rounded_corners(window: &WebviewWindow) {
+    if !is_windows_11() {
+        return;
+    }
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -220,6 +228,8 @@ pub fn apply_native_appearance(
         apply_acrylic, apply_blur, apply_mica, clear_acrylic, clear_blur, clear_mica,
     };
 
+    // Prevent WebView2 from painting an opaque white `#FFFFFF` backing behind transparent CSS.
+    let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
     apply_native_rounded_corners(window);
     let _ = clear_acrylic(window);
     let _ = clear_mica(window);
@@ -229,6 +239,7 @@ pub fn apply_native_appearance(
     let mut normalized = requested.clone();
     normalized.opacity = requested.opacity.clamp(15, 95);
     normalized.supports_native_mica = win11;
+    normalized.is_windows_11 = win11;
 
     let (r, g, b) = normalized.tint_rgb();
     let alpha = normalized.mapped_dwm_alpha();
@@ -244,13 +255,17 @@ pub fn apply_native_appearance(
         WindowMaterial::Mica => {
             if win11 {
                 if apply_mica(window, Some(is_dark)).is_err() {
-                    let soft_alpha = alpha.saturating_sub(25).max(20);
+                    let soft_alpha = alpha.saturating_sub(18).max(24);
                     let _ = apply_blur(window, Some((r, g, b, soft_alpha)));
                 }
             } else {
                 // Windows 10 does not support native Win11 Mica; use native DWM Gaussian Blur
-                // and keep `material = Mica` so the toggle works seamlessly on Windows 10 too.
-                let soft_alpha = alpha.saturating_sub(20).max(20);
+                // with exact theme tint (`(14, 16, 22)` in Dark Smoked Glass).
+                let soft_alpha = if is_dark {
+                    alpha.max(115)
+                } else {
+                    alpha.saturating_sub(20).max(20)
+                };
                 let _ = apply_blur(window, Some((r, g, b, soft_alpha)));
             }
         }
@@ -273,6 +288,7 @@ pub fn apply_native_appearance(
         contrast: requested.contrast,
         glass_theme: requested.glass_theme,
         supports_native_mica: false,
+        is_windows_11: false,
     }
 }
 
@@ -315,9 +331,11 @@ pub fn ensure_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .min_inner_size(820.0, 620.0)
         .center()
         .transparent(true)
+        .background_color(tauri::window::Color(0, 0, 0, 0))
         .decorations(false)
-        .shadow(true)
+        .shadow(false)
         .resizable(true)
+        .visible(true)
         .build()?;
 
     attach_close_to_tray_handler(&window);
@@ -337,9 +355,11 @@ pub fn update_stored_appearance(app: &AppHandle, config: AppearanceConfig) {
 
 pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, MENU_OPEN_ID, "Open AegisPC", true, None::<&str>)?;
+    let pill_item =
+        MenuItem::with_id(app, MENU_PILL_ID, "Toggle Floating Pill", true, None::<&str>)?;
     let audit_item = MenuItem::with_id(app, MENU_AUDIT_ID, "Run Deep Audit", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, "Quit AegisPC", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open_item, &audit_item, &quit_item])?;
+    let menu = Menu::with_items(app, &[&open_item, &pill_item, &audit_item, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -347,18 +367,34 @@ pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_OPEN_ID => {
-                let _ = ensure_main_window(app);
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = ensure_main_window(&handle);
+                });
+            }
+            MENU_PILL_ID => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = crate::pill_window::toggle_floating_pill(handle, None).await;
+                });
             }
             MENU_AUDIT_ID => {
-                if let Some(state) = app.try_state::<WindowShellState>() {
-                    state.pending_deep_audit.store(true, Ordering::SeqCst);
-                }
-                let existed = app.get_webview_window(MAIN_WINDOW_LABEL).is_some();
-                if ensure_main_window(app).is_ok() && existed {
-                    let _ = app.emit(EVENT_DEEP_AUDIT, ());
-                }
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(state) = handle.try_state::<WindowShellState>() {
+                        state.pending_deep_audit.store(true, Ordering::SeqCst);
+                    }
+                    let existed = handle.get_webview_window(MAIN_WINDOW_LABEL).is_some();
+                    if ensure_main_window(&handle).is_ok() && existed {
+                        let _ = handle.emit(EVENT_DEEP_AUDIT, ());
+                    }
+                });
             }
             MENU_QUIT_ID => {
+                crate::pill_window::destroy_floating_pill(app);
+                if let Some(remote) = app.try_state::<crate::remote::RemoteMonitorState>() {
+                    remote.shutdown_cleanly();
+                }
                 if let Some(state) = app.try_state::<WindowShellState>() {
                     state.is_quitting.store(true, Ordering::SeqCst);
                 }

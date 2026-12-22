@@ -1,18 +1,26 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   ArrowUpRight,
   Cpu,
   FlaskConical,
   Gauge,
   HardDrive,
+  Lock,
   Plus,
   Sparkles,
   Wrench,
   X,
+  Zap,
 } from "lucide-react";
+import { aegisBridge } from "../services/aegisBridge";
 import type {
   AgentState,
+  AppNetworkLeaderboard,
+  DetailsSubTab,
+  GroupedProcessesSnapshot,
   HygieneBreakdown,
   RollbackSession,
   SimulationScenarioId,
@@ -33,7 +41,7 @@ interface HealthDashboardProps {
   onTriggerScenario: (scenarioId: SimulationScenarioId) => void;
   onOpenRollback: () => void;
   onOpenActionPlan: () => void;
-  onOpenDetails: () => void;
+  onOpenDetails: (subTab?: DetailsSubTab) => void;
 }
 
 const QUICK_ACTIONS: Array<{
@@ -98,6 +106,73 @@ export function HealthDashboard({
 }: HealthDashboardProps) {
   const [simModalOpen, setSimModalOpen] = useState(false);
   const [inspectorMetric, setInspectorMetric] = useState<"cpu" | "ram" | null>(null);
+  const [hotspotTab, setHotspotTab] = useState<"heavy" | "network">("heavy");
+  const [groupedApps, setGroupedApps] = useState<GroupedProcessesSnapshot | null>(null);
+  const [netBoard, setNetBoard] = useState<AppNetworkLeaderboard | null>(null);
+  const [trimBusy, setTrimBusy] = useState(false);
+  const [trimToast, setTrimToast] = useState<string | null>(null);
+
+  const loadHotspots = useCallback(async () => {
+    try {
+      if (hotspotTab === "heavy") {
+        setGroupedApps(await aegisBridge.getGroupedHeavyProcesses());
+      } else {
+        setNetBoard(await aegisBridge.getAppNetworkLeaderboard());
+      }
+    } catch {
+      // Fail gracefully without cluttering overview
+    }
+  }, [hotspotTab]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let inFlight = false;
+    const run = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        await loadHotspots();
+      } finally {
+        inFlight = false;
+      }
+    };
+    void run();
+    const timer = window.setInterval(() => {
+      void run();
+    }, 4500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [loadHotspots]);
+
+  const handleFocusBoost = async () => {
+    setTrimBusy(true);
+    try {
+      const res = await aegisBridge.runSafeRamTrim();
+      const label =
+        res.freedMb >= 10
+          ? `+${Math.round(res.freedMb)} MB RAM dibebaskan (${res.trimmedProcesses} proses)`
+          : `RAM sudah optimal (${res.trimmedProcesses} proses diperiksa)`;
+      setTrimToast(label);
+      setGroupedApps(await aegisBridge.getGroupedHeavyProcesses());
+      window.setTimeout(() => setTrimToast(null), 3800);
+    } catch (err) {
+      setTrimToast(err instanceof Error ? err.message : "Focus Boost gagal dijalankan.");
+      window.setTimeout(() => setTrimToast(null), 3800);
+    } finally {
+      setTrimBusy(false);
+    }
+  };
+
+  const metricBarColor = (pct: number) =>
+    pct >= 85 ? "bg-rose-400" : pct >= 68 ? "bg-amber-400" : "bg-emerald-400";
+
+  const diskUsedPct = Math.max(0, Math.min(100, 100 - telemetry.diskFreePercent));
+  const topFourHeavy = groupedApps?.apps.slice(0, 4) ?? [];
+  const maxHeavyRam = Math.max(1, topFourHeavy[0]?.totalRamMb ?? 1);
+  const topFourNet = netBoard?.apps.slice(0, 4) ?? [];
+  const maxNetBps = Math.max(1, topFourNet[0]?.totalBps ?? 1);
 
   const isBusy =
     agentState === "TRIGGERED" ||
@@ -174,47 +249,67 @@ export function HealthDashboard({
               type="button"
               onClick={() => setInspectorMetric("cpu")}
               title="Klik untuk melihat proses CPU tertinggi"
-              className="min-w-0 rounded-2xl bg-[#E4E4E7] px-3 py-2.5 text-left text-[#141416] transition hover:-translate-y-0.5 hover:bg-white"
+              className="aegis-obsidian-pill group min-w-0 rounded-2xl px-3 py-2.5 text-left transition hover:-translate-y-0.5"
             >
-              <div className="flex items-center gap-1 text-[10px] font-semibold text-zinc-600">
+              <div className="aegis-obsidian-pill-muted flex items-center gap-1 text-[10px] font-semibold">
                 <Cpu className="h-3 w-3 shrink-0" />
                 CPU
               </div>
               <p className="mt-1 text-base font-semibold tabular-nums xl:text-lg">
                 {telemetry.cpuPercent}%
               </p>
-              <span className="block truncate text-[11px] opacity-70">Lihat proses</span>
+              <span className="aegis-obsidian-pill-muted block truncate text-[11px]">
+                Lihat proses
+              </span>
+              <div className="aegis-obsidian-track mt-2 h-[3px] w-full overflow-hidden rounded-full">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${metricBarColor(telemetry.cpuPercent)}`}
+                  style={{ width: `${Math.max(4, Math.min(100, telemetry.cpuPercent))}%` }}
+                />
+              </div>
             </button>
 
             <button
               type="button"
               onClick={() => setInspectorMetric("ram")}
               title="Klik untuk melihat proses RAM tertinggi"
-              className="min-w-0 rounded-2xl bg-[#E4E4E7] px-3 py-2.5 text-left text-[#141416] transition hover:-translate-y-0.5 hover:bg-white"
+              className="aegis-obsidian-pill group min-w-0 rounded-2xl px-3 py-2.5 text-left transition hover:-translate-y-0.5"
             >
-              <div className="flex items-center gap-1 text-[10px] font-semibold text-zinc-600">
+              <div className="aegis-obsidian-pill-muted flex items-center gap-1 text-[10px] font-semibold">
                 <Gauge className="h-3 w-3 shrink-0" />
                 RAM
               </div>
               <p className="mt-1 text-base font-semibold tabular-nums xl:text-lg">
                 {telemetry.ramPercent}%
               </p>
-              <span className="block truncate text-[11px] tabular-nums opacity-75">
+              <span className="aegis-obsidian-pill-muted block truncate text-[11px] tabular-nums">
                 {telemetry.ramUsedGb}/{telemetry.ramTotalGb}G
               </span>
+              <div className="aegis-obsidian-track mt-2 h-[3px] w-full overflow-hidden rounded-full">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${metricBarColor(telemetry.ramPercent)}`}
+                  style={{ width: `${Math.max(4, Math.min(100, telemetry.ramPercent))}%` }}
+                />
+              </div>
             </button>
 
-            <div className="min-w-0 rounded-2xl bg-[#E4E4E7] px-3 py-2.5 text-[#141416]">
-              <div className="flex items-center gap-1 text-[10px] font-semibold text-zinc-600">
+            <div className="aegis-obsidian-pill min-w-0 rounded-2xl px-3 py-2.5">
+              <div className="aegis-obsidian-pill-muted flex items-center gap-1 text-[10px] font-semibold">
                 <HardDrive className="h-3 w-3 shrink-0" />
                 Disk C:
               </div>
               <p className="mt-1 text-base font-semibold tabular-nums xl:text-lg">
                 {telemetry.diskFreeGb}G
               </p>
-              <span className="block truncate text-[11px] tabular-nums opacity-75">
+              <span className="aegis-obsidian-pill-muted block truncate text-[11px] tabular-nums">
                 {telemetry.diskFreePercent}% bebas
               </span>
+              <div className="aegis-obsidian-track mt-2 h-[3px] w-full overflow-hidden rounded-full">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${metricBarColor(diskUsedPct)}`}
+                  style={{ width: `${Math.max(4, Math.min(100, diskUsedPct))}%` }}
+                />
+              </div>
             </div>
           </div>
         </section>
@@ -249,6 +344,181 @@ export function HealthDashboard({
           />
         </section>
       </div>
+
+      {/* Dual-Tab Hotspot Card: Paling Berat | Sedot Internet */}
+      <section className="aegis-card flex flex-col gap-3.5 rounded-[24px] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="aegis-subtle-surface inline-flex rounded-full p-1 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => setHotspotTab("heavy")}
+              className={`rounded-full px-3.5 py-1 transition ${
+                hotspotTab === "heavy"
+                  ? "bg-[#141416] text-white shadow-xs"
+                  : "aegis-text-secondary"
+              }`}
+            >
+              Paling Berat
+            </button>
+            <button
+              type="button"
+              onClick={() => setHotspotTab("network")}
+              className={`rounded-full px-3.5 py-1 transition ${
+                hotspotTab === "network"
+                  ? "bg-[#141416] text-white shadow-xs"
+                  : "aegis-text-secondary"
+              }`}
+            >
+              Sedot Internet
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {trimToast && (
+              <span className="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-3 py-1 text-[11px] font-semibold text-emerald-600">
+                {trimToast}
+              </span>
+            )}
+
+            {hotspotTab === "heavy" && (
+              <button
+                type="button"
+                disabled={trimBusy}
+                onClick={() => void handleFocusBoost()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#141416] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50"
+              >
+                <Zap className="h-3.5 w-3.5 text-amber-400" />
+                {trimBusy ? "Membebaskan..." : "Focus Boost"}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() =>
+                onOpenDetails(hotspotTab === "heavy" ? "processes" : "network")
+              }
+              className="aegis-text-secondary inline-flex items-center gap-1 text-xs font-semibold hover:underline"
+            >
+              Lihat Semua
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {hotspotTab === "heavy" ? (
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+            {topFourHeavy.length === 0 ? (
+              <p className="aegis-text-muted col-span-full py-4 text-center text-xs">
+                Membaca aplikasi terberat...
+              </p>
+            ) : (
+              topFourHeavy.map((app) => {
+                const widthPct = Math.max(6, Math.min(100, (app.totalRamMb / maxHeavyRam) * 100));
+                const barCls =
+                  app.severity === "HEAVY"
+                    ? "bg-rose-500"
+                    : app.severity === "MODERATE"
+                      ? "bg-amber-500"
+                      : "bg-zinc-500";
+                return (
+                  <div
+                    key={app.appKey}
+                    className="aegis-subtle-surface flex flex-col gap-1.5 rounded-2xl px-3.5 py-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="aegis-text-primary truncate font-semibold">
+                          {app.friendlyName}
+                        </span>
+                        {app.processCount > 1 && (
+                          <span className="aegis-text-muted shrink-0 text-[10px] tabular-nums">
+                            ({app.processCount})
+                          </span>
+                        )}
+                        {app.isProtected && (
+                          <Lock className="aegis-text-muted h-3 w-3 shrink-0" />
+                        )}
+                      </div>
+                      <span className="aegis-text-primary shrink-0 font-bold tabular-nums">
+                        {app.totalRamMb >= 1024
+                          ? `${(app.totalRamMb / 1024).toFixed(1)} GB`
+                          : `${Math.round(app.totalRamMb)} MB`}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-500/15">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${barCls}`}
+                        style={{ width: `${widthPct}%` }}
+                      />
+                    </div>
+                    <div className="aegis-text-muted flex items-center justify-between text-[10px]">
+                      <span className="truncate">{app.plainImpactLabel}</span>
+                      <span className="shrink-0 tabular-nums">
+                        CPU {app.totalCpuPercent.toFixed(1)}%
+                      </span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+            {topFourNet.length === 0 ? (
+              <p className="aegis-text-muted col-span-full py-4 text-center text-xs">
+                Belum ada trafik internet aktif signifikan saat ini.
+              </p>
+            ) : (
+              topFourNet.map((app) => {
+                const widthPct = Math.max(
+                  6,
+                  Math.min(100, (app.totalBps / maxNetBps) * 100),
+                );
+                return (
+                  <div
+                    key={app.appKey}
+                    className="aegis-subtle-surface flex flex-col gap-1.5 rounded-2xl px-3.5 py-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="aegis-text-primary truncate font-semibold">
+                          {app.friendlyName}
+                        </span>
+                        <span className="aegis-text-muted shrink-0 text-[10px]">
+                          {app.categoryLabel}
+                        </span>
+                      </div>
+                      <span className="aegis-text-primary inline-flex shrink-0 items-center gap-2 font-semibold tabular-nums">
+                        <span className="inline-flex items-center gap-0.5 text-[11px]">
+                          <ArrowDown className="h-3 w-3 text-emerald-500" />
+                          {app.downloadMbps.toFixed(1)}
+                        </span>
+                        <span className="aegis-text-secondary inline-flex items-center gap-0.5 text-[11px]">
+                          <ArrowUp className="h-3 w-3 text-sky-500" />
+                          {app.uploadMbps.toFixed(1)}
+                        </span>
+                        <span className="aegis-text-muted text-[9px] font-normal">Mbps</span>
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-500/15">
+                      <div
+                        className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                        style={{ width: `${widthPct}%` }}
+                      />
+                    </div>
+                    <div className="aegis-text-muted flex items-center justify-between text-[10px]">
+                      <span className="truncate">{app.plainStatus}</span>
+                      <span className="shrink-0 tabular-nums">
+                        {app.sessionTotalMb.toFixed(1)} MB sesi
+                      </span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+      </section>
 
       {/* Level 3: Quick Actions */}
       <section className="space-y-3">
@@ -344,7 +614,7 @@ export function HealthDashboard({
         open={inspectorMetric !== null}
         focusMetric={inspectorMetric ?? "ram"}
         onClose={() => setInspectorMetric(null)}
-        onOpenDetailsProcesses={onOpenDetails}
+        onOpenDetailsProcesses={() => onOpenDetails("processes")}
       />
 
       {/* Judge Simulation Scenario Picker Modal */}

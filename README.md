@@ -58,11 +58,14 @@ Lihat spesifikasi lengkap di [docs/PRD.md](docs/PRD.md) dan [docs/architecture.m
 | **AI Reasoning** | Xkiro API (`https://api.xkiro.com/v1/chat/completions`, model `qwen/qwen3.8-max:free`) via HTTPS (`reqwest` + `rustls`) |
 
 ### Tampilan & Fitur UI Utama
-- **Overview (`HealthDashboard.tsx`):** Skor Kesehatan PC (`0–100`), kartu metrik `CPU` / `RAM` (klik untuk membuka **Process Inspector** nyata) / `Disk C:`, kurva *Live Telemetry* dengan skala adaptif, cincin radial *System Hygiene*, 3 pemicu gejala cepat, dan *Recent Sessions*.
-- **Action Plan Console (`ActionPlanConsole.tsx`):** Ringkasan diagnosis bahasa awam, daftar langkah Tier-2 dengan *Risk Badge* (`LOW`/`MEDIUM`/`HIGH`), *Reversibility Indicator*, akordeon detail JSON teknis, *Sticky Approval Bar*, serta perbandingan *Before vs After*.
-- **Live Execution Trace (`ExecutionTrace.tsx`):** Tersedia sebagai halaman penuh maupun *side drawer* kanan untuk memantau pemikiran agen, pemanggilan tool, durasi (`ms`), dan titik henti `AWAITING_HUMAN_APPROVAL`.
+- **Overview (`HealthDashboard.tsx`):** Skor Kesehatan PC (`0–100`), kartu metrik `CPU` / `RAM` (klik untuk **Process Inspector**) / `Disk C:` dengan micro progress bar, kurva *Live Telemetry* (hover crosshair), cincin *System Hygiene*, kartu dual-tab **Paling Berat | Sedot Internet** + tombol **`Focus Boost`** (`EmptyWorkingSet`), 3 pemicu gejala cepat, dan *Recent Sessions*.
+- **Details — System Monitor (`DetailsView.tsx`):** Pengganti Task Manager cerdas berbahasa awam dengan 5 sub-tab: **Performance** (CPU/RAM/Disk/GPU), **Processes** (*Grouped by App* + ikon `.exe` asli + heat-bar + `End Task` aman), **Network** (Per-App Mbps via TCP EStats + QUIC/UDP fallback + tabel koneksi TCP/UDP), **Startup & Services** (`HKCU`/`HKLM` + Win32 SCM), serta **Thermal & Power** (sensor 5-lapis jujur).
+- **Action Plan Console (`ActionPlanConsole.tsx`):** Ringkasan diagnosis bahasa awam, daftar langkah Tier-2 dengan *Risk Badge* (`LOW`/`MEDIUM`/`HIGH`), *Reversibility Indicator*, akordeon JSON teknis, *Sticky Approval Bar*, dan perbandingan *Before vs After*.
+- **Live Execution Trace (`ExecutionTrace.tsx`):** Timeline halaman penuh maupun *side drawer* kanan untuk memantau pemikiran agen, pemanggilan tool, durasi (`ms`), dan titik henti `AWAITING_HUMAN_APPROVAL`.
 - **Rollback History (`RollbackHistory.tsx`):** Riwayat sesi perbaikan lengkap dengan ID *snapshot* dan tombol *Rollback Perubahan*.
-- **Settings (`SettingsView.tsx`):** Pengaturan *Light Frost / Dark Smoked Glass*, material kaca, slider *Glass Opacity* (`15%–95%`), *Surface Contrast*, *Reduce Motion*, status & elevasi **Administrator**, ambang batas daemon, dan kontrol **Judge Simulation Mode** / **Offline Mode**.
+- **Remote Monitor & Control (`RemoteMonitorView.tsx`):** Server `axum` + SSE lokal (OFF secara default) dengan QR Code SVG offline, autentikasi 6-digit PIN + `HttpOnly` cookie (URL bersih), Cloudflare Quick Tunnel (`cloudflared`), web console responsif 12-kolom (HP/Tablet/Laptop), izin opt-in **Remote Control** (*Matikan App*, *Focus Boost*, *Flush DNS*, *Kunci Layar*, *Deep Audit*), dan log audit real-time.
+- **Floating Pill HUD (`src/pill/`):** Kapsul *Dynamic Island* multi-window (`index.html?window=pill`) always-on-top dengan slot kustom (`Waktu`, `CPU`, `RAM`, `Network`, `Suhu`), ikon `.exe` asli, auto-collapse saat klik luar, **auto-hide saat fullscreen**, dan *destroy-on-off* hemat RAM.
+- **Settings (`SettingsView.tsx`):** Kustomisasi *Light Frost / Dark Smoked Glass*, material kaca, *Glass Opacity* (`15%–95%`), *Surface Contrast*, *Reduce Motion*, status & elevasi **Administrator** (plus modal onboarding 1 kali), **Auto-Start Admin via Task Scheduler** (`--minimized`, tanpa pop-up UAC), diagnostik sumber sensor 5-lapis, serta kontrol **Judge Simulation Mode** / **Offline Mode**.
 - **Navigasi Cepat (`Ctrl+K`):** *Spotlight-style Command Palette* (`CommandPalette.tsx`) dan *Dynamic Agent Activity Pill* (`AgentActivityPill.tsx`).
 
 ---
@@ -117,12 +120,13 @@ aegis-pc/
    npm install
    npm run tauri dev
    ```
-4. **Verifikasi Build & Pengujian:**
+4. **Verifikasi Build, Pengujian & Installer Produksi (`.exe` / `.msi`):**
    ```powershell
    npx tsc --noEmit
    npm run build
    cargo check --manifest-path src-tauri/Cargo.toml
    cargo test --manifest-path src-tauri/Cargo.toml
+   npm run tauri build
    ```
 
 ---

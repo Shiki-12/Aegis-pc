@@ -1,0 +1,864 @@
+<!doctype html>
+<html lang="id" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>AegisPC Remote Console</title>
+  <style>
+    :root, [data-theme="dark"] {
+      color-scheme: dark;
+      --bg: radial-gradient(circle at 15% 0%, #1a2133 0%, #0b0d12 52%, #090b10 100%);
+      --card: rgba(20, 23, 31, 0.72);
+      --card-border: rgba(255, 255, 255, 0.12);
+      --tile: rgba(255, 255, 255, 0.055);
+      --tile-border: rgba(255, 255, 255, 0.09);
+      --text: rgba(255, 255, 255, 0.95);
+      --text-2: #d4d4d8;
+      --muted: #9ca3af;
+      --accent: #f4f4f5;
+      --accent-fg: #111318;
+      --obsidian: #07090d;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --hot: #fb7185;
+      --sky: #38bdf8;
+      --shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.55);
+      --track: rgba(255, 255, 255, 0.1);
+    }
+    [data-theme="light"] {
+      color-scheme: light;
+      --bg: radial-gradient(circle at 15% 0%, #dbeafe 0%, #eff2f8 48%, #e8ecf4 100%);
+      --card: rgba(255, 255, 255, 0.74);
+      --card-border: rgba(255, 255, 255, 0.9);
+      --tile: rgba(15, 23, 42, 0.045);
+      --tile-border: rgba(15, 23, 42, 0.08);
+      --text: #111318;
+      --text-2: #3f3f46;
+      --muted: #64748b;
+      --accent: #141416;
+      --accent-fg: #ffffff;
+      --obsidian: #141416;
+      --ok: #059669;
+      --warn: #d97706;
+      --hot: #e11d48;
+      --sky: #0284c7;
+      --shadow: 0 12px 30px -10px rgba(15, 23, 42, 0.14);
+      --track: rgba(15, 23, 42, 0.1);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      background-attachment: fixed;
+      color: var(--text);
+      min-height: 100vh;
+      padding: 14px;
+      padding-bottom: 84px;
+      -webkit-font-smoothing: antialiased;
+    }
+    .container { width: 100%; max-width: 1360px; margin: 0 auto; }
+    .hidden { display: none !important; }
+    .num { font-variant-numeric: tabular-nums; }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 22px;
+      padding: 18px;
+      backdrop-filter: blur(18px) saturate(160%);
+      -webkit-backdrop-filter: blur(18px) saturate(160%);
+      box-shadow: var(--shadow);
+    }
+    .obsidian {
+      background: var(--obsidian);
+      color: #fafafa;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 22px;
+      padding: 20px;
+      box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.5);
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .col { display: flex; flex-direction: column; gap: 14px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+    .title { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+
+    /* Top Header */
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      margin-bottom: 14px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-icon {
+      width: 34px; height: 34px; border-radius: 11px;
+      background: var(--accent); color: var(--accent-fg);
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 800; font-size: 14px;
+    }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .status-dot { width: 7px; height: 7px; border-radius: 99px; background: var(--ok); display: inline-block; }
+    .status-dot.warn { background: var(--warn); }
+    .chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 12px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+      background: var(--tile); border: 1px solid var(--tile-border); color: var(--text);
+    }
+    .icon-btn {
+      height: 36px; padding: 0 12px; border-radius: 999px;
+      border: 1px solid var(--tile-border); background: var(--tile);
+      color: var(--text); font-size: 12px; font-weight: 600;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+      transition: opacity 0.15s ease, transform 0.15s ease;
+    }
+    .icon-btn:hover { opacity: 0.85; }
+    .icon-btn:active { transform: scale(0.97); }
+
+    /* Auth Card */
+    .auth-wrap { max-width: 410px; margin: 10vh auto 0; text-align: center; padding: 30px 24px; }
+    .pin-input {
+      width: 100%; margin: 18px 0 10px; padding: 14px 16px;
+      text-align: center; font-size: 26px; font-weight: 700; letter-spacing: 0.34em;
+      border-radius: 16px; background: var(--tile); border: 1px solid var(--card-border);
+      color: var(--text); outline: none; font-variant-numeric: tabular-nums;
+    }
+    .pin-input:focus { border-color: var(--sky); }
+    .btn-primary {
+      width: 100%; min-height: 44px; border-radius: 999px; border: none;
+      background: var(--accent); color: var(--accent-fg); font-size: 13px; font-weight: 700;
+      cursor: pointer; transition: opacity 0.15s ease;
+    }
+    .btn-primary:hover { opacity: 0.9; }
+    .btn-link {
+      background: none; border: none; color: var(--muted); font-size: 12px;
+      cursor: pointer; text-decoration: underline; padding: 6px;
+    }
+    .err-msg { color: var(--hot); font-size: 12.5px; margin-top: 10px; font-weight: 500; }
+
+    /* Responsive Bento Grid */
+    .bento { display: grid; grid-template-columns: 1fr; gap: 14px; }
+    @media (min-width: 768px) {
+      body { padding: 20px; padding-bottom: 36px; }
+      .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .span-2 { grid-column: span 2; }
+    }
+    @media (min-width: 1200px) {
+      body { padding: 24px 28px; }
+      .bento { grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
+      .lg-4 { grid-column: span 4; }
+      .lg-5 { grid-column: span 5; }
+      .lg-6 { grid-column: span 6; }
+      .lg-7 { grid-column: span 7; }
+      .lg-3 { grid-column: span 3; }
+    }
+
+    /* Mobile bottom tabs */
+    .mobile-tabs {
+      position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 30;
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+      padding: 6px; border-radius: 999px;
+      background: var(--card); border: 1px solid var(--card-border);
+      backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+      box-shadow: var(--shadow);
+    }
+    .mobile-tab {
+      min-height: 40px; border: none; border-radius: 999px; background: transparent;
+      color: var(--muted); font-size: 11px; font-weight: 650; cursor: pointer;
+    }
+    .mobile-tab.active { background: var(--accent); color: var(--accent-fg); }
+    @media (min-width: 768px) {
+      .mobile-tabs { display: none; }
+      .m-panel { display: block !important; }
+    }
+    @media (max-width: 767px) {
+      .m-panel { display: none; }
+      .m-panel.active { display: block; }
+    }
+
+    /* Hero Card */
+    .hero-score { font-size: 56px; font-weight: 300; line-height: 1; letter-spacing: -0.03em; }
+    .hero-pills { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 16px; }
+    .hero-pill {
+      background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 15px; padding: 11px 12px;
+    }
+    .hero-pill-val { font-size: 18px; font-weight: 650; margin-top: 3px; color: #fff; }
+    .hero-pill-sub { font-size: 10.5px; color: #a1a1aa; margin-top: 2px; }
+    .micro-track { height: 3px; border-radius: 99px; background: rgba(255,255,255,0.14); margin-top: 8px; overflow: hidden; }
+    .micro-fill { height: 100%; border-radius: 99px; background: #34d399; transition: width 0.35s ease; }
+
+    /* Actions Deck */
+    .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+    .action-btn {
+      min-height: 52px; border-radius: 16px; border: 1px solid var(--tile-border);
+      background: var(--tile); color: var(--text); padding: 10px 12px;
+      text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 2px;
+      transition: transform 0.14s ease, opacity 0.14s ease, background 0.14s ease;
+    }
+    .action-btn:hover:not(:disabled) { transform: translateY(-1px); opacity: 0.92; }
+    .action-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .action-btn strong { font-size: 12.5px; }
+    .action-btn span { font-size: 10.5px; color: var(--muted); }
+    .action-btn.danger { border-color: rgba(251, 113, 133, 0.35); background: rgba(251, 113, 133, 0.12); }
+
+    /* Process / Network List */
+    .search-box {
+      width: 100%; max-width: 240px; padding: 8px 13px; border-radius: 999px;
+      border: 1px solid var(--tile-border); background: var(--tile);
+      color: var(--text); font-size: 12px; outline: none;
+    }
+    .app-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+    .app-row {
+      display: flex; align-items: center; gap: 12px;
+      background: var(--tile); border: 1px solid var(--tile-border);
+      border-radius: 16px; padding: 11px 13px;
+    }
+    .app-icon {
+      width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0;
+      background: rgba(148, 163, 184, 0.16); display: flex; align-items: center; justify-content: center;
+      font-weight: 700; font-size: 12px; overflow: hidden;
+    }
+    .app-icon img { width: 100%; height: 100%; object-fit: contain; padding: 2px; }
+    .app-meta { min-width: 0; flex: 1; }
+    .bar-bg { height: 4px; background: var(--track); border-radius: 99px; margin-top: 6px; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 99px; background: var(--sky); transition: width 0.35s ease; }
+    .bar-fill.heavy { background: var(--hot); }
+    .bar-fill.mod { background: var(--warn); }
+    .kill-btn {
+      min-height: 32px; padding: 0 11px; border-radius: 999px; flex-shrink: 0;
+      border: 1px solid rgba(251, 113, 133, 0.35); background: rgba(251, 113, 133, 0.12);
+      color: var(--hot); font-size: 11px; font-weight: 700; cursor: pointer;
+    }
+    .kill-btn:hover { background: var(--hot); color: #fff; }
+    .prot-badge {
+      padding: 4px 9px; border-radius: 999px; font-size: 10px; font-weight: 600;
+      background: var(--tile); color: var(--muted); border: 1px solid var(--tile-border);
+      flex-shrink: 0;
+    }
+
+    /* Banner, Toast, Modal */
+    .banner {
+      border-radius: 16px; padding: 11px 15px; margin-bottom: 14px; font-size: 12px; font-weight: 500;
+      background: rgba(251, 191, 36, 0.14); border: 1px solid rgba(251, 191, 36, 0.38); color: var(--warn);
+    }
+    .toast {
+      position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 60;
+      background: var(--obsidian); color: #fff; padding: 10px 18px; border-radius: 999px;
+      font-size: 12.5px; font-weight: 600; border: 1px solid rgba(255,255,255,0.16);
+      box-shadow: 0 14px 30px rgba(0,0,0,0.4);
+    }
+    .modal-bg {
+      position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.55);
+      display: flex; align-items: center; justify-content: center; padding: 16px;
+      backdrop-filter: blur(6px);
+    }
+    .modal { width: 100%; max-width: 400px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+    .btn-ghost {
+      min-height: 38px; padding: 0 16px; border-radius: 999px;
+      border: 1px solid var(--tile-border); background: var(--tile);
+      color: var(--text); font-weight: 600; font-size: 12px; cursor: pointer;
+    }
+    .btn-danger {
+      min-height: 38px; padding: 0 16px; border-radius: 999px; border: none;
+      background: #e11d48; color: #fff; font-weight: 700; font-size: 12px; cursor: pointer;
+    }
+    .log-item {
+      display: flex; justify-content: space-between; gap: 10px; font-size: 11.5px;
+      padding: 8px 10px; border-radius: 12px; background: var(--tile);
+    }
+    svg.spark { width: 100%; height: 156px; overflow: visible; }
+  </style>
+</head>
+<body>
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- AUTH VIEW -->
+  <div id="auth-view" class="card auth-wrap hidden">
+    <div class="brand-icon" style="margin:0 auto 12px;width:44px;height:44px;font-size:18px;">A</div>
+    <div style="font-size:21px;font-weight:700;letter-spacing:-0.02em;">AegisPC Remote</div>
+    <p class="muted" style="margin-top:6px;">Masukkan 6-Digit Pairing PIN yang tampil di layar AegisPC pada komputer Anda.</p>
+    <form id="pin-form">
+      <input id="pin-input" class="pin-input" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="11" placeholder="••••••" />
+      <div class="row" style="justify-content:center;margin-bottom:14px;">
+        <button id="toggle-pin-vis" type="button" class="btn-link">Tampilkan PIN</button>
+      </div>
+      <button class="btn-primary" type="submit">Hubungkan ke PC</button>
+      <div id="auth-err" class="err-msg hidden"></div>
+    </form>
+  </div>
+
+  <!-- DASHBOARD VIEW -->
+  <div id="dash-view" class="container hidden">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon">A</div>
+        <div>
+          <div style="font-size:15px;font-weight:700;letter-spacing:-0.01em;">AegisPC Console</div>
+          <div id="host-sub" class="muted">Menyambungkan...</div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <span id="conn-chip" class="chip"><span id="conn-dot" class="status-dot"></span><span id="conn-label">Terhubung</span></span>
+        <button id="theme-btn" class="icon-btn" type="button">Light Frost</button>
+        <button id="logout-btn" class="icon-btn" type="button">Logout</button>
+      </div>
+    </header>
+
+    <div id="reconn-banner" class="banner hidden">Koneksi terputus sementara. Menyambung ulang secara otomatis...</div>
+    <div id="hitl-banner" class="banner hidden"><strong>Action Plan Menunggu di PC:</strong> <span id="hitl-text"></span></div>
+
+    <div class="bento">
+      <!-- Row 1 Col 1-4: Health Hero -->
+      <section class="obsidian lg-4 m-panel active" data-panel="overview">
+        <div class="row" style="align-items:flex-start;">
+          <div>
+            <div style="font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#a1a1aa;">PC Health Score</div>
+            <div style="display:flex;align-items:baseline;gap:8px;margin-top:6px;">
+              <span id="health-score" class="hero-score num">--</span>
+              <span style="font-size:12px;color:#a1a1aa;">/ 100</span>
+            </div>
+          </div>
+          <span id="uptime-label" style="font-size:11px;color:#a1a1aa;" class="num">--</span>
+        </div>
+
+        <div class="hero-pills">
+          <div class="hero-pill">
+            <div style="font-size:10px;color:#a1a1aa;">CPU</div>
+            <div id="m-cpu" class="hero-pill-val num">--%</div>
+            <div class="micro-track"><div id="bar-cpu" class="micro-fill" style="width:10%"></div></div>
+          </div>
+          <div class="hero-pill">
+            <div style="font-size:10px;color:#a1a1aa;">RAM</div>
+            <div id="m-ram" class="hero-pill-val num">--%</div>
+            <div id="m-ram-gb" class="hero-pill-sub num">-- / -- GB</div>
+            <div class="micro-track"><div id="bar-ram" class="micro-fill" style="width:10%"></div></div>
+          </div>
+          <div class="hero-pill">
+            <div style="font-size:10px;color:#a1a1aa;">Internet</div>
+            <div id="m-net-dl" class="hero-pill-val num" style="font-size:15px;">↓ --</div>
+            <div id="m-net-ul" class="hero-pill-sub num">↑ --</div>
+          </div>
+          <div class="hero-pill">
+            <div style="font-size:10px;color:#a1a1aa;">Suhu &amp; Disk</div>
+            <div id="m-temp" class="hero-pill-val num" style="font-size:15px;">--</div>
+            <div id="m-disk" class="hero-pill-sub num">C: -- bebas</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Row 1 Col 5-9: Live Telemetry Sparkline -->
+      <section class="card lg-5 m-panel active" data-panel="overview">
+        <div class="row" style="margin-bottom:10px;">
+          <div class="title">Live Telemetry</div>
+          <div style="display:flex;gap:12px;font-size:11px;" class="num">
+            <span>● RAM <strong id="lg-ram">--%</strong></span>
+            <span style="color:var(--muted);">● CPU <strong id="lg-cpu">--%</strong></span>
+            <span style="color:var(--sky);">● Net <strong id="lg-net">--</strong></span>
+          </div>
+        </div>
+        <svg id="spark-svg" class="spark" viewBox="0 0 460 156" preserveAspectRatio="none"></svg>
+        <div class="row muted" style="margin-top:6px;font-size:10.5px;">
+          <span id="adapter-label">Adapter: --</span>
+          <span id="net-mode-label">--</span>
+        </div>
+      </section>
+
+      <!-- Row 1 Col 10-12: Quick Remote Actions -->
+      <section class="card lg-3 m-panel" data-panel="controls">
+        <div class="row">
+          <div class="title">Kontrol Cepat</div>
+          <span id="rc-badge" class="muted" style="font-size:10.5px;">--</span>
+        </div>
+        <div class="action-grid">
+          <button id="btn-boost" class="action-btn" type="button">
+            <strong>Focus Boost</strong>
+            <span>Bebaskan RAM aman</span>
+          </button>
+          <button id="btn-dns" class="action-btn" type="button">
+            <strong>Flush DNS</strong>
+            <span>Segarkan jaringan</span>
+          </button>
+          <button id="btn-audit" class="action-btn" type="button">
+            <strong>Deep Audit AI</strong>
+            <span>Picu diagnosa di PC</span>
+          </button>
+          <button id="btn-lock" class="action-btn danger" type="button">
+            <strong>Kunci Layar</strong>
+            <span>Lock Windows PC</span>
+          </button>
+        </div>
+        <p id="rc-note" class="muted hidden" style="margin-top:10px;font-size:11px;">Aktifkan Remote Control di PC untuk mengirim perintah.</p>
+      </section>
+
+      <!-- Row 2 Col 1-7: Heavy Apps -->
+      <section class="card lg-7 m-panel" data-panel="apps">
+        <div class="row" style="flex-wrap:wrap;">
+          <div>
+            <div class="title">Aplikasi Paling Berat</div>
+            <div id="apps-sub" class="muted" style="font-size:11px;">Dikelompokkan per aplikasi</div>
+          </div>
+          <input id="app-search" class="search-box" type="search" placeholder="Cari aplikasi..." />
+        </div>
+        <div id="heavy-list" class="app-list"></div>
+      </section>
+
+      <!-- Row 2 Col 8-12: Top Network Hogs -->
+      <section class="card lg-5 m-panel" data-panel="internet">
+        <div class="row">
+          <div>
+            <div class="title">Penyedot Internet Terkenceng</div>
+            <div class="muted" style="font-size:11px;">Kecepatan live &amp; kuota sesi</div>
+          </div>
+          <span id="net-total-chip" class="chip num" style="font-size:11px;">↓ 0.0 Mbps</span>
+        </div>
+        <div id="net-list" class="app-list"></div>
+      </section>
+
+      <!-- Row 3 Col 1-6: Thermal & Storage -->
+      <section class="card lg-6 m-panel active" data-panel="overview">
+        <div class="title" style="margin-bottom:10px;">Thermal &amp; Penyimpanan</div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;">
+          <div style="background:var(--tile);border:1px solid var(--tile-border);border-radius:14px;padding:12px;">
+            <div class="label">CPU Temp</div>
+            <div id="t-cpu" class="num" style="font-size:20px;font-weight:650;margin-top:4px;">—</div>
+          </div>
+          <div style="background:var(--tile);border:1px solid var(--tile-border);border-radius:14px;padding:12px;">
+            <div class="label">GPU Temp</div>
+            <div id="t-gpu" class="num" style="font-size:20px;font-weight:650;margin-top:4px;">—</div>
+          </div>
+          <div style="background:var(--tile);border:1px solid var(--tile-border);border-radius:14px;padding:12px;">
+            <div class="label">Disk C: Free</div>
+            <div id="t-disk" class="num" style="font-size:20px;font-weight:650;margin-top:4px;">—</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Row 3 Col 7-12: Remote Activity Log -->
+      <section class="card lg-6 m-panel" data-panel="controls">
+        <div class="row" style="margin-bottom:10px;">
+          <div class="title">Aktivitas Remote Terakhir</div>
+          <span id="agent-pill" class="muted" style="font-size:11px;">Agent siap</span>
+        </div>
+        <div id="log-list" class="col" style="gap:7px;"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Mobile Tab Bar -->
+  <nav id="mobile-tabs" class="mobile-tabs hidden">
+    <button class="mobile-tab active" data-tab="overview" type="button">Overview</button>
+    <button class="mobile-tab" data-tab="apps" type="button">Aplikasi</button>
+    <button class="mobile-tab" data-tab="internet" type="button">Internet</button>
+    <button class="mobile-tab" data-tab="controls" type="button">Kontrol</button>
+  </nav>
+
+  <!-- Confirmation Modal -->
+  <div id="confirm-modal" class="modal-bg hidden">
+    <div class="card modal">
+      <div id="confirm-title" class="title" style="font-size:16px;">Konfirmasi</div>
+      <p id="confirm-body" class="muted" style="margin-top:8px;line-height:1.5;font-size:13px;"></p>
+      <div class="modal-actions">
+        <button id="confirm-cancel" class="btn-ghost" type="button">Batal</button>
+        <button id="confirm-ok" class="btn-danger" type="button">Ya, Lanjutkan</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Strip ?token= immediately from URL bar if present before anything else renders
+    if (window.location.search.includes("token=")) {
+      try { window.history.replaceState({}, document.title, "/"); } catch (_) {}
+    }
+
+    const STORAGE_THEME = "aegis.remote.theme";
+    const root = document.documentElement;
+    const savedTheme = localStorage.getItem(STORAGE_THEME) || "dark";
+    root.setAttribute("data-theme", savedTheme);
+
+    const authView = document.getElementById("auth-view");
+    const dashView = document.getElementById("dash-view");
+    const mobileTabs = document.getElementById("mobile-tabs");
+    const pinForm = document.getElementById("pin-form");
+    const pinInput = document.getElementById("pin-input");
+    const authErr = document.getElementById("auth-err");
+    const themeBtn = document.getElementById("theme-btn");
+    const connDot = document.getElementById("conn-dot");
+    const connLabel = document.getElementById("conn-label");
+    const reconnBanner = document.getElementById("reconn-banner");
+    const appSearch = document.getElementById("app-search");
+
+    let es = null;
+    let lastSnapshot = null;
+    let remoteControlEnabled = true;
+    let confirmCallback = null;
+    const historyBuf = [];
+
+    function syncThemeBtn() {
+      const t = root.getAttribute("data-theme");
+      themeBtn.textContent = t === "dark" ? "Light Frost" : "Dark Glass";
+    }
+    syncThemeBtn();
+    themeBtn.addEventListener("click", () => {
+      const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      root.setAttribute("data-theme", next);
+      localStorage.setItem(STORAGE_THEME, next);
+      syncThemeBtn();
+    });
+
+    document.getElementById("toggle-pin-vis").addEventListener("click", (e) => {
+      const isPwd = pinInput.type === "password";
+      pinInput.type = isPwd ? "text" : "password";
+      e.target.textContent = isPwd ? "Sembunyikan PIN" : "Tampilkan PIN";
+    });
+
+    // Sanitize numeric PIN input gracefully (supports mobile keyboards with spaces)
+    pinInput.addEventListener("input", () => {
+      const clean = pinInput.value.replace(/\D/g, "").slice(0, 6);
+      if (clean !== pinInput.value) pinInput.value = clean;
+      if (clean.length === 6) {
+        authErr.classList.add("hidden");
+      }
+    });
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.remove("hidden");
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => el.classList.add("hidden"), 3200);
+    }
+
+    function openConfirm(title, body, okLabel, onOk) {
+      document.getElementById("confirm-title").textContent = title;
+      document.getElementById("confirm-body").textContent = body;
+      document.getElementById("confirm-ok").textContent = okLabel;
+      confirmCallback = onOk;
+      document.getElementById("confirm-modal").classList.remove("hidden");
+    }
+    function closeConfirm() {
+      confirmCallback = null;
+      document.getElementById("confirm-modal").classList.add("hidden");
+    }
+    document.getElementById("confirm-cancel").addEventListener("click", closeConfirm);
+    document.getElementById("confirm-ok").addEventListener("click", () => {
+      const fn = confirmCallback;
+      closeConfirm();
+      if (fn) fn();
+    });
+
+    function showAuth(msg) {
+      if (es) { es.close(); es = null; }
+      dashView.classList.add("hidden");
+      mobileTabs.classList.add("hidden");
+      authView.classList.remove("hidden");
+      if (msg) {
+        authErr.textContent = msg;
+        authErr.classList.remove("hidden");
+      } else {
+        authErr.classList.add("hidden");
+      }
+    }
+
+    function fmtUptime(sec) {
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      return h > 0 ? `${h}j ${m}m uptime` : `${m}m uptime`;
+    }
+    function fmtMbps(bps) {
+      const m = (bps * 8) / 1000000;
+      if (m >= 1) return m.toFixed(1) + " Mbps";
+      return ((bps * 8) / 1000).toFixed(0) + " Kbps";
+    }
+    function barTone(pct) {
+      return pct >= 85 ? "#fb7185" : pct >= 68 ? "#fbbf24" : "#34d399";
+    }
+    function appIconHtml(name, iconUrl) {
+      if (iconUrl) return `<div class="app-icon"><img src="${iconUrl}" alt="" /></div>`;
+      const ch = (name || "A").trim().charAt(0).toUpperCase();
+      return `<div class="app-icon">${ch}</div>`;
+    }
+
+    function renderSparkline() {
+      const svg = document.getElementById("spark-svg");
+      if (historyBuf.length < 2) return;
+      const W = 460, H = 156, pad = 12;
+      const maxNet = Math.max(2, ...historyBuf.map(p => p.net));
+      const mapLine = (arr, maxV) => arr.map((v, i) => {
+        const x = (i / Math.max(1, arr.length - 1)) * W;
+        const y = H - pad - (Math.min(maxV, v) / maxV) * (H - pad * 2);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(" ");
+
+      const ramPts = mapLine(historyBuf.map(p => p.ram), 100);
+      const cpuPts = mapLine(historyBuf.map(p => p.cpu), 100);
+      const netPts = mapLine(historyBuf.map(p => p.net), maxNet);
+
+      svg.innerHTML = `
+        <line x1="0" y1="${H * 0.25}" x2="${W}" y2="${H * 0.25}" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 4"/>
+        <line x1="0" y1="${H * 0.5}" x2="${W}" y2="${H * 0.5}" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 4"/>
+        <line x1="0" y1="${H * 0.75}" x2="${W}" y2="${H * 0.75}" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 4"/>
+        <polyline fill="none" stroke="var(--sky)" stroke-width="2" stroke-opacity="0.7" points="${netPts}" />
+        <polyline fill="none" stroke="var(--muted)" stroke-width="1.8" stroke-dasharray="4 4" points="${cpuPts}" />
+        <polyline fill="none" stroke="var(--text)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" points="${ramPts}" />
+      `;
+    }
+
+    function renderHeavyApps(s) {
+      const q = (appSearch.value || "").trim().toLowerCase();
+      const list = (s.topHeavyApps || []).filter(a =>
+        !q || a.friendlyName.toLowerCase().includes(q) || a.processName.toLowerCase().includes(q)
+      );
+      document.getElementById("apps-sub").textContent = `${list.length} aplikasi aktif teratas`;
+      document.getElementById("heavy-list").innerHTML = list.map(a => {
+        const cls = a.severity === "HEAVY" ? "heavy" : a.severity === "MODERATE" ? "mod" : "";
+        const ram = a.totalRamMb >= 1024 ? (a.totalRamMb / 1024).toFixed(2) + " GB" : Math.round(a.totalRamMb) + " MB";
+        const pct = Math.min(100, Math.max(5, a.ramSharePercent * 2.5));
+        const pidsJson = JSON.stringify(a.pids || []);
+        const actionHtml = a.isProtected
+          ? `<span class="prot-badge">🔒 Dilindungi</span>`
+          : remoteControlEnabled
+            ? `<button class="kill-btn" type="button" data-kill-name="${escapeAttr(a.processName)}" data-kill-friendly="${escapeAttr(a.friendlyName)}" data-kill-ram="${escapeAttr(ram)}" data-kill-count="${a.processCount}" data-kill-pids='${pidsJson}'>Matikan</button>`
+            : `<span class="prot-badge">Read-Only</span>`;
+
+        return `<div class="app-row">
+          ${appIconHtml(a.friendlyName, a.iconDataUrl)}
+          <div class="app-meta">
+            <div class="row" style="gap:6px;">
+              <strong style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(a.friendlyName)}</strong>
+              <span class="muted num" style="font-size:11.5px;flex-shrink:0;">${ram} · ${a.totalCpuPercent.toFixed(0)}%</span>
+            </div>
+            <div class="muted" style="font-size:10.5px;margin-top:2px;">${a.processCount} proses · ${escapeHtml(a.plainImpactLabel)}</div>
+            <div class="bar-bg"><div class="bar-fill ${cls}" style="width:${pct}%"></div></div>
+          </div>
+          ${actionHtml}
+        </div>`;
+      }).join("") || `<div class="muted" style="text-align:center;padding:18px;">Tidak ada aplikasi cocok.</div>`;
+    }
+
+    function escapeHtml(s) {
+      return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    }
+    function escapeAttr(s) { return escapeHtml(s); }
+
+    function renderSnapshot(s) {
+      lastSnapshot = s;
+      remoteControlEnabled = Boolean(s.remoteControlEnabled);
+
+      document.getElementById("host-sub").textContent = `${s.hostnameMasked} · ${s.isAdmin ? "Admin" : "Standard"}`;
+      document.getElementById("health-score").textContent = s.healthScore;
+      document.getElementById("uptime-label").textContent = fmtUptime(s.uptimeSeconds || 0);
+      document.getElementById("m-cpu").textContent = Math.round(s.cpuPercent) + "%";
+      document.getElementById("bar-cpu").style.width = Math.max(4, s.cpuPercent) + "%";
+      document.getElementById("bar-cpu").style.background = barTone(s.cpuPercent);
+      document.getElementById("m-ram").textContent = s.ramPercent + "%";
+      document.getElementById("m-ram-gb").textContent = `${s.ramUsedGb} / ${s.ramTotalGb} GB`;
+      document.getElementById("bar-ram").style.width = Math.max(4, s.ramPercent) + "%";
+      document.getElementById("bar-ram").style.background = barTone(s.ramPercent);
+      document.getElementById("m-net-dl").textContent = "↓ " + fmtMbps(s.totalDownloadBps);
+      document.getElementById("m-net-ul").textContent = "↑ " + fmtMbps(s.totalUploadBps);
+      document.getElementById("m-temp").textContent = s.highestTempC != null ? Math.round(s.highestTempC) + "°C" : "—";
+      document.getElementById("m-disk").textContent = `C: ${s.diskFreeGb} GB bebas`;
+
+      document.getElementById("lg-ram").textContent = s.ramPercent + "%";
+      document.getElementById("lg-cpu").textContent = s.cpuPercent + "%";
+      document.getElementById("lg-net").textContent = (s.downloadMbps || 0).toFixed(1) + " Mb";
+      document.getElementById("adapter-label").textContent = `Adapter: ${s.activeAdapterName || "Wi-Fi / LAN"}`;
+      document.getElementById("net-mode-label").textContent = s.networkMode === "EXACT_ESTATS" ? "Exact EStats" : "Standard Mode";
+      document.getElementById("net-total-chip").textContent = `↓ ${(s.downloadMbps || 0).toFixed(1)} Mbps`;
+
+      document.getElementById("t-cpu").textContent = s.cpuTempC != null ? Math.round(s.cpuTempC) + "°C" : "—";
+      document.getElementById("t-gpu").textContent = s.gpuTempC != null ? Math.round(s.gpuTempC) + "°C" : "—";
+      document.getElementById("t-disk").textContent = `${s.diskFreeGb} GB`;
+
+      historyBuf.push({ ram: s.ramPercent, cpu: s.cpuPercent, net: s.downloadMbps || 0 });
+      if (historyBuf.length > 24) historyBuf.shift();
+      renderSparkline();
+
+      // Remote Control enable/disable state
+      document.getElementById("rc-badge").textContent = remoteControlEnabled ? "Aktif" : "Read-Only";
+      document.getElementById("rc-note").classList.toggle("hidden", remoteControlEnabled);
+      ["btn-boost", "btn-dns", "btn-audit", "btn-lock"].forEach(id => {
+        document.getElementById(id).disabled = !remoteControlEnabled;
+      });
+
+      // HITL notice only when awaiting approval
+      const hitl = document.getElementById("hitl-banner");
+      if (s.pendingActionPlanTitle) {
+        hitl.classList.remove("hidden");
+        document.getElementById("hitl-text").textContent = s.pendingActionPlanTitle;
+      } else {
+        hitl.classList.add("hidden");
+      }
+
+      const agentPill = document.getElementById("agent-pill");
+      agentPill.textContent = s.agentState === "MONITORING" ? "Standby" : s.agentState;
+
+      renderHeavyApps(s);
+
+      // Network leaderboard
+      const nets = s.topNetworkApps || [];
+      document.getElementById("net-list").innerHTML = nets.map(n => {
+        const pct = Math.min(100, Math.max(5, n.sharePercent));
+        return `<div class="app-row">
+          ${appIconHtml(n.friendlyName, n.iconDataUrl)}
+          <div class="app-meta">
+            <div class="row" style="gap:6px;">
+              <strong style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(n.friendlyName)}</strong>
+              <span class="num" style="font-size:11.5px;font-weight:600;flex-shrink:0;">↓ ${n.downloadMbps.toFixed(1)} · ↑ ${n.uploadMbps.toFixed(1)}</span>
+            </div>
+            <div class="muted" style="font-size:10.5px;margin-top:2px;">${escapeHtml(n.categoryLabel)} · ${n.sessionTotalMb.toFixed(1)} MB sesi</div>
+            <div class="bar-bg"><div class="bar-fill" style="width:${pct}%"></div></div>
+          </div>
+        </div>`;
+      }).join("") || `<div class="muted" style="text-align:center;padding:18px;">Belum ada trafik internet aktif.</div>`;
+
+      // Logs
+      const logs = s.recentRemoteActions || [];
+      document.getElementById("log-list").innerHTML = logs.map(l => `
+        <div class="log-item">
+          <div style="min-width:0;">
+            <strong>${escapeHtml(l.targetLabel)}</strong>
+            <div class="muted" style="font-size:10.5px;">${escapeHtml(l.message)}</div>
+          </div>
+          <span class="muted num" style="flex-shrink:0;">${escapeHtml(l.timestamp)}</span>
+        </div>
+      `).join("") || `<div class="muted" style="font-size:12px;">Belum ada perintah remote yang dikirim.</div>`;
+    }
+
+    appSearch.addEventListener("input", () => { if (lastSnapshot) renderHeavyApps(lastSnapshot); });
+
+    document.getElementById("heavy-list").addEventListener("click", (e) => {
+      const btn = e.target.closest(".kill-btn");
+      if (!btn) return;
+      const processName = btn.getAttribute("data-kill-name");
+      const friendlyName = btn.getAttribute("data-kill-friendly");
+      const ram = btn.getAttribute("data-kill-ram");
+      const count = btn.getAttribute("data-kill-count");
+      let pids = [];
+      try { pids = JSON.parse(btn.getAttribute("data-kill-pids") || "[]"); } catch (_) {}
+
+      openConfirm(
+        `Tutup paksa ${friendlyName}?`,
+        `Menutup ${friendlyName} (${count} proses, ${ram} RAM). Pekerjaan yang belum disimpan di aplikasi tersebut dapat hilang.`,
+        "Ya, Matikan Aplikasi",
+        async () => {
+          await sendAction("/api/action/terminate-app", { processName, friendlyName, pids });
+        }
+      );
+    });
+
+    async function sendAction(path, body) {
+      try {
+        const res = await fetch(path, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: body ? JSON.stringify(body) : "{}"
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          showAuth("");
+          return;
+        }
+        if (!res.ok) {
+          showToast(data.error || "Perintah ditolak.");
+          return;
+        }
+        showToast(data.message || "Perintah selesai.");
+      } catch (_) {
+        showToast("Gagal terhubung ke PC.");
+      }
+    }
+
+    document.getElementById("btn-boost").addEventListener("click", () => sendAction("/api/action/focus-boost"));
+    document.getElementById("btn-dns").addEventListener("click", () => sendAction("/api/action/flush-dns"));
+    document.getElementById("btn-audit").addEventListener("click", () => sendAction("/api/action/trigger-audit", { symptom: "deep_audit" }));
+    document.getElementById("btn-lock").addEventListener("click", () => {
+      openConfirm("Kunci layar PC?", "Layar Windows akan langsung dikunci (LockWorkStation).", "Ya, Kunci PC", () => sendAction("/api/action/lock-pc"));
+    });
+
+    document.getElementById("logout-btn").addEventListener("click", async () => {
+      await fetch("/api/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+      showAuth("");
+    });
+
+    // Mobile tab switcher
+    mobileTabs.addEventListener("click", (e) => {
+      const btn = e.target.closest(".mobile-tab");
+      if (!btn) return;
+      const tab = btn.getAttribute("data-tab");
+      document.querySelectorAll(".mobile-tab").forEach(b => b.classList.toggle("active", b === btn));
+      document.querySelectorAll(".m-panel").forEach(p => {
+        p.classList.toggle("active", p.getAttribute("data-panel") === tab);
+      });
+    });
+
+    function connectStream() {
+      if (es) es.close();
+      authView.classList.add("hidden");
+      dashView.classList.remove("hidden");
+      mobileTabs.classList.remove("hidden");
+      reconnBanner.classList.add("hidden");
+      connDot.classList.remove("warn");
+      connLabel.textContent = "Terhubung";
+
+      es = new EventSource("/api/stream");
+      es.onmessage = (ev) => {
+        try {
+          renderSnapshot(JSON.parse(ev.data));
+          connDot.classList.remove("warn");
+          connLabel.textContent = "Terhubung";
+          reconnBanner.classList.add("hidden");
+        } catch (_) {}
+      };
+      es.onerror = () => {
+        connDot.classList.add("warn");
+        connLabel.textContent = "Menyambung ulang";
+        reconnBanner.classList.remove("hidden");
+      };
+    }
+
+    pinForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const pin = pinInput.value.replace(/\D/g, "").slice(0, 6);
+      if (pin.length !== 6) {
+        showAuth("Masukkan tepat 6 digit PIN dari layar PC.");
+        return;
+      }
+      try {
+        const res = await fetch("/api/auth", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showAuth(data.error || "PIN salah. Cek layar AegisPC di PC Anda.");
+          return;
+        }
+        pinInput.value = "";
+        authErr.classList.add("hidden");
+        connectStream();
+      } catch (_) {
+        showAuth("Tidak dapat menghubungi server AegisPC.");
+      }
+    });
+
+    // Silent boot check: if HttpOnly cookie is already valid, open dashboard; otherwise show clean login WITHOUT stale error
+    fetch("/api/snapshot", { credentials: "same-origin" })
+      .then(r => {
+        if (!r.ok) { showAuth(""); return null; }
+        return r.json();
+      })
+      .then(data => {
+        if (data) {
+          renderSnapshot(data);
+          connectStream();
+        }
+      })
+      .catch(() => showAuth(""));
+  </script>
+</body>
+</html>
