@@ -17,6 +17,7 @@ import {
   Wrench,
   Zap,
 } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 import type {
   ActiveView,
   DetailsSubTab,
@@ -61,6 +62,7 @@ export function CommandPalette({
   onToggleTheme,
   onChangeMaterial,
 }: CommandPaletteProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -69,65 +71,65 @@ export function CommandPalette({
     () => [
       {
         id: "deep-audit",
-        label: "Run Deep Audit",
-        section: "Aksi Agen",
+        label: t.commandPalette.deepAudit,
+        section: t.commandPalette.secAgent,
         keywords: "audit scan deep cpu ram startup",
         icon: Play,
         action: onRunDeepAudit,
       },
       {
         id: "focus-boost",
-        label: "Focus Boost — Bebaskan RAM (Ctrl+Shift+B)",
-        section: "Aksi Cepat",
-        keywords: "focus boost ram trim free memory cepat ringan ctrl shift b",
+        label: t.commandPalette.focusBoost,
+        section: t.commandPalette.secQuick,
+        keywords: "focus boost ram trim free memory ctrl shift b",
         icon: Zap,
         action: () => onRunFocusBoost?.(),
       },
       {
         id: "toggle-pill",
-        label: "Toggle Floating Pill HUD (Ctrl+Shift+P)",
-        section: "Aksi Cepat",
-        keywords: "floating pill dynamic island hud widget notch ctrl shift p",
+        label: t.commandPalette.togglePill,
+        section: t.commandPalette.secQuick,
+        keywords: "floating pill dynamic island hud widget ctrl shift p",
         icon: PictureInPicture2,
         action: () => onTogglePill?.(),
       },
       {
         id: "nav-health",
-        label: "Buka Overview (Health Dashboard)",
-        section: "Navigasi",
+        label: t.commandPalette.openOverview,
+        section: t.commandPalette.secNav,
         keywords: "overview dashboard home health",
         icon: Activity,
         action: () => onNavigate("health"),
       },
       {
         id: "nav-details",
-        label: "Buka Details (System Monitor & Task Manager)",
-        section: "Navigasi",
+        label: t.commandPalette.openDetails,
+        section: t.commandPalette.secNav,
         keywords: "details monitor task manager cpu gpu thermal network processes startup services",
         icon: Cpu,
         action: () => onNavigate("details"),
       },
       {
         id: "nav-maintenance",
-        label: "Buka Perawatan (Cleaner, Crash Log, Driver & Update)",
-        section: "Navigasi",
-        keywords: "perawatan maintenance cleaner junk cache temp crash event log driver winget power plan",
+        label: t.commandPalette.openMaintenance,
+        section: t.commandPalette.secNav,
+        keywords: "maintenance cleaner cache temp crash event log driver winget power plan",
         icon: Wrench,
         action: () => onNavigate("maintenance"),
       },
       {
         id: "nav-details-processes",
-        label: "Details → Processes (Grouped Heavy Apps)",
-        section: "Navigasi",
-        keywords: "processes berat grouped ram cpu apps",
+        label: t.commandPalette.openProcesses,
+        section: t.commandPalette.secNav,
+        keywords: "processes grouped ram cpu apps",
         icon: Cpu,
         action: () =>
           onOpenDetailsSubTab ? onOpenDetailsSubTab("processes") : onNavigate("details"),
       },
       {
         id: "nav-details-network",
-        label: "Details → Network (Penyedot Internet Mbps)",
-        section: "Navigasi",
+        label: t.commandPalette.openNetwork,
+        section: t.commandPalette.secNav,
         keywords: "network internet mbps bandwidth wifi speed",
         icon: Cpu,
         action: () =>
@@ -135,99 +137,96 @@ export function CommandPalette({
       },
       {
         id: "nav-remote",
-        label: "Buka Remote Phone Monitor (QR & Tunnel)",
-        section: "Navigasi",
-        keywords: "remote phone hp qr cloudflared tunnel wifi",
+        label: t.commandPalette.openRemote,
+        section: t.commandPalette.secNav,
+        keywords: "remote phone qr cloudflared tunnel wifi",
         icon: Smartphone,
         action: () => onNavigate("remote"),
       },
       {
         id: "nav-plan",
-        label: "Buka Action Plan Console",
-        section: "Navigasi",
+        label: t.commandPalette.openPlan,
+        section: t.commandPalette.secNav,
         keywords: "action plan hitl approval",
         icon: ListChecks,
         action: () => onNavigate("plan"),
       },
       {
         id: "nav-trace",
-        label: "Buka Live Execution Trace",
-        section: "Navigasi",
+        label: t.commandPalette.openTrace,
+        section: t.commandPalette.secNav,
         keywords: "execution trace logs tools",
         icon: Terminal,
         action: () => onNavigate("trace"),
       },
       {
         id: "nav-rollback",
-        label: "Buka Rollback History",
-        section: "Navigasi",
-        keywords: "rollback history snapshots undo",
+        label: t.commandPalette.openRollback,
+        section: t.commandPalette.secNav,
+        keywords: "rollback history snapshots undo restore point",
         icon: History,
         action: () => onNavigate("rollback"),
       },
       {
         id: "nav-settings",
-        label: "Buka Settings",
-        section: "Navigasi",
-        keywords: "settings appearance opacity contrast admin",
+        label: t.commandPalette.openSettings,
+        section: t.commandPalette.secNav,
+        keywords: "settings appearance opacity contrast admin language",
         icon: Settings,
         action: () => onNavigate("settings"),
       },
       {
         id: "sim-crash",
-        label: "Inject Simulasi: App Crash 0xc0000005",
-        section: "Judge Simulation",
-        keywords: "simulasi crash figma 0xc0000005 event",
+        label: t.commandPalette.simCrash,
+        section: t.commandPalette.secSim,
+        keywords: "simulation crash figma 0xc0000005 event",
         icon: FlaskConical,
         action: () => onTriggerScenario("app_crash_0xc0000005"),
       },
       {
         id: "sim-ram",
-        label: "Inject Simulasi: RAM Bottleneck 89%",
-        section: "Judge Simulation",
-        keywords: "simulasi ram bottleneck startup bloat",
+        label: t.commandPalette.simRam,
+        section: t.commandPalette.secSim,
+        keywords: "simulation ram bottleneck startup bloat",
         icon: FlaskConical,
         action: () => onTriggerScenario("ram_bottleneck_bloat"),
       },
       {
         id: "sim-driver",
-        label: "Inject Simulasi: Outdated Driver & Winget",
-        section: "Judge Simulation",
-        keywords: "simulasi driver winget dns",
+        label: t.commandPalette.simDriver,
+        section: t.commandPalette.secSim,
+        keywords: "simulation driver winget dns",
         icon: FlaskConical,
         action: () => onTriggerScenario("outdated_driver_winget"),
       },
       {
         id: "toggle-theme",
-        label:
-          glassTheme === "light"
-            ? "Switch ke Dark Smoked Glass"
-            : "Switch ke Light Frost Glass",
-        section: "Tampilan",
+        label: glassTheme === "light" ? t.commandPalette.themeDark : t.commandPalette.themeLight,
+        section: t.commandPalette.secAppearance,
         keywords: "theme dark light frost glass",
         icon: glassTheme === "light" ? Moon : Sun,
         action: onToggleTheme,
       },
       {
         id: "mat-acrylic",
-        label: "Material Kaca: Acrylic (Frosted)",
-        section: "Tampilan",
+        label: t.commandPalette.matAcrylic,
+        section: t.commandPalette.secAppearance,
         keywords: "acrylic material glass",
         icon: Layers,
         action: () => onChangeMaterial("acrylic"),
       },
       {
         id: "mat-mica",
-        label: "Material Kaca: Mica / Soft Blur",
-        section: "Tampilan",
+        label: t.commandPalette.matMica,
+        section: t.commandPalette.secAppearance,
         keywords: "mica blur material glass",
         icon: Layers,
         action: () => onChangeMaterial("mica"),
       },
       {
         id: "mat-solid",
-        label: "Material Kaca: Solid",
-        section: "Tampilan",
+        label: t.commandPalette.matSolid,
+        section: t.commandPalette.secAppearance,
         keywords: "solid opaque material",
         icon: Layers,
         action: () => onChangeMaterial("solid"),
@@ -243,6 +242,7 @@ export function CommandPalette({
       onTogglePill,
       onToggleTheme,
       onTriggerScenario,
+      t,
     ],
   );
 
@@ -310,7 +310,7 @@ export function CommandPalette({
               setQuery(e.target.value);
               setSelectedIndex(0);
             }}
-            placeholder="Cari perintah, navigasi, simulasi, atau tampilan..."
+            placeholder={t.commandPalette.placeholder}
             className="aegis-text-primary w-full bg-transparent text-sm outline-none placeholder:text-zinc-400"
           />
           <kbd className="aegis-subtle-surface aegis-text-muted rounded-md px-1.5 py-0.5 font-mono text-[10px]">
@@ -320,9 +320,7 @@ export function CommandPalette({
 
         <div className="aegis-scroll max-h-80 overflow-y-auto p-2">
           {filtered.length === 0 ? (
-            <p className="aegis-text-muted py-8 text-center text-xs">
-              Tidak ada perintah yang cocok dengan "{query}".
-            </p>
+            <p className="aegis-text-muted py-8 text-center text-xs">{t.commandPalette.empty}</p>
           ) : (
             filtered.map((cmd, idx) => {
               const Icon = cmd.icon;

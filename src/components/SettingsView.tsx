@@ -7,6 +7,7 @@ import {
   Download,
   FileText,
   FlaskConical,
+  Globe,
   Info,
   Keyboard,
   Layers,
@@ -22,6 +23,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import type {
   AppearanceSettings,
@@ -69,7 +71,7 @@ const PILL_SLOT_OPTIONS: Array<{ id: PillMetricSlot; label: string }> = [
   { id: "cpu", label: "CPU" },
   { id: "ram", label: "RAM" },
   { id: "network", label: "Network" },
-  { id: "thermal", label: "Suhu" },
+  { id: "thermal", label: "Temp" },
 ];
 
 const PILL_ANCHOR_OPTIONS: Array<{ id: PillAnchor; label: string }> = [
@@ -118,12 +120,13 @@ export function SettingsView({
   onTriggerScenario,
   onToggleOffline,
 }: SettingsViewProps) {
+  const { lang, setLang, t } = useI18n();
   const [sensorDiagOpen, setSensorDiagOpen] = useState(false);
   const [sensorDiags, setSensorDiags] = useState<SensorSourceDiagnostic[]>([]);
   const [perfDiagOpen, setPerfDiagOpen] = useState(false);
   const [perfDiag, setPerfDiag] = useState<PerfDiagnosticsSnapshot | null>(null);
   const [versionInfo, setVersionInfo] = useState<AppVersionInfo>({
-    currentVersion: "0.3.0",
+    currentVersion: "0.4.0",
     isInstalledBuild: false,
     uninstallerPath: null,
   });
@@ -230,11 +233,44 @@ export function SettingsView({
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-5 pb-6">
       <div>
-        <h2 className="aegis-glass-heading text-lg font-semibold tracking-tight">Settings</h2>
-        <p className="aegis-glass-label text-xs">
-          Kustomisasi efek kaca, hak akses sistem, ambang batas daemon, dan pengujian juri.
-        </p>
+        <h2 className="aegis-glass-heading text-lg font-semibold tracking-tight">
+          {t.nav.settings}
+        </h2>
+        <p className="aegis-glass-label text-xs">{t.settings.appearanceSub}</p>
       </div>
+
+      {/* 0. Language / Bahasa Switcher */}
+      <section className="aegis-card flex flex-wrap items-center justify-between gap-3 rounded-[24px] p-5">
+        <div className="flex items-center gap-2.5">
+          <Globe className="aegis-text-primary h-4 w-4" />
+          <div>
+            <h3 className="aegis-text-primary text-sm font-semibold">
+              {t.settings.languageTitle}
+            </h3>
+            <p className="aegis-text-muted text-[11px]">{t.settings.languageSub}</p>
+          </div>
+        </div>
+        <div className="aegis-subtle-surface inline-flex items-center gap-1 rounded-full p-1 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => void setLang("en")}
+            className={`rounded-full px-3.5 py-1.5 transition ${
+              lang === "en" ? "bg-[#141416] text-white" : "aegis-text-secondary"
+            }`}
+          >
+            {t.settings.langEn}
+          </button>
+          <button
+            type="button"
+            onClick={() => void setLang("id")}
+            className={`rounded-full px-3.5 py-1.5 transition ${
+              lang === "id" ? "bg-[#141416] text-white" : "aegis-text-secondary"
+            }`}
+          >
+            {t.settings.langId}
+          </button>
+        </div>
+      </section>
 
       {/* 1. Appearance & Glassmorphism */}
       <section className="aegis-card space-y-4 rounded-[24px] p-5">
@@ -364,10 +400,12 @@ export function SettingsView({
         <div className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-2xl px-4 py-3">
           <div>
             <p className="aegis-text-primary text-xs font-semibold">
-              Reduce Motion / Ultra Low-RAM Blur
+              {t.settings.reduceMotion}
             </p>
             <p className="aegis-text-muted text-[11px]">
-              Matikan animasi transisi &amp; blur CSS tambahan untuk perangkat spek minimal.
+              {lang === "en"
+                ? "Disable extra CSS transitions and blur overlays on low-spec hardware."
+                : "Nonaktifkan transisi animasi & blur CSS tambahan untuk PC spek minimal."}
             </p>
           </div>
           <button
@@ -534,7 +572,7 @@ export function SettingsView({
                 System Access &amp; Startup
               </h3>
               <p className="aegis-text-muted text-[11px]">
-                {privilege.osVersion} · Perangkat {privilege.computerNameMasked}
+                {privilege.osVersion} · {privilege.computerNameMasked}
               </p>
             </div>
           </div>
@@ -546,17 +584,21 @@ export function SettingsView({
                 : "aegis-subtle-surface aegis-text-primary"
             }`}
           >
-            {privilege.isAdmin ? "Administrator Mode Active" : "Standard Mode"}
+            {privilege.isAdmin ? t.settings.adminActive : t.common.standardMode}
           </span>
         </div>
 
         <div className="aegis-subtle-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
           <p className="aegis-text-secondary max-w-md text-xs leading-relaxed">
             {privilege.isAdmin
-              ? "Akses penuh aktif: sensor ACPI/SMART, Mbps presisi EStats, HKLM Startup, dan Windows System Restore Point."
+              ? lang === "en"
+                ? "Full access enabled: ACPI/SMART thermal sensors, exact EStats Mbps, HKLM Startup, and Windows System Restore Points."
+                : "Akses penuh aktif: sensor ACPI/SMART, Mbps presisi EStats, HKLM Startup, dan Restore Point."
               : standardFallbackActive
-                ? "Fallback Standard Mode: elevasi UAC dibatalkan saat start. Aplikasi tetap berjalan aman tanpa fitur Admin."
-                : "Mode Standar cukup untuk pemantauan ringan & hapus cache aman. Aktifkan mode Administrator untuk sensor suhu & EStats penuh."}
+                ? t.settings.fallbackNote
+                : lang === "en"
+                  ? "Standard Mode supports lightweight monitoring and safe cache cleanup. Enable Administrator Mode for full sensors and EStats."
+                  : "Standard Mode cukup untuk pemantauan ringan & Cache aman. Aktifkan mode Administrator untuk sensor & EStats penuh."}
           </p>
 
           {!privilege.isAdmin && (
@@ -565,25 +607,18 @@ export function SettingsView({
               onClick={onRestartAsAdmin}
               className="rounded-full bg-[#141416] px-4 py-2 text-xs font-semibold text-white transition hover:bg-zinc-800"
             >
-              Restart as Administrator
+              {t.settings.adminBtn}
             </button>
           )}
         </div>
 
-        {/* Auto-Start Controls */}
         <div className="space-y-2 border-t border-zinc-500/12 pt-3">
           <div className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
             <div>
               <p className="aegis-text-primary text-xs font-semibold">
-                Jalankan Otomatis saat Windows Menyala
+                {t.settings.autoStartTitle}
               </p>
-              <p className="aegis-text-muted text-[11px]">
-                {autostart.enabled
-                  ? autostart.runAsAdmin
-                    ? `Aktif via Task Scheduler (HighestAvailable — tanpa pop-up UAC)${autostart.visibleInTaskManager ? " · Terlihat di Task Manager" : ""}.`
-                    : "Aktif via Registry HKCU Run (Terlihat di Task Manager Startup)."
-                  : "Nonaktif saat ini."}
-              </p>
+              <p className="aegis-text-muted text-[11px]">{t.settings.autoStartSub}</p>
             </div>
             <button
               type="button"
@@ -600,17 +635,17 @@ export function SettingsView({
                   : "aegis-subtle-surface aegis-text-secondary"
               }`}
             >
-              {autostart.enabled ? "Aktif" : "Mati"}
+              {autostart.enabled ? t.common.enabled : t.common.disabled}
             </button>
           </div>
 
           <div className="aegis-subtle-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
             <div>
               <p className="aegis-text-primary text-xs font-semibold">
-                Selalu Jalankan sebagai Administrator (Tanpa Pop-Up UAC)
+                {t.settings.autoStartAdminBtn}
               </p>
               <p className="aegis-text-muted text-[11px]">
-                Memakai Windows Task Scheduler (<code>AegisPC_AutoStart</code>).
+                Windows Task Scheduler (<code>AegisPC_AutoStart</code>).
               </p>
             </div>
             {privilege.isAdmin ? (
@@ -812,11 +847,9 @@ export function SettingsView({
           >
             <span className="aegis-text-primary inline-flex items-center gap-1.5 text-xs font-semibold">
               <FileText className="h-3.5 w-3.5" />
-              Lihat Terms of Service &amp; Privacy Policy
+              {t.settings.viewTosBtn}
             </span>
-            <span className="aegis-text-muted text-[11px]">
-              Tinjau ulang komitmen privasi lokal &amp; lisensi MIT AegisPC v1.0.
-            </span>
+            <span className="aegis-text-muted text-[11px]">{t.onboarding.legalSub}</span>
           </button>
         </div>
       </section>
@@ -965,12 +998,12 @@ export function SettingsView({
             <Info className="aegis-text-primary h-4 w-4" />
             <div>
               <h3 className="aegis-text-primary text-sm font-semibold">
-                Tentang &amp; Pembaruan AegisPC
+                {t.settings.aboutTitle}
               </h3>
               <p className="aegis-text-muted text-[11px] tabular-nums">
-                Versi terpasang:{" "}
+                {t.settings.installedVersion}{" "}
                 <strong className="aegis-text-primary">v{versionInfo.currentVersion}</strong>
-                {versionInfo.isInstalledBuild ? " • Build Installer Resmi" : " • Mode Dev / Portabel"}
+                {` • ${versionInfo.isInstalledBuild ? t.settings.installedBuild : t.settings.devBuild}`}
               </p>
             </div>
           </div>
@@ -983,7 +1016,7 @@ export function SettingsView({
               className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${updateChecking ? "animate-spin" : ""}`} />
-              {updateChecking ? "Mengecek..." : "Cek Pembaruan"}
+              {updateChecking ? t.settings.checking : t.settings.checkUpdates}
             </button>
 
             {versionInfo.isInstalledBuild && (
@@ -993,7 +1026,7 @@ export function SettingsView({
                 className="aegis-subtle-surface inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-rose-500 transition hover:bg-rose-500/12"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                Uninstall AegisPC
+                {t.settings.uninstallBtn}
               </button>
             )}
           </div>
@@ -1011,11 +1044,11 @@ export function SettingsView({
               <div className="flex flex-wrap items-center gap-2">
                 {updateResult.updateAvailable && updateResult.latestVersion && (
                   <span className="rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-bold text-white tabular-nums">
-                    Update Tersedia → v{updateResult.latestVersion}
+                    {t.settings.updateAvailable} → v{updateResult.latestVersion}
                   </span>
                 )}
                 <span className="aegis-text-muted text-[10.5px] tabular-nums">
-                  Dicek {updateResult.checkedAt}
+                  {t.settings.checkedAt} {updateResult.checkedAt}
                 </span>
               </div>
               <p className="aegis-text-primary mt-1 text-xs">{updateResult.summary}</p>
@@ -1030,7 +1063,7 @@ export function SettingsView({
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#141416] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
               >
                 <Download className="h-3.5 w-3.5" />
-                Unduh Update
+                {t.settings.downloadUpdate}
               </button>
             )}
           </div>

@@ -371,14 +371,26 @@ impl TelemetryState {
                         if started.elapsed() >= Duration::from_secs(RAM_SUSTAINED_SECS) && cooldown_ok
                         {
                             last_ram_alert = Some(std::time::Instant::now());
+                            let is_id = crate::i18n::active_lang().is_id();
                             emit_proactive_alert(
                                 &app,
                                 "RAM_HIGH",
-                                "AegisPC — RAM Hampir Penuh",
-                                &format!(
-                                    "Pemakaian RAM bertahan di {}% selama >30 detik. Klik Focus Boost atau tinjau proses berat.",
-                                    snap.ram_percent
-                                ),
+                                if is_id {
+                                    "AegisPC — RAM Hampir Penuh"
+                                } else {
+                                    "AegisPC — High Memory Usage"
+                                },
+                                &if is_id {
+                                    format!(
+                                        "Pemakaian RAM bertahan di {}% selama >30 detik. Klik Focus Boost atau tinjau Process berat.",
+                                        snap.ram_percent
+                                    )
+                                } else {
+                                    format!(
+                                        "RAM usage stayed at {}% for over 30 seconds. Run Focus Boost or review heavy processes.",
+                                        snap.ram_percent
+                                    )
+                                },
                             );
                         }
                     } else {
@@ -395,14 +407,26 @@ impl TelemetryState {
                             .unwrap_or(true);
                         if cooldown_ok {
                             last_disk_alert = Some(std::time::Instant::now());
+                            let is_id = crate::i18n::active_lang().is_id();
                             emit_proactive_alert(
                                 &app,
                                 "DISK_LOW",
-                                "AegisPC — Ruang Disk C: Menipis",
-                                &format!(
-                                    "Drive C: hanya tersisa {:.1} GB ({}%). Buka tab Perawatan -> Cleaner untuk membersihkan cache aman.",
-                                    snap.disk_free_gb, snap.disk_free_percent
-                                ),
+                                if is_id {
+                                    "AegisPC — Ruang Disk C: Menipis"
+                                } else {
+                                    "AegisPC — Low System Disk Space"
+                                },
+                                &if is_id {
+                                    format!(
+                                        "Drive C: hanya tersisa {:.1} GB ({}%). Buka tab Perawatan -> Cleaner untuk membersihkan Cache aman.",
+                                        snap.disk_free_gb, snap.disk_free_percent
+                                    )
+                                } else {
+                                    format!(
+                                        "Drive C: has only {:.1} GB ({}%) free. Open Maintenance -> Cleaner to remove safe cache files.",
+                                        snap.disk_free_gb, snap.disk_free_percent
+                                    )
+                                },
                             );
                         }
                     }
@@ -426,13 +450,24 @@ impl TelemetryState {
                                     .unwrap_or(true);
                                 if !is_first_probe && cooldown_ok {
                                     last_crash_alert = Some(std::time::Instant::now());
+                                    let is_id = crate::i18n::active_lang().is_id();
                                     emit_proactive_alert(
                                         &app,
                                         "APP_CRASH",
-                                        "AegisPC — Crash Aplikasi Terdeteksi",
-                                        &format!(
-                                            "Windows mencatat error baru pada {app_label} (Event ID {ev_id}). Buka Perawatan -> Crash & Log untuk terjemahan awam."
-                                        ),
+                                        if is_id {
+                                            "AegisPC — Crash Aplikasi Terdeteksi"
+                                        } else {
+                                            "AegisPC — Application Crash Detected"
+                                        },
+                                        &if is_id {
+                                            format!(
+                                                "Windows mencatat error baru pada {app_label} (Event ID {ev_id}). Buka Perawatan -> Crash & Log untuk penjelasan mudah."
+                                            )
+                                        } else {
+                                            format!(
+                                                "Windows logged a new error for {app_label} (Event ID {ev_id}). Open Maintenance -> Crash & Logs for details."
+                                            )
+                                        },
                                     );
                                 }
                             }

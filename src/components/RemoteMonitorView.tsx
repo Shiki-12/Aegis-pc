@@ -14,6 +14,7 @@ import {
   Wifi,
   AlertTriangle,
 } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import type { RemoteMonitorStatus } from "../types/agent";
 
@@ -25,6 +26,7 @@ interface RemoteMonitorViewProps {
 const CLOUDFLARED_INSTALL_CMD = "winget install Cloudflare.cloudflared";
 
 export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewProps) {
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [wantTunnel, setWantTunnel] = useState(
     status.tunnelState === "STARTING" || status.tunnelState === "CONNECTED",
@@ -178,10 +180,10 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
       return { label: "Menghubungkan...", cls: "bg-amber-500/15 text-amber-600 border border-amber-500/30" };
     }
     if (status.tunnelState === "UNAVAILABLE") {
-      return { label: "cloudflared Belum Ada", cls: "bg-amber-500/15 text-amber-600 border border-amber-500/30" };
+      return { label: "cloudflared N/A", cls: "bg-amber-500/15 text-amber-600 border border-amber-500/30" };
     }
     if (status.tunnelState === "ERROR") {
-      return { label: "Tunnel Gagal", cls: "bg-rose-500/15 text-rose-600 border border-rose-500/30" };
+      return { label: "Tunnel Error", cls: "bg-rose-500/15 text-rose-600 border border-rose-500/30" };
     }
     return { label: "Off", cls: "aegis-subtle-surface aegis-text-muted" };
   })();
@@ -192,11 +194,9 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
         <div>
           <h2 className="aegis-glass-heading flex items-center gap-2 text-lg font-semibold tracking-tight">
             <Smartphone className="h-4.5 w-4.5" />
-            Remote Phone Monitor
+            {t.remote.title}
           </h2>
-          <p className="aegis-glass-label text-xs">
-            Pantau suhu, RAM, proses berat, &amp; kendalikan PC dengan aman dari browser HP atau laptop lain.
-          </p>
+          <p className="aegis-glass-label text-xs">{t.remote.subtitle}</p>
         </div>
 
         <span
@@ -305,7 +305,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                   <div className="flex items-center gap-2 text-[11px] font-semibold text-amber-600">
                     <Terminal className="h-3.5 w-3.5 shrink-0" />
                     <span>
-                      `cloudflared` belum terpasang. Mode Wi-Fi lokal tetap bisa dipakai langsung!
+                      `cloudflared` optional — Local Wi-Fi Mode works directly without it.
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2 rounded-xl bg-black/8 px-3 py-1.5">
@@ -395,12 +395,8 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
 
             <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/5 px-3.5 py-2.5">
               <div>
-                <p className="text-xs font-semibold text-white">
-                  Izinkan Remote Control
-                </p>
-                <p className="text-[11px] text-zinc-400">
-                  Matikan aplikasi non-sistem, Focus Boost, Flush DNS, Kunci Layar, &amp; Deep Audit.
-                </p>
+                <p className="text-xs font-semibold text-white">{t.remote.rcToggle}</p>
+                <p className="text-[11px] text-zinc-400">{t.remote.rcNote}</p>
               </div>
               <button
                 type="button"
@@ -423,8 +419,8 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3.5 text-xs">
               <span className="text-zinc-300 tabular-nums">
                 {status.running
-                  ? `${status.connectedClients} perangkat sedang memantau live.`
-                  : "Server mati — tidak ada port jaringan yang dibuka."}
+                  ? `${status.connectedClients} ${t.remote.clientsConnected}`
+                  : t.common.offline}
               </span>
 
               {status.running && (
@@ -450,9 +446,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
               </span>
             </div>
             {status.recentActions.length === 0 ? (
-              <p className="aegis-text-muted text-xs">
-                Belum ada perintah yang dikirim dari HP atau browser lain.
-              </p>
+              <p className="aegis-text-muted text-xs">{t.remote.noActions}</p>
             ) : (
               <div className="aegis-scroll max-h-44 space-y-2 overflow-y-auto pr-1">
                 {status.recentActions.slice(0, 8).map((entry) => (

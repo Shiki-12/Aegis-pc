@@ -12,6 +12,7 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 import type { ActiveView, AgentState } from "../types/agent";
 
 interface SidebarProps {
@@ -21,6 +22,7 @@ interface SidebarProps {
 }
 
 export function Sidebar({ activeView, agentState, onSelectView }: SidebarProps) {
+  const { t } = useI18n();
   const [manualCollapsed, setManualCollapsed] = useState<boolean | null>(null);
   const [narrowViewport, setNarrowViewport] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth < 1080 : false,
@@ -43,18 +45,18 @@ export function Sidebar({ activeView, agentState, onSelectView }: SidebarProps) 
     icon: typeof Activity;
     badge?: string;
   }> = [
-    { id: "health", label: "Overview", icon: Activity },
-    { id: "details", label: "Details", icon: Cpu },
-    { id: "maintenance", label: "Perawatan", icon: Wrench },
+    { id: "health", label: t.nav.overview, icon: Activity },
+    { id: "details", label: t.nav.details, icon: Cpu },
+    { id: "maintenance", label: t.nav.maintenance, icon: Wrench },
     {
       id: "plan",
-      label: "Action Plan",
+      label: t.nav.actionPlan,
       icon: ListChecks,
       badge: awaitingApproval ? "HITL" : undefined,
     },
-    { id: "trace", label: "Execution Trace", icon: Terminal },
-    { id: "rollback", label: "Rollback", icon: History },
-    { id: "remote", label: "Remote", icon: Smartphone },
+    { id: "trace", label: t.nav.executionTrace, icon: Terminal },
+    { id: "rollback", label: t.nav.rollback, icon: History },
+    { id: "remote", label: t.nav.remote, icon: Smartphone },
   ];
 
   return (
@@ -78,7 +80,7 @@ export function Sidebar({ activeView, agentState, onSelectView }: SidebarProps) 
                 <p className="aegis-text-primary truncate text-sm font-bold tracking-tight">
                   AegisPC
                 </p>
-                <p className="aegis-text-muted truncate text-[11px]">System Health</p>
+                <p className="aegis-text-muted truncate text-[11px]">{t.nav.tagline}</p>
               </div>
             )}
           </div>
@@ -86,8 +88,8 @@ export function Sidebar({ activeView, agentState, onSelectView }: SidebarProps) 
           <button
             type="button"
             onClick={() => setManualCollapsed(!isCompact)}
-            title={isCompact ? "Perluas Sidebar" : "Ciutkan Sidebar"}
-            aria-label={isCompact ? "Expand sidebar" : "Collapse sidebar"}
+            title={isCompact ? t.nav.expandSidebar : t.nav.collapseSidebar}
+            aria-label={isCompact ? t.nav.expandSidebar : t.nav.collapseSidebar}
             className="aegis-subtle-surface aegis-text-muted inline-flex h-6 w-6 items-center justify-center rounded-full transition hover:opacity-90"
           >
             {isCompact ? (
@@ -98,7 +100,7 @@ export function Sidebar({ activeView, agentState, onSelectView }: SidebarProps) 
           </button>
         </div>
 
-        <nav className="space-y-1.5" aria-label="Navigasi Utama">
+        <nav className="space-y-1.5" aria-label={t.nav.overview}>
           {primaryNav.map((item) => {
             const Icon = item.icon;
             const isActive = activeView === item.id;
@@ -145,7 +147,7 @@ export function Sidebar({ activeView, agentState, onSelectView }: SidebarProps) 
       <div className="border-t border-zinc-500/12 pt-3">
         <button
           type="button"
-          title={isCompact ? "Settings" : undefined}
+          title={isCompact ? t.nav.settings : undefined}
           onClick={() => onSelectView("settings")}
           className={`group relative flex w-full items-center rounded-2xl py-2.5 text-xs font-semibold transition-all duration-200 ${
             isCompact ? "justify-center px-0" : "gap-2.5 px-3.5"
@@ -156,10 +158,10 @@ export function Sidebar({ activeView, agentState, onSelectView }: SidebarProps) 
           }`}
         >
           <Settings className="h-4 w-4 shrink-0" />
-          {!isCompact && <span>Settings</span>}
+          {!isCompact && <span>{t.nav.settings}</span>}
           {isCompact && (
             <span className="aegis-sticky-glass aegis-text-primary pointer-events-none absolute left-full z-30 ml-2.5 hidden whitespace-nowrap rounded-xl px-2.5 py-1 text-[11px] font-semibold group-hover:block">
-              Settings
+              {t.nav.settings}
             </span>
           )}
         </button>

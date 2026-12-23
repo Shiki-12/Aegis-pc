@@ -11,7 +11,7 @@ export function PerformanceSubTab({ data, onAnalyzeWithAI }: PerformanceSubTabPr
   if (!data) {
     return (
       <div className="aegis-card flex min-h-[280px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
-        Memuat telemetri perangkat keras...
+        Loading hardware telemetry...
       </div>
     );
   }
@@ -243,12 +243,12 @@ export function PerformanceSubTab({ data, onAnalyzeWithAI }: PerformanceSubTabPr
                     )}
                     {gpu.temperatureC !== null && (
                       <span className="aegis-text-secondary">
-                        Suhu: <strong className="aegis-text-primary">{gpu.temperatureC}°C</strong>
+                        Temp: <strong className="aegis-text-primary">{gpu.temperatureC}°C</strong>
                       </span>
                     )}
                     {gpu.powerWatts !== null && (
                       <span className="aegis-text-secondary">
-                        Daya: <strong className="aegis-text-primary">{gpu.powerWatts} W</strong>
+                        Power: <strong className="aegis-text-primary">{gpu.powerWatts} W</strong>
                       </span>
                     )}
                     {gpu.fanPercent !== null && (

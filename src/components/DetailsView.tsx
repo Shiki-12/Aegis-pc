@@ -11,6 +11,7 @@ import {
   Thermometer,
   X,
 } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import type {
   DetailsSubTab,
@@ -42,6 +43,7 @@ const SUB_TABS: Array<{ id: DetailsSubTab; label: string; icon: typeof Cpu }> = 
 ];
 
 export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: DetailsViewProps) {
+  const { t } = useI18n();
   const [subTab, setSubTab] = useState<DetailsSubTab>(initialSubTab);
   const [livePaused, setLivePaused] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -175,11 +177,9 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
         <div>
           <h2 className="aegis-glass-heading flex items-center gap-2 text-lg font-semibold tracking-tight">
             <Activity className="h-4.5 w-4.5" />
-            Details — System Monitor
+            {t.titleBar.details}
           </h2>
-          <p className="aegis-glass-label text-xs">
-            Inspeksi perangkat keras, proses, jaringan, layanan, &amp; sensor suhu Windows nyata.
-          </p>
+          <p className="aegis-glass-label text-xs">{t.trace.subtitle}</p>
         </div>
 
         <div className="flex items-center gap-2">

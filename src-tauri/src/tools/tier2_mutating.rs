@@ -3,6 +3,7 @@
 //! logs sanitized audit trails to SQLite (`aegis.db`), and records rollback snapshots where reversible.
 
 use crate::db::{DbState, NewRollbackSession};
+use crate::i18n::{tr, tr_owned};
 use crate::monitor::hidden_command;
 use crate::privilege::is_current_process_elevated;
 use crate::tools::denylist::sanitize_user_path;
@@ -211,13 +212,23 @@ pub fn clean_temp_cache_impl(db: &DbState, target_ids: Vec<String>) -> CleanCach
     }
 
     let total_mb = ((total_bytes as f64 / 1_048_576.0) * 10.0).round() / 10.0;
-    let summary_text = format!(
-        "Dibebaskan {:.1} MB ({} file dihapus, {} file aktif dilewati)",
-        total_mb, total_deleted, total_skipped
+    let summary_text = tr_owned(
+        format!(
+            "Freed {:.1} MB ({} files deleted, {} active files skipped)",
+            total_mb, total_deleted, total_skipped
+        ),
+        format!(
+            "Dibebaskan {:.1} MB ({} file dihapus, {} file aktif dilewati)",
+            total_mb, total_deleted, total_skipped
+        ),
     );
 
     let _ = db.insert_rollback_session(NewRollbackSession {
-        trigger_title: "Pembersihan Cache & File Sementara Aman".to_string(),
+        trigger_title: tr(
+            "Safe Cache & Temporary Files Cleanup",
+            "Pembersihan Cache & File Sementara Aman",
+        )
+        .to_string(),
         category: "cleaner".to_string(),
         summary_before_after: summary_text.clone(),
         saved_ram_mb: 0.0,
@@ -256,11 +267,19 @@ pub fn restart_problem_device_impl(
     device_class: &str,
 ) -> Result<String, String> {
     if !is_current_process_elevated() {
-        return Err("Mode Administrator diperlukan untuk me-restart perangkat hardware.".to_string());
+        return Err(tr(
+            "Administrator Mode is required to restart hardware devices.",
+            "Mode Administrator diperlukan untuk me-restart perangkat hardware.",
+        )
+        .to_string());
     }
     let clean_id = validate_device_instance_id(instance_id)?;
     if is_critical_device_class(device_class, &clean_id) {
-        return Err("Perangkat vital sistem (Storage / PCI / Root Bus) dilindungi dan tidak dapat di-restart dari sini.".to_string());
+        return Err(tr(
+            "Critical system devices (Storage / PCI / Root Bus) are protected and cannot be restarted here.",
+            "Perangkat vital sistem (Storage / PCI / Root Bus) dilindungi dan tidak bisa di-restart dari sini.",
+        )
+        .to_string());
     }
 
     let start = Instant::now();
@@ -371,10 +390,17 @@ pub fn winget_upgrade_package_impl(db: &DbState, raw_id: &str) -> Result<String,
     };
 
     if success {
+        let msg = tr_owned(
+            format!("{package_id} was successfully updated via Winget."),
+            format!("{package_id} berhasil diperbarui lewat Winget."),
+        );
         let _ = db.insert_rollback_session(NewRollbackSession {
-            trigger_title: format!("Update Aplikasi: {package_id}"),
+            trigger_title: tr_owned(
+                format!("App Update: {package_id}"),
+                format!("Update Aplikasi: {package_id}"),
+            ),
             category: "winget".to_string(),
-            summary_before_after: result_msg.clone(),
+            summary_before_after: msg.clone(),
             saved_ram_mb: 0.0,
             saved_disk_mb: 0.0,
             actions_count: 1,
@@ -461,8 +487,10 @@ pub fn set_power_profile_impl(
         .find(|p| p.guid == key || p.mode_key == key)
         .cloned()
         .ok_or_else(|| {
-            // Fallback to Windows built-in standard GUIDs when plan is hidden on modern laptops
-            format!("Profil daya '{guid_or_mode}' tidak tersedia pada laptop ini.")
+            tr_owned(
+                format!("Power Plan '{guid_or_mode}' is not available on this PC."),
+                format!("Power Plan '{guid_or_mode}' tidak tersedia pada PC ini."),
+            )
         })?;
 
     let out = hidden_command("powercfg")
@@ -493,7 +521,10 @@ pub fn set_power_profile_impl(
     if record_rollback && prev_active.as_ref().map(|p| p.guid.as_str()) != Some(&target.guid) {
         if let Some(prev) = prev_active {
             let _ = db.insert_rollback_session(NewRollbackSession {
-                trigger_title: format!("Perubahan Power Plan: {}", target.friendly_name),
+                trigger_title: tr_owned(
+                    format!("Power Plan Change: {}", target.friendly_name),
+                    format!("Perubahan Power Plan: {}", target.friendly_name),
+                ),
                 category: "power_plan".to_string(),
                 summary_before_after: summary.clone(),
                 saved_ram_mb: 0.0,
@@ -536,10 +567,11 @@ pub fn create_windows_restore_point_impl(
     raw_description: &str,
 ) -> Result<String, String> {
     if !is_current_process_elevated() {
-        return Err(
-            "Mode Administrator diperlukan untuk membuat Windows System Restore Point."
-                .to_string(),
-        );
+        return Err(tr(
+            "Administrator Mode is required to create a Windows System Restore Point.",
+            "Mode Administrator diperlukan untuk membuat Windows Restore Point.",
+        )
+        .to_string());
     }
     let clean_desc: String = raw_description
         .trim()
@@ -567,11 +599,18 @@ Checkpoint-Computer -Description '{description}' -RestorePointType 'MODIFY_SETTI
         .map_err(|e| format!("Gagal memanggil Checkpoint-Computer: {e}"))?;
 
     if out.status.success() {
-        let msg = format!("Windows Restore Point '{description}' berhasil dibuat.");
+        let msg = tr_owned(
+            format!("Windows Restore Point '{description}' created successfully."),
+            format!("Windows Restore Point '{description}' berhasil dibuat."),
+        );
         let _ = db.insert_rollback_session(NewRollbackSession {
             trigger_title: format!("Restore Point: {description}"),
             category: "restore_point".to_string(),
-            summary_before_after: "Checkpoint sistem Windows tersimpan untuk pemulihan penuh via System Restore.".to_string(),
+            summary_before_after: tr(
+                "Windows system checkpoint saved for full recovery via System Restore.",
+                "Checkpoint sistem Windows tersimpan untuk pemulihan penuh via System Restore.",
+            )
+            .to_string(),
             saved_ram_mb: 0.0,
             saved_disk_mb: 0.0,
             actions_count: 1,
@@ -592,11 +631,20 @@ Checkpoint-Computer -Description '{description}' -RestorePointType 'MODIFY_SETTI
     } else {
         let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
         let friendly = if stderr.contains("disabled") || stderr.contains("protection") {
-            "System Protection sedang nonaktif pada drive C:. Aktifkan dulu lewat Control Panel -> System -> System Protection."
+            tr(
+                "System Protection is disabled on drive C:. Enable it in Control Panel -> System -> System Protection.",
+                "System Protection sedang nonaktif pada drive C:. Aktifkan lewat Control Panel -> System -> System Protection.",
+            )
         } else if stderr.contains("1440") || stderr.contains("frequency") || stderr.contains("24") {
-            "Windows membatasi pembuatan Restore Point maksimal 1 kali setiap 24 jam. Restore Point sebelumnya masih tersimpan aman."
+            tr(
+                "Windows limits Restore Point creation to once every 24 hours. Your previous Restore Point is still safe.",
+                "Windows membatasi pembuatan Restore Point maksimal 1 kali setiap 24 jam. Restore Point sebelumnya masih aman.",
+            )
         } else {
-            "Gagal membuat Restore Point. Pastikan System Protection pada drive C: aktif dan ruang disk mencukupi."
+            tr(
+                "Failed to create Restore Point. Ensure System Protection is enabled on C: and free disk space is available.",
+                "Gagal membuat Restore Point. Pastikan System Protection di C: aktif dan ruang Disk mencukupi.",
+            )
         };
         let _ = db.insert_audit_log(
             "USER",
@@ -645,9 +693,19 @@ pub fn execute_rollback_session_impl(db: &DbState, session_id: &str) -> Result<S
             if !out.status.success() {
                 return Err("Windows gagal mengembalikan Power Plan sebelumnya.".to_string());
             }
-            format!("Power Plan berhasil dikembalikan ke {prev_name}.")
+            format!(
+                "{}",
+                tr_owned(
+                    format!("Power Plan restored to {prev_name}."),
+                    format!("Power Plan berhasil dikembalikan ke {prev_name}."),
+                )
+            )
         }
-        _ => "Snapshot ditandai telah dipulihkan.".to_string(),
+        _ => tr(
+            "Snapshot marked as restored.",
+            "Snapshot ditandai sudah dipulihkan.",
+        )
+        .to_string(),
     };
 
     db.mark_session_rolled_back(session_id)?;

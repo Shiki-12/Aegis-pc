@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, Lock, RefreshCw, X } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import type { ProcessEntry } from "../types/agent";
 
@@ -16,6 +17,7 @@ export function ProcessInspectorPopover({
   onClose,
   onOpenDetailsProcesses,
 }: ProcessInspectorPopoverProps) {
+  const { lang, t } = useI18n();
   const [processes, setProcesses] = useState<ProcessEntry[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -52,7 +54,7 @@ export function ProcessInspectorPopover({
               Process Inspector ({focusMetric === "cpu" ? "Sort by CPU" : "Sort by RAM"})
             </p>
             <h3 className="aegis-text-primary mt-0.5 text-base font-bold">
-              Proses Aktif Teratas Windows
+              {lang === "en" ? "Top Active Windows Processes" : "Process Aktif Teratas Windows"}
             </h3>
           </div>
           <div className="flex items-center gap-1.5">
@@ -60,7 +62,7 @@ export function ProcessInspectorPopover({
               type="button"
               onClick={() => void loadProcesses()}
               disabled={loading}
-              title="Segarkan daftar proses"
+              title={t.common.refresh}
               className="aegis-subtle-surface aegis-text-secondary inline-flex h-8 w-8 items-center justify-center rounded-full transition hover:opacity-80 disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -68,7 +70,7 @@ export function ProcessInspectorPopover({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Tutup Process Inspector"
+              aria-label={t.common.close}
               className="aegis-subtle-surface aegis-text-secondary inline-flex h-8 w-8 items-center justify-center rounded-full transition hover:opacity-80"
             >
               <X className="h-4 w-4" />
@@ -128,7 +130,7 @@ export function ProcessInspectorPopover({
               }}
               className="inline-flex items-center gap-1.5 rounded-full bg-[#141416] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
             >
-              Buka Details System Monitor
+              {t.pill.openDetails}
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>

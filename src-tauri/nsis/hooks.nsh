@@ -1,5 +1,5 @@
-; AegisPC Custom NSIS Installer & Uninstaller Hooks (Tauri v2 compatible)
-; - Smart Update vs Reinstall detection (with graceful process close before overwrite)
+; AegisPC Custom NSIS Installer & Uninstaller Hooks (100% American English / en-US)
+; - Smart Update vs. Repair/Reinstall detection (graceful process shutdown before overwrite)
 ; - Custom Interactive Uninstaller ("Are you sure?" + Task Scheduler/Startup cleanup
 ;   + optional deletion of %APPDATA%\AegisPC preferences & local SQLite aegis.db)
 ; - Fully safe under /S (silent), /P (passive), and /UPDATE modes.
@@ -16,16 +16,16 @@
 
     ${If} $R0 != ""
       ${If} $R0 != "${VERSION}"
-        MessageBox MB_YESNO|MB_ICONQUESTION "AegisPC versi $R0 terdeteksi di perangkat Anda.$\n$\nApakah Anda ingin melakukan UPDATE ke versi ${VERSION}?$\n(Preferensi, persetujuan TOS, dan database lokal aegis.db Anda akan tetap aman dipertahankan.)" IDYES +2
+        MessageBox MB_YESNO|MB_ICONQUESTION "AegisPC version $R0 is currently installed on this computer.$\n$\nDo you want to UPDATE to version ${VERSION}?$\n(Your preferences, Terms of Service consent, and local aegis.db database will be safely preserved.)" IDYES +2
         Abort
       ${Else}
-        MessageBox MB_YESNO|MB_ICONQUESTION "AegisPC versi ${VERSION} sudah terpasang di perangkat Anda.$\n$\nApakah Anda ingin memperbaiki / menginstal ulang AegisPC ${VERSION}?" IDYES +2
+        MessageBox MB_YESNO|MB_ICONQUESTION "AegisPC version ${VERSION} is already installed on this computer.$\n$\nDo you want to repair or reinstall AegisPC ${VERSION}?" IDYES +2
         Abort
       ${EndIf}
     ${EndIf}
   ${EndIf}
 
-  ; Tutup proses aktif dengan bersih agar file .exe tidak terkunci saat overwrite/update
+  ; Gracefully close running processes so executables are not locked during update/overwrite
   nsExec::ExecToStack 'taskkill /F /IM aegis-pc.exe'
   Pop $R1
   Pop $R2
@@ -36,18 +36,18 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
-  ; Tidak melakukan penghapusan data pengguna saat install/update agar TOS & aegis.db tetap utuh
+  ; Preserve all user data, preferences, and SQLite database during install/update
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
   ${IfNot} ${Silent}
   ${AndIf} $PassiveMode <> 1
   ${AndIf} $UpdateMode <> 1
-    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Apakah Anda yakin ingin menghapus AegisPC dari komputer ini?$\n$\nAplikasi pemantauan, Floating Pill, dan Auto-Start AegisPC akan dihentikan." IDYES +2
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Are you sure you want to uninstall AegisPC from this computer?$\n$\nBackground monitoring, the Floating Pill HUD, and Auto-Start will be stopped." IDYES +2
     Abort
   ${EndIf}
 
-  ; Hentikan proses AegisPC dan cloudflared jika masih aktif di latar belakang
+  ; Stop running AegisPC and cloudflared processes before removing files
   nsExec::ExecToStack 'taskkill /F /IM aegis-pc.exe'
   Pop $R1
   Pop $R2
@@ -56,7 +56,7 @@
   Pop $R2
   Sleep 400
 
-  ; Bersihkan jejak Auto-Start hanya saat uninstall penuh (bukan saat /UPDATE)
+  ; Clean up Auto-Start entries only on full uninstall (never during /UPDATE)
   ${If} $UpdateMode <> 1
     nsExec::ExecToStack 'schtasks /Delete /F /TN "AegisPC_AutoStart"'
     Pop $R1
@@ -72,12 +72,12 @@
   ${AndIf} $UpdateMode <> 1
     SetShellVarContext current
     IfFileExists "$APPDATA\AegisPC\*.*" 0 aegis_skip_appdata_prompt
-      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Hapus juga data preferensi, persetujuan TOS, dan riwayat database lokal AegisPC?$\n$\nLokasi: $APPDATA\AegisPC$\n$\n• Pilih YES untuk menghapus bersih seluruh data.$\n• Pilih NO untuk menyimpan preferensi Anda jika berencana menginstal ulang nanti." IDYES aegis_del_appdata IDNO aegis_keep_appdata
+      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Do you also want to delete your preferences, Terms of Service consent, and local AegisPC database?$\n$\nLocation: $APPDATA\AegisPC$\n$\n- Select YES to permanently delete all local data.$\n- Select NO to keep your preferences in case you reinstall later." IDYES aegis_del_appdata IDNO aegis_keep_appdata
       aegis_del_appdata:
         RMDir /r "$APPDATA\AegisPC"
       aegis_keep_appdata:
     aegis_skip_appdata_prompt:
 
-    MessageBox MB_OK|MB_ICONINFORMATION "AegisPC telah berhasil dihapus dari komputer Anda."
+    MessageBox MB_OK|MB_ICONINFORMATION "AegisPC has been successfully uninstalled from your computer."
   ${EndIf}
 !macroend

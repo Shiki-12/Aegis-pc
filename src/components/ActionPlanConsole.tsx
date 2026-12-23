@@ -13,6 +13,7 @@ import {
   Terminal,
   XCircle,
 } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 import type { ActionPlan, AgentState } from "../types/agent";
 import { RiskBadge } from "./ui/StateBadge";
 
@@ -37,6 +38,7 @@ export function ActionPlanConsole({
   onOpenRollback,
   onReturnToMonitoring,
 }: ActionPlanConsoleProps) {
+  const { lang, t } = useI18n();
   const [expandedTechIds, setExpandedTechIds] = useState<Record<string, boolean>>({});
 
   const toggleTech = (id: string) => {
@@ -63,13 +65,11 @@ export function ActionPlanConsole({
         </div>
         <h2 className="aegis-text-primary mt-4 text-base font-bold">
           {isInProgress
-            ? `Agen Sedang Bekerja (${agentState})`
-            : "Belum Ada Action Plan Menunggu Persetujuan"}
+            ? `${lang === "en" ? "Agent Working" : "Agen Sedang Bekerja"} (${agentState})`
+            : t.plan.emptyTitle}
         </h2>
         <p className="aegis-text-muted mt-1.5 max-w-md text-xs leading-relaxed">
-          {isInProgress
-            ? "Agen sedang menjalankan diagnostik read-only dan menyusun rencana pemulihan terstruktur. Pantau progres melalui Execution Trace."
-            : "Jalankan Deep Audit atau pilih salah satu gejala di Overview untuk menghasilkan rencana perbaikan Human-in-the-Loop."}
+          {isInProgress ? t.trace.subtitle : t.plan.emptySub}
         </p>
         {!isInProgress && (
           <button
@@ -78,7 +78,7 @@ export function ActionPlanConsole({
             className="mt-5 inline-flex items-center gap-2 rounded-full bg-[#141416] px-4 py-2 text-xs font-semibold text-white transition hover:bg-zinc-800"
           >
             <Play className="h-3.5 w-3.5" />
-            Run Deep Audit Sekarang
+            {t.plan.runAudit}
           </button>
         )}
       </div>
@@ -310,7 +310,7 @@ export function ActionPlanConsole({
               Auto-Snapshot Ready
             </span>
             <span className="aegis-text-secondary text-xs font-medium tabular-nums">
-              {selectedCount} dari {activePlan.items.length} langkah dipilih
+              {selectedCount} / {activePlan.items.length}
             </span>
           </div>
 
@@ -321,7 +321,7 @@ export function ActionPlanConsole({
               className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition hover:opacity-80"
             >
               <XCircle className="h-3.5 w-3.5" />
-              Tolak Rencana
+              {t.plan.reject}
             </button>
             <button
               type="button"
@@ -330,7 +330,7 @@ export function ActionPlanConsole({
               className="inline-flex items-center gap-1.5 rounded-full bg-[#141416] px-5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <CheckCircle2 className="h-3.5 w-3.5" />
-              Setujui &amp; Jalankan Aksi Terpilih
+              {t.plan.approveExecute}
             </button>
           </div>
         </div>

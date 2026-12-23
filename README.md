@@ -1,6 +1,6 @@
 # AegisPC — Autonomous Windows Self-Healing & Performance Agent
 
-> **Target Platform:** Windows 10/11 (64-bit) | **Desktop Runtime:** Tauri v2 (`com.aegispc.app`) | **AI Engine:** Xkiro API (`qwen/qwen3.8-max:free`)  
+> **Versi:** `v0.4.0` (Frontend & Non-AI Core Milestone) | **Platform:** Windows 10/11 (64-bit) | **Runtime:** Tauri v2 (`com.aegispc.app`) | **AI Engine:** Xkiro API (`qwen/qwen3.8-max:free`)  
 > **Kompetisi:** Software Development — GDG on Campus IPB University (*Agentic Era: Human-AI Collaboration in the Digital Economy*)
 
 ![AegisPC Desktop Glassmorphism UI](public/demo_view.png)
@@ -9,64 +9,101 @@
 
 ## 1. Ringkasan Eksekutif & Latar Belakang Masalah
 
-**AegisPC** adalah aplikasi desktop Windows berbasis *native background daemon* yang ringan (dibangun dengan **Rust + Tauri v2**) dan berperan sebagai **"Personal IT Support Agent"** bagi **pekerja digital mandiri** (*freelancer*, kreator konten independen, dan admin operasional UMKM digital) yang bekerja tanpa tim IT perusahaan.
+**AegisPC** adalah aplikasi desktop Windows berbasis *native background daemon* yang ringan (dibangun dengan **Rust + Tauri v2 + React 19**) dan berperan sebagai **"Personal IT Support Agent"** bagi **pekerja digital mandiri** (*freelancer*, kreator konten independen, dan admin operasional UMKM digital) yang bekerja tanpa tim IT perusahaan.
 
-Ketika laptop Windows melambat ekstrem (*RAM/CPU bottleneck*) atau aplikasi kerja mengalami *crash* di tengah pengerjaan proyek, pengguna awam mengalami *downtime* produktivitas langsung. Utilitas bawaan Windows seperti *Event Viewer* dan *Task Manager* terlalu teknis untuk mendiagnosis akar masalah, sedangkan utilitas pembersih konvensional bersifat pasif dan berisiko merusak sistem tanpa mekanisme pemulihan.
-
----
-
-## 2. Solusi & Nilai Tambah (*Value Proposition*)
-
-1. **Proaktif & Low-Overhead Daemon (Destroy-on-Close-to-Tray):** Pemantauan telemetri Windows nyata (*1:1 Task Manager* via Win32 `GlobalMemoryStatusEx` & `sysinfo`) berjalan senyap di Rust. Saat jendela ditutup ke *System Tray*, WebView2 dihancurkan (`window.destroy()`) untuk melepaskan RAM sementara daemon Rust tetap aktif.
-2. **Konsol Eksekusi Terstruktur (Bukan Sekadar Chatbot):** Masalah diterjemahkan ke bahasa awam (*Apa yang Terjadi*, *Akar Masalah*, *Estimasi Penghematan*) lengkap dengan kartu langkah granular yang dapat dicentang di **Action Plan Console**.
-3. **Human-in-the-Loop (HITL) & One-Click Rollback:** Agen tidak pernah memiliki akses *shell* bebas. Mutasi sistem hanya dijalankan lewat *whitelisted tools* setelah manusia menyetujui rencana (`AWAITING_HUMAN_APPROVAL` + `approval_token`) dan menyimpan *snapshot* prasyarat.
-4. **Apple-Grade Frosted Glass UI:** Antarmuka *Monochrome Glassmorphism* mendukung **Light Frost** & **Dark Smoked Glass**, *live slider* **Glass Opacity (15%–95%)**, **Surface Contrast**, serta adaptasi material **Acrylic / Mica (Win11) / Soft Blur (Win10) / Solid**.
+Ketika laptop Windows tiba-tiba melambat ekstrem (*RAM/CPU bottleneck*), ruang penyimpanan menipis, driver bermasalah, atau aplikasi kerja mengalami *crash* di tengah pengerjaan proyek, pengguna awam mengalami *downtime* produktivitas langsung. Utilitas bawaan Windows seperti *Event Viewer*, *Task Manager*, dan *Device Manager* terlalu teknis untuk dibaca, sementara aplikasi optimasi konvensional bersifat pasif dan berisiko merusak sistem tanpa mekanisme pemulihan.
 
 ---
 
-## 3. Arsitektur Sistem & Agent State Machine
+## 2. Nilai Tambah Utama (*Value Proposition*)
 
-- **Native Window Shell (`window_shell.rs`):** Frameless transparent DWM backdrop (`Acrylic`, `Mica` Win11 / `apply_blur` Win10, `Solid`), Windows 11 rounded corners (`DwmSetWindowAttribute`), dan *System Tray* (`Open AegisPC`, `Run Deep Audit`, `Quit AegisPC`).
-- **Real Telemetry Daemon (`daemon/mod.rs`):** Pembacaan RAM 1:1 Task Manager (`GlobalMemoryStatusEx`), sampling CPU persisten dengan *warm-up*, kapasitas Drive `C:`, daftar proses teratas (`get_top_processes`), hitungan *Startup* (`HKCU\...\Run` + folder *Startup*), dan estimasi ukuran `%TEMP%`.
-- **Privilege Management (`privilege.rs`):** Deteksi `TokenElevation` (*Standard Mode* vs *Administrator Mode*) dan fitur **Restart as Administrator** via `ShellExecuteW` (`"runas"`).
-- **Agent State Machine (10 States — `docs/PRD.md`):**
-  `MONITORING` → `TRIGGERED` → `DIAGNOSING` → `PLANNING` → `AWAITING_HUMAN_APPROVAL` → `SNAPSHOTTING` → `EXECUTING` → `VERIFYING` → `COMPLETED` / `ROLLED_BACK`.
-
-Lihat spesifikasi lengkap di [docs/PRD.md](docs/PRD.md) dan [docs/architecture.md](docs/architecture.md).
+1. **Proaktif & Ultra-Ringan (Destroy-on-Close-to-Tray):** Pemantauan telemetri Windows nyata (*1:1 Task Manager* via Win32 `GlobalMemoryStatusEx` & `sysinfo`) berjalan senyap di Rust. Saat jendela ditutup ke *System Tray*, WebView2 dihancurkan (`window.destroy()`) untuk melepaskan RAM sementara daemon Rust tetap aktif.
+2. **Konsol Eksekusi Terstruktur (Bukan Sekadar Chatbot):** Masalah diterjemahkan ke bahasa awam (*Apa yang Terjadi*, *Akar Masalah*, *Estimasi Dampak*) lengkap dengan langkah granular ber-checkbox di **Action Plan Console**.
+3. **Human-in-the-Loop (HITL) & One-Click Rollback:** Agen tidak pernah diberi akses *shell* bebas. Mutasi sistem hanya dijalankan lewat *whitelisted tools* setelah persetujuan manusia (`AWAITING_HUMAN_APPROVAL` + `approval_token`) dengan persistensi snapshot permanen di **SQLite (`aegis.db`)**.
+4. **Tetap Berguna Offline (Tanpa AI):** Dilengkapi **System Monitor (Task Manager Cerdas)**, **5 Fitur Maintenance Non-AI**, **Power Plan Switcher**, **Focus Boost**, **Floating Pill HUD**, dan **Remote Phone Monitor** yang seluruhnya berjalan lokal tanpa internet.
+5. **Apple-Grade Frosted Glass UI:** Desain *Monochrome Glassmorphism* dengan **Light Frost** & **Dark Smoked Glass**, *slider* **Glass Opacity (15%–95%)**, **Surface Contrast**, serta adaptasi material native **Acrylic / Mica (Win11) / Soft Blur (Win10) / Solid**.
 
 ---
 
-## 4. Keamanan, Guardrails & Mekanisme Rollback
+## 3. Daftar Fitur Lengkap (v0.4.0)
 
-- **Tiered Whitelist Security Model:**
-  - **Tier 1 (`tier1_readonly.rs`):** Diagnostik baca-saja (*telemetry, process list, event logs, startup audit, cache scan, driver & winget check*).
-  - **Tier 2 (`tier2_mutating.rs`):** Aksi mutasi sistem wajib terkunci oleh gerbang **HITL** (`AWAITING_HUMAN_APPROVAL`) dan `approval_token` unik.
-- **Protected Windows Process Denylist (`denylist.rs`):** Melindungi proses vital Windows (`system`, `smss.exe`, `csrss.exe`, `wininit.exe`, `services.exe`, `lsass.exe`, `winlogon.exe`, `svchost.exe`, `explorer.exe`) — ditandai langsung dengan lencana `Protected` di **Process Inspector**.
-- **Privacy by Design:** Username dan jalur lokal pengguna disanitasi (`C:\Users\<USER>\...`) sebelum analisis keluar; tidak ada berkas pribadi pengguna yang dibaca.
-- **Auto-Snapshot & Rollback:** Setiap sesi pemulihan mencatat *snapshot* prasyarat ke SQLite lokal (`%APPDATA%\AegisPC\aegis.db`) dengan konfirmasi pemulihan satu klik di **Rollback History**.
+### A. Pemantauan & Pengganti Task Manager Cerdas
+- **Overview Dashboard (`HealthDashboard.tsx`):** Skor Kesehatan PC (`0–100`), metrik `CPU` / `RAM` (klik untuk **Process Inspector**) / `Disk C:`, kurva *Live Telemetry*, cincin *System Hygiene*, widget dual-tab **Paling Berat | Sedot Internet** + tombol **`Focus Boost`** (`EmptyWorkingSet`), 3 pemicu gejala cepat, dan *Recent Sessions*.
+- **Details — System Monitor (`DetailsView.tsx`):** 5 sub-tab lengkap berdata Windows asli dengan bahasa awam:
+  - **Performance:** CPU per-core & frekuensi, RAM & commit charge, daftar drive & live Disk Read/Write MB/s, serta GPU multi-vendor (NVIDIA via `nvidia-smi`, AMD/Intel via WMI/PDH).
+  - **Processes:** Pengelompokan cerdas **Grouped by App** dengan ikon `.exe` asli (batch cache permanen), heat-bar dampak, penanda proses `Protected`, *Open File Location*, dan *End Task* aman.
+  - **Network:** Kecepatan **Per-App (Mbps)** via Win32 TCP EStats (Mode Admin) dengan fallback otomatis `EXACT_ESTATS` / `ESTIMATED_STANDARD`, tabel koneksi TCP/UDP aktif, dan penerjemah port ke bahasa awam (`443` → HTTPS, `53` → DNS, dll.).
+  - **Startup & Services:** Daftar *Startup Apps* (`HKCU`/`HKLM`/folder Startup) dengan toggle aman, serta daftar *Windows Services* via Win32 SCM.
+  - **Thermal & Power:** Engine sensor suhu **5-lapis jujur** (LibreHardwareMonitor/OpenHardwareMonitor WMI bridge, NVML, WMI ThermalZone dengan deduplikasi `TZ0`, STORAGE SMART, baterai & Power Plan) + *Aegis Thermal Insight*.
+- **Floating Pill HUD (`src/pill/`):** Kapsul *Dynamic Island* multi-window (`index.html?window=pill`) always-on-top dengan slot kustom (`Waktu`, `CPU`, `RAM`, `Network`, `Suhu`), ikon `.exe` asli, *Power Plan Switcher* cepat, auto-collapse saat klik luar, **auto-hide saat aplikasi lain fullscreen**, dan *destroy-on-off* hemat RAM.
+
+### B. Maintenance Suite Non-AI (`MaintenanceView.tsx` — Tier-1 & Tier-2 Tools)
+- **Safe Storage & Junk Cleaner:** Pindai & bersihkan `%TEMP%`, `C:\Windows\Temp`, `SoftwareDistribution\Download`, cache aset browser & Discord (hanya `Cache_Data` / `Code Cache` — **Cookies, Login, Bookmark, History tidak disentuh**), Shader Cache GPU (`D3DSCache` & `NVIDIA\DXCache`), serta Recycle Bin (`SHQueryRecycleBinW` / `SHEmptyRecycleBinW`).
+- **Crash & Error Timeline:** Membaca *Windows Event Viewer* 48 jam terakhir (`Application` ID `1000`/`1001`/`1002` & `System` Critical/Error seperti ID `41`, `4101`, `7031`/`7034`), menyamarkan path pengguna (`<USER>`), menerjemahkan kode error (`0xc0000005`, `0xc0000409`, `0xe0434352`, `0xc0000374`, `4101`, `1002`, dll.) ke bahasa awam, serta tombol **Analisis dengan Aegis AI**.
+- **Universal Driver Health Center:** Bekerja di **semua merek laptop** tanpa situs driver pihak ketiga:
+  - Audit WMI (`Win32_ComputerSystem`, `Win32_PnPEntity`, `Win32_PnPSignedDriver`) dengan terjemahan kode error PnP (`Code 10/12/22/28/31/43/45/52`) dan ringkasan driver kunci (GPU, Wi-Fi/LAN, Audio, Bluetooth + penanda usia).
+  - Cek pembaruan driver **resmi WHQL** via COM `Microsoft.Update.Session` + tombol **Buka Windows Update**.
+  - Perbaikan aman `pnputil /restart-device` & `/scan-devices` (Admin, menolak perangkat vital Storage/PCI/Root/ACPI) + **Tautan Resmi Pabrikan** otomatis (ASUS, Lenovo, Acer, HP, Dell, MSI, NVIDIA, AMD, Intel).
+- **App Updater & Repair (`winget`):** Pemindai `winget upgrade --include-unknown` kebal ANSI/spinner, dengan tombol 1-klik **Perbarui** / **Repair** dan validasi ketat `package_id` (anti shell injection).
+- **Power Plan Switcher & Restore Point:** Profil daya 3-mode (**Hemat** / **Seimbang** / **Performa**) di halaman *Perawatan*, *Floating Pill*, dan *Remote Web Dashboard* dengan penyimpanan GUID sebelumnya di SQLite untuk rollback 1-klik, plus tombol **+ Buat Restore Point** asli (`Checkpoint-Computer`) di **Rollback History**.
+
+### C. Persistensi Lokal SQLite (`%APPDATA%\AegisPC\aegis.db`)
+Dibangun dengan `rusqlite` (`bundled`, tanpa DLL eksternal), mode **WAL**, dan `foreign_keys = ON`:
+- `telemetry_samples` — Riwayat metrik CPU/RAM/Disk/Health Score (auto-prune maksimal **2.000 baris terbaru**).
+- `rollback_sessions` — Riwayat permanen pembersihan, update `winget`, perubahan Power Plan (beserta snapshot GUID), dan Restore Point.
+- `audit_logs` — Log *append-only* seluruh eksekusi tool Tier-1/Tier-2 dengan path pengguna tersanitasi.
+- `action_plans` & `plan_items` — Skema terstruktur siap pakai untuk alur eksekusi AI Core.
+
+### D. Remote Phone Monitoring & Safe Remote Control (`RemoteMonitorView.tsx`)
+- Server HTTP + SSE `axum` lokal (**OFF secara default**, 0 overhead saat mati) dengan UI web responsif 12-kolom (`mobile_ui.html`) untuk HP, Tablet, dan Laptop.
+- Pairing via **QR Code SVG offline** dan **6-digit PIN** + sesi **HttpOnly cookie** (query `?token=` otomatis dibersihkan dari address bar lewat redirect `302`).
+- Dukungan **Cloudflare Quick Tunnel** (`cloudflared`) opsional untuk akses jarak jauh.
+- Toggle izin opt-in **Remote Control** (*Matikan App* ber-denylist, *Focus Boost*, *Flush DNS*, *Power Plan*, *Kunci Layar PC*, dan *Deep Audit*) dengan log audit real-time.
+
+### E. Dwibahasa (`EN` / `ID`), Kontrol Sistem & Installer v0.4.0
+- **Full Bilingual i18n (`EN` American English Default & `ID` Natural Tech Indonesian):**
+  - Arsitektur i18n *type-safe* di `src/i18n/` (`337` key terverifikasi `node scripts/verify-i18n.mjs`) + backend runtime `src-tauri/src/i18n.rs`.
+  - Switch bahasa langsung (**Settings → Language / Bahasa**, modal First-Run `EN | ID`, dan tombol `EN | ID` di Remote Web Dashboard) yang menyinkronkan **Main Window**, **Floating Pill HUD**, **System Tray menu & tooltip**, **Proactive Toast Notifications**, serta **translator Maintenance**.
+  - Installer NSIS, Custom Interactive Uninstaller, *Terms of Service*, dan *Privacy Policy* (`src-tauri/LICENSE-TOS.txt` & `src-tauri/nsis/hooks.nsh`) seluruhnya **100% American English (`en-US`)**.
+- **First-Run TOS & Privacy Gate + Default Always-Admin Fallback:** Modal persetujuan 1 kali (`preferences.json` lintas sesi Standard/Admin) dengan opsi auto-elevasi Administrator dan fallback aman ke Standard Mode bila UAC ditolak.
+- **Dual-Registration Auto-Start:** Muncul resmi di tab **Startup** Windows Task Manager (`HKCU\...\Run` + `StartupApproved\Run`) sekaligus berjalan otomatis sebagai **Administrator tanpa pop-up UAC** via Task Scheduler `AegisPC_AutoStart` (`--minimized`). Menghormati jika dinonaktifkan dari Task Manager.
+- **Proactive Daemon Alerts:** Toast Windows otomatis (cooldown **15 menit** per jenis alert) saat RAM ≥ `85%` selama ≥ 30 detik, Disk `C:` < `10 GB` / `< 10%`, atau terdeteksi crash aplikasi baru (ID `1000`/`1002`).
+- **Rich System Tray Menu & Global Hotkeys:** Header status live (`CPU/RAM`), tooltip dinamis, menu lengkap (*Buka AegisPC*, *Focus Boost*, *Run Deep Audit*, *Floating Pill*, *Remote*, *Details*, *Settings & TOS*, *Restart as Admin*, *Keluar*), serta 3 shortcut global Win32 `RegisterHotKey`:
+  - `Ctrl+Shift+A` — Tampilkan / sembunyikan jendela utama
+  - `Ctrl+Shift+P` — Toggle Floating Pill HUD
+  - `Ctrl+Shift+B` — Jalankan Focus Boost + notifikasi Windows
+- **Performance Diagnostics & Command Palette:** Panel **Diagnostik Performa AegisPC** di *Settings* (memantau `avgMs`/`lastMs` kolektor & total RSS Rust + WebView2) serta `Ctrl+K` Command Palette.
+- **Dark Obsidian + Gemini Aurora Installer (NSIS & MSI):**
+  - Artwork 24-bit uncompressed BMP (`sidebar.bmp` `164×314` & `header.bmp` `150×57`) + halaman **License / TOS** (`LICENSE-TOS.txt`).
+  - **Smart Update Detection** (`hooks.nsh`): Deteksi otomatis versi sebelumnya (mode **Update** vs **Instal Ulang**), menutup proses aktif sebelum overwrite, dan mempertahankan `preferences.json` serta `aegis.db`.
+  - **Custom Interactive Uninstaller:** Dialog konfirmasi *"Are you sure?"*, pembersihan otomatis proses, `AegisPC_AutoStart` Task Scheduler & entri Registry Startup, serta pilihan eksplisit menghapus atau menyimpan `%APPDATA%\AegisPC`.
+  - **In-App Update Checker:** Kartu **Tentang & Pembaruan AegisPC** di *Settings* untuk memeriksa rilis terbaru GitHub Releases (on-demand) dan tombol **Uninstall AegisPC**.
 
 ---
 
-## 5. Tech Stack & Fitur Antarmuka
+## 4. Arsitektur, State Machine & Keamanan
+
+### Agent State Machine (10 States — `docs/PRD.md`)
+`MONITORING` → `TRIGGERED` → `DIAGNOSING` → `PLANNING` → `AWAITING_HUMAN_APPROVAL` → `SNAPSHOTTING` → `EXECUTING` → `VERIFYING` → `COMPLETED` / `ROLLED_BACK`
+
+### Guardrails Keamanan
+- **Tiered Whitelist Tools:** Tier-1 baca-saja (`tier1_readonly.rs`) dan Tier-2 mutasi terjaga (`tier2_mutating.rs`) dengan validasi input ketat (termasuk `validate_winget_package_id()` & validasi `instance_id` perangkat).
+- **Protected Process & Device Denylist (`denylist.rs`):** Melindungi proses vital Windows (`system`, `smss.exe`, `csrss.exe`, `wininit.exe`, `services.exe`, `lsass.exe`, `winlogon.exe`, `svchost.exe`, `explorer.exe`) serta kelas perangkat vital (Storage/PCI/Root/ACPI).
+- **Privacy Sanitizer:** `sanitize_user_path()` menyamarkan username Windows (`C:\Users\<username>\...` → `C:\Users\<USER>\...`) pada log crash, path cache, dan audit log.
+- **Zero Flashing Consoles:** Seluruh proses eksternal (`powershell`, `winget`, `powercfg`, `pnputil`, `schtasks`, `nvidia-smi`, `cloudflared`) memakai `CREATE_NO_WINDOW` (`0x08000000`).
+
+---
+
+## 5. Tech Stack
 
 | Layer | Teknologi & Implementasi |
 | :--- | :--- |
-| **Desktop Shell** | Tauri v2 (`tray-icon`, `notification`), `window-vibrancy` (`Acrylic` / `Mica` / `Blur`), Win32 DWM |
-| **Native Backend** | Rust (`stable-x86_64-pc-windows-msvc`), Tokio, `sysinfo`, `windows` Win32 API (`GlobalMemoryStatusEx`, `TokenElevation`, `ShellExecuteW`, Registry) |
-| **Local Storage** | SQLite via `rusqlite` (`bundled`, tanpa DLL eksternal) di `%APPDATA%\AegisPC\aegis.db` |
-| **Frontend UI** | React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons, Custom Responsive SVG Charts |
+| **Desktop Shell** | Tauri v2 (`tray-icon`, `notification`, `opener`), `window-vibrancy` (`Acrylic` / `Mica` / `Blur`), Win32 DWM |
+| **Native Backend** | Rust (`stable-x86_64-pc-windows-msvc`), Tokio, `sysinfo`, `axum` + SSE, `windows` Win32 API, `png` & `base64` |
+| **Local Storage** | SQLite (`rusqlite` `bundled`, WAL mode) di `%APPDATA%\AegisPC\aegis.db` & preferensi lintas privilege di `preferences.json` |
+| **Frontend UI** | React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons, QR Code SVG, Custom Responsive SVG Charts |
 | **AI Reasoning** | Xkiro API (`https://api.xkiro.com/v1/chat/completions`, model `qwen/qwen3.8-max:free`) via HTTPS (`reqwest` + `rustls`) |
-
-### Tampilan & Fitur UI Utama
-- **Overview (`HealthDashboard.tsx`):** Skor Kesehatan PC (`0–100`), kartu metrik `CPU` / `RAM` (klik untuk **Process Inspector**) / `Disk C:` dengan micro progress bar, kurva *Live Telemetry* (hover crosshair), cincin *System Hygiene*, kartu dual-tab **Paling Berat | Sedot Internet** + tombol **`Focus Boost`** (`EmptyWorkingSet`), 3 pemicu gejala cepat, dan *Recent Sessions*.
-- **Details — System Monitor (`DetailsView.tsx`):** Pengganti Task Manager cerdas berbahasa awam dengan 5 sub-tab: **Performance** (CPU/RAM/Disk/GPU), **Processes** (*Grouped by App* + ikon `.exe` asli + heat-bar + `End Task` aman), **Network** (Per-App Mbps via TCP EStats + QUIC/UDP fallback + tabel koneksi TCP/UDP), **Startup & Services** (`HKCU`/`HKLM` + Win32 SCM), serta **Thermal & Power** (sensor 5-lapis jujur).
-- **Action Plan Console (`ActionPlanConsole.tsx`):** Ringkasan diagnosis bahasa awam, daftar langkah Tier-2 dengan *Risk Badge* (`LOW`/`MEDIUM`/`HIGH`), *Reversibility Indicator*, akordeon JSON teknis, *Sticky Approval Bar*, dan perbandingan *Before vs After*.
-- **Live Execution Trace (`ExecutionTrace.tsx`):** Timeline halaman penuh maupun *side drawer* kanan untuk memantau pemikiran agen, pemanggilan tool, durasi (`ms`), dan titik henti `AWAITING_HUMAN_APPROVAL`.
-- **Rollback History (`RollbackHistory.tsx`):** Riwayat sesi perbaikan lengkap dengan ID *snapshot* dan tombol *Rollback Perubahan*.
-- **Remote Monitor & Control (`RemoteMonitorView.tsx`):** Server `axum` + SSE lokal (OFF secara default) dengan QR Code SVG offline, autentikasi 6-digit PIN + `HttpOnly` cookie (URL bersih), Cloudflare Quick Tunnel (`cloudflared`), web console responsif 12-kolom (HP/Tablet/Laptop), izin opt-in **Remote Control** (*Matikan App*, *Focus Boost*, *Flush DNS*, *Kunci Layar*, *Deep Audit*), dan log audit real-time.
-- **Floating Pill HUD (`src/pill/`):** Kapsul *Dynamic Island* multi-window (`index.html?window=pill`) always-on-top dengan slot kustom (`Waktu`, `CPU`, `RAM`, `Network`, `Suhu`), ikon `.exe` asli, auto-collapse saat klik luar, **auto-hide saat fullscreen**, dan *destroy-on-off* hemat RAM.
-- **Settings (`SettingsView.tsx`):** Kustomisasi *Light Frost / Dark Smoked Glass*, material kaca, *Glass Opacity* (`15%–95%`), *Surface Contrast*, *Reduce Motion*, status & elevasi **Administrator** (plus modal onboarding 1 kali), **Auto-Start Admin via Task Scheduler** (`--minimized`, tanpa pop-up UAC), diagnostik sumber sensor 5-lapis, serta kontrol **Judge Simulation Mode** / **Offline Mode**.
-- **Navigasi Cepat (`Ctrl+K`):** *Spotlight-style Command Palette* (`CommandPalette.tsx`) dan *Dynamic Agent Activity Pill* (`AgentActivityPill.tsx`).
+| **Packaging** | NSIS (`AegisPC_0.4.0_x64-setup.exe`, custom `hooks.nsh` + 24-bit Aurora BMP) & WiX MSI (`AegisPC_0.4.0_x64_en-US.msi`) |
 
 ---
 
@@ -75,77 +112,117 @@ Lihat spesifikasi lengkap di [docs/PRD.md](docs/PRD.md) dan [docs/architecture.m
 ```text
 aegis-pc/
 ├── .env.example                       # Template environment publik (tanpa secret)
-├── .gitignore                         # Isolasi .env, node_modules, target, & SQLite (*.db*)
+├── .gitignore                         # Isolasi .env, node_modules, target, *.exe, *.msi, & *.db*
 ├── public/
 │   └── demo_view.png                  # Tangkapan layar UI Glassmorphism AegisPC
+├── scripts/
+│   ├── generate-nsis-art.mjs          # Generator artwork 24-bit BMP Dark Obsidian + Aurora
+│   └── verify-i18n.mjs                # Audit otomatis parity key, leak ID/UK, & istilah teknis
 ├── docs/                              # Single Source of Truth (PRD, Arsitektur, Skema DB, Proposal)
 ├── references/                        # Aturan kompetisi, spesifikasi API, & referensi UI/UX
 ├── src/
-│   ├── App.tsx & App.css              # App shell, CSS variables Light/Dark Glass & @container
-│   ├── types/agent.ts                 # Kontrak TypeScript State Machine, Telemetri, & Appearance
-│   ├── services/aegisBridge.ts        # Adaptor Tauri IPC & Interactive Judge Simulation Engine
+│   ├── App.tsx & App.css              # Shell utama, CSS variables Light/Dark Glass & @container
+│   ├── i18n/                          # Type-safe bilingual i18n (en.ts, id.ts, types.ts, I18nContext.tsx)
+│   ├── types/agent.ts                 # Kontrak TypeScript State Machine, Monitor, Maintenance, & Pill
+│   ├── services/
+│   │   ├── aegisBridge.ts             # Adaptor Tauri IPC, icon batch cache, & Judge Simulation Engine
+│   │   └── monitorFallbacks.ts        # Fallback mode preview browser
+│   ├── pill/                          # UI Multi-Window Floating Pill (Dynamic Island HUD)
+│   │   ├── FloatingPillApp.tsx
+│   │   ├── PillCollapsedBar.tsx
+│   │   ├── PillExpandedPanel.tsx
+│   │   ├── PillCustomizePopover.tsx
+│   │   └── PillAppIcon.tsx
 │   └── components/
-│       ├── TitleBar.tsx               # Frameless window controls, Ctrl+K trigger, Quick Theme toggle
+│       ├── TitleBar.tsx               # Frameless window controls, Ctrl+K trigger, Theme & Pill toggle
 │       ├── Sidebar.tsx                # Responsive macOS-style sidebar (collapse rail < 1080px)
-│       ├── HealthDashboard.tsx        # Bento Overview + Process Inspector & Simulation Modal
+│       ├── HealthDashboard.tsx        # Bento Overview, Hotspots dual-tab, Focus Boost, & Modal Simulasi
+│       ├── DetailsView.tsx            # System Monitor (5 sub-tab: details/*)
+│       ├── MaintenanceView.tsx        # Cleaner, Crash & Log, Driver Health, Winget, & Power Plan
 │       ├── ActionPlanConsole.tsx      # Gerbang HITL, checkbox granular, & Before-vs-After
-│       ├── ExecutionTrace.tsx         # Timeline & drawer transparansi eksekusi agen
-│       ├── RollbackHistory.tsx        # Daftar snapshot & one-click rollback
-│       ├── SettingsView.tsx           # Kustomisasi kaca, UAC Admin, daemon, & demo controls
+│       ├── ExecutionTrace.tsx         # Timeline & side drawer transparansi eksekusi agen
+│       ├── RollbackHistory.tsx        # Riwayat SQLite, rollback 1-klik, & Restore Point manual
+│       ├── RemoteMonitorView.tsx      # Server LAN/Tunnel, QR Code, PIN, & kontrol izin Remote
+│       ├── SettingsView.tsx           # Kaca, Admin/Startup, Hotkeys, Perf Diagnostics, TOS, & Updater
+│       ├── OnboardingConsentModal.tsx # First-Run TOS & Privacy Gate + Always-Admin default
 │       ├── ProcessInspectorPopover.tsx
 │       ├── CommandPalette.tsx
 │       ├── AgentActivityPill.tsx
-│       └── charts/                    # TelemetrySplineChart, HygieneRingsChart, MiniProgressRing
-└── src-tauri/src/
-    ├── main.rs & lib.rs               # Entry point & Tauri IPC command registry
-    ├── window_shell.rs                # DWM Acrylic/Mica/Blur, dynamic opacity, & low-RAM tray
-    ├── privilege.rs                   # Win32 TokenElevation check & ShellExecuteW runas
-    ├── daemon/mod.rs                  # Real Windows telemetry (GlobalMemoryStatusEx, sysinfo, Registry)
-    ├── agent/mod.rs                   # Xkiro API client config & State Machine definitions
-    ├── db/mod.rs                      # SQLite path resolver & runtime version
-    └── tools/                         # tier1_readonly, tier2_mutating, denylist, simulation
+│       ├── charts/                    # TelemetrySplineChart, HygieneRingsChart, MiniProgressRing
+│       ├── details/                   # Performance, Processes, Network, StartupServices, Thermal
+│       └── ui/StateBadge.tsx
+└── src-tauri/
+    ├── LICENSE-TOS.txt                # Lisensi MIT, TOS, & Kebijakan Privasi (untuk installer)
+    ├── nsis/
+    │   ├── hooks.nsh                  # Smart Update Detection & Custom Interactive Uninstaller
+    │   ├── sidebar.bmp                # 164×314 24-bit BI_RGB Dark Obsidian + Gemini Aurora
+    │   └── header.bmp                 # 150×57 24-bit BI_RGB Dark Obsidian + Gemini Aurora
+    └── src/
+        ├── main.rs & lib.rs           # Entry point, single-instance handover, & IPC registry
+        ├── window_shell.rs            # DWM Acrylic/Mica/Blur, tray menu live status, & low-RAM lifecycle
+        ├── pill_window.rs             # Multi-window Floating Pill + fullscreen auto-hide watcher
+        ├── privilege.rs               # Win32 TokenElevation & ShellExecuteW runas
+        ├── autostart.rs               # Dual-registration Task Manager + Task Scheduler Admin
+        ├── hotkeys.rs                 # Win32 RegisterHotKey (Ctrl+Shift+A/P/B)
+        ├── i18n.rs                    # Runtime bilingual EN/ID untuk tray, toast, & translator
+        ├── preferences.rs             # Preferensi lintas privilege (%APPDATA%\AegisPC\preferences.json)
+        ├── updater.rs                 # GitHub Releases semver checker & uninstaller launcher
+        ├── daemon/mod.rs              # Telemetry loop, SQLite recorder, & Proactive Alerts
+        ├── db/mod.rs                  # SQLite WAL engine (5 tabel + auto-prune)
+        ├── agent/mod.rs               # Konfigurasi Xkiro API & State Machine
+        ├── monitor/                   # performance, processes, network, thermal, startup_services, app_icons, perf
+        ├── remote/                    # Axum HTTP/SSE server, cookie auth, tunnel, & mobile_ui.html
+        └── tools/                     # denylist (+ sanitizer), tier1_readonly, tier2_mutating, simulation
 ```
 
 ---
 
-## 7. Prasyarat & Panduan Instalasi Lokal
+## 7. Instalasi & Pengembangan Lokal
 
-1. **Prasyarat Sistem:** Windows 10/11 (64-bit), Node.js LTS, Rust (`stable-x86_64-pc-windows-msvc`), Visual Studio C++ Build Tools, dan Microsoft Edge WebView2 Runtime.
-2. **Konfigurasi Environment:** Salin `.env.example` menjadi `.env` lalu isi `XKIRO_API_KEY`:
+### Untuk Pengguna Akhir (Releases)
+Unduh installer terbaru dari halaman **GitHub Releases** (`v0.4.0`):
+- **`AegisPC_0.4.0_x64-setup.exe`** (*Direkomendasikan* — tema Dark Aurora, Smart Update, & Custom Interactive Uninstaller `en-US`)
+- **`AegisPC_0.4.0_x64_en-US.msi`** (Windows Installer standar untuk deployment / organisasi)
+
+### Untuk Pengembang
+1. **Prasyarat:** Windows 10/11 (64-bit), Node.js LTS, Rust (`stable-x86_64-pc-windows-msvc`), Visual Studio C++ Build Tools, dan Microsoft Edge WebView2 Runtime.
+2. **Konfigurasi Environment:**
    ```powershell
    Copy-Item .env.example .env
    ```
-3. **Instalasi & Menjalankan Aplikasi Desktop:**
+   Lalu isi `XKIRO_API_KEY` di `.env` (file `.env` otomatis di-ignore Git).
+3. **Menjalankan Mode Development:**
    ```powershell
    npm install
    npm run tauri dev
    ```
-4. **Verifikasi Build, Pengujian & Installer Produksi (`.exe` / `.msi`):**
+4. **Verifikasi Build, Pengujian & Pembuatan Installer:**
    ```powershell
    npx tsc --noEmit
    npm run build
    cargo check --manifest-path src-tauri/Cargo.toml
    cargo test --manifest-path src-tauri/Cargo.toml
-   npm run tauri build
+   npm run tauri build -- --bundles nsis
+   npm run tauri build -- --bundles msi
    ```
 
 ---
 
 ## 8. Mode Simulasi / Demo & Pengujian
 
-- **Data Nyata vs Simulasi Juri:** Secara *default*, **Health Dashboard** menampilkan metrik Windows nyata (*Windows Live*) yang sinkron dengan Task Manager. Buka **Settings → Demo & Testing** (atau klik *Simulasi Juri* di Overview / tekan `Ctrl+K`) untuk menguji 3 skenario aman tanpa memodifikasi sistem penguji:
+- **Data Nyata vs Simulasi Juri:** Secara default, aplikasi membaca metrik Windows nyata. Buka **Settings → Demo & Testing** (atau tekan `Ctrl+K`) untuk menjalankan 3 skenario aman tanpa memodifikasi PC penguji:
   1. `app_crash_0xc0000005` — Simulasi crash aplikasi (`Event ID 1000`), cache shader korup, dan pembaruan `winget`.
   2. `ram_bottleneck_bloat` — Simulasi RAM `89%`, *startup bloat*, dan pembersihan berkas sementara.
-  3. `outdated_driver_winget` — Simulasi *DNS timeout* (`Event ID 1014`) dan perbaikan komponen *runtime*.
-- **Uji Graceful Degradation:** Aktifkan **Simulate Offline Mode** di Settings untuk memverifikasi bahwa pemantauan lokal dan *rollback* tetap berjalan saat analisis AI dijeda.
-- **Uji Low-RAM Close-to-Tray:** Klik tombol **X** pada Title Bar untuk menutup jendela WebView ke *System Tray* dan pantau pelepasan memori WebView2 di Task Manager.
+  3. `outdated_driver_winget` — Simulasi *DNS timeout* dan perbaikan paket runtime.
+- **Uji Graceful Degradation:** Aktifkan **Simulate Offline Mode** di Settings untuk memastikan seluruh fitur lokal (*Monitor*, *Maintenance*, *Rollback*, *Focus Boost*) tetap beroperasi normal saat analisis AI dijeda.
+- **Uji Low-RAM Close-to-Tray:** Klik tombol **X** pada Title Bar untuk menghancurkan WebView2 sementara daemon Rust & hotkey global tetap hidup di *System Tray*.
 
 ---
 
-## 9. Roadmap, Tim & Lisensi
+## 9. Roadmap, Dokumentasi & Lisensi
 
-- **Minggu 1 (15 – 21 Des 2026):** Fondasi Tauri v2 Glassmorphism Shell, *real telemetry daemon*, *System Tray lifecycle*, dan antarmuka inti 4+1 tampilan.
-- **Minggu 2 (22 – 28 Des 2026):** Integrasi Xkiro API Tool Calling (`qwen/qwen3.8-max:free`), Tier-1/Tier-2 tools lengkap, SQLite persistence (`aegis.db`), serta *Auto-Snapshot & Rollback Engine*.
-- **Minggu 3 & Submit (29 Des 2026 – 6 Jan 2027):** *End-to-end testing* pada perangkat bersih, pemaketan installer `.exe` / `.msi` di GitHub Releases, Video Demo, Poster, dan Proposal Teknis.
-- **Lisensi:** Disiapkan untuk kebutuhan kompetisi Software Development GDG on Campus IPB University.
-- **HI AKU ARA**
+- **Minggu 1 (15 – 21 Des 2026):** Fondasi Tauri v2 Glassmorphism Shell, *real telemetry daemon*, System Tray lifecycle, & UI inti. *(Selesai)*
+- **Minggu 2 (22 – 28 Des 2026):** *System Monitor*, *Floating Pill HUD*, *Remote Monitor/Control*, **SQLite (`aegis.db`)**, **5 Fitur Maintenance Non-AI**, **Proactive Alerts**, **Full Bilingual i18n (`EN`/`ID`)**, dan **Installer v0.4.0 (NSIS Aurora + MSI)** — *Frontend & Non-AI Core locked*. *(Selesai)*
+- **Minggu 3 & Submit (29 Des 2026 – 6 Jan 2027):** Integrasi akhir **Xkiro AI Tool Calling (`qwen/qwen3.8-max:free`)**, bugfix & *end-to-end testing* di perangkat bersih, Video Demo, Poster, dan Proposal Teknis.
+- **Dokumentasi:** [docs/PRD.md](docs/PRD.md) | [docs/architecture.md](docs/architecture.md) | [docs/database-schema.md](docs/database-schema.md)
+- **Lisensi:** MIT License — rincian TOS & Kebijakan Privasi tersedia di [src-tauri/LICENSE-TOS.txt](src-tauri/LICENSE-TOS.txt). Disiapkan untuk kompetisi Software Development GDG on Campus IPB University.

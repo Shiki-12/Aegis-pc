@@ -22,13 +22,25 @@ pub fn trigger_focus_boost_with_notification(app: &AppHandle) {
         let res = tokio::task::spawn_blocking(run_safe_ram_trim_impl).await;
         if let Ok(Ok(trim)) = res {
             let body = if trim.freed_mb >= 10.0 {
+                if crate::i18n::active_lang().is_id() {
+                    format!(
+                        "+{:.0} MB RAM dibebaskan ({} Process pengguna).",
+                        trim.freed_mb, trim.trimmed_processes
+                    )
+                } else {
+                    format!(
+                        "+{:.0} MB RAM freed ({} user processes).",
+                        trim.freed_mb, trim.trimmed_processes
+                    )
+                }
+            } else if crate::i18n::active_lang().is_id() {
                 format!(
-                    "+{:.0} MB RAM dibebaskan ({} proses pengguna).",
-                    trim.freed_mb, trim.trimmed_processes
+                    "RAM sudah optimal ({} Process diperiksa).",
+                    trim.trimmed_processes
                 )
             } else {
                 format!(
-                    "RAM sudah optimal ({} proses diperiksa).",
+                    "RAM is already optimal ({} processes checked).",
                     trim.trimmed_processes
                 )
             };

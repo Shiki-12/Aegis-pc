@@ -372,7 +372,11 @@ pub fn update_tray_live_status(app: &AppHandle, cpu_pct: u8, ram_pct: u8) {
         "Standard"
     };
     let header_text = format!("AegisPC • {mode} (CPU {cpu_pct}% | RAM {ram_pct}%)");
-    let tooltip_text = format!("AegisPC ({mode}) — CPU {cpu_pct}% • RAM {ram_pct}% • Klik untuk buka");
+    let tooltip_text = if crate::i18n::active_lang().is_id() {
+        format!("AegisPC ({mode}) — CPU {cpu_pct}% • RAM {ram_pct}% • Klik untuk buka")
+    } else {
+        format!("AegisPC ({mode}) — CPU {cpu_pct}% • RAM {ram_pct}% • Click to open")
+    };
 
     if let Some(state) = app.try_state::<WindowShellState>() {
         if let Ok(guard) = state.tray_status_item.lock() {
@@ -395,9 +399,16 @@ pub fn update_tray_live_status(app: &AppHandle, cpu_pct: u8, ram_pct: u8) {
     }
 }
 
-pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
+fn build_tray_menu(
+    app: &AppHandle,
+) -> tauri::Result<(Menu<tauri::Wry>, MenuItem<tauri::Wry>, CheckMenuItem<tauri::Wry>, &'static str)> {
+    use crate::i18n::tr;
     let is_admin = crate::privilege::is_current_process_elevated();
-    let mode_label = if is_admin { "Admin" } else { "Standard Mode" };
+    let mode_label = if is_admin { "Admin" } else { tr("Standard Mode", "Mode Standar") };
+    let pill_open = app
+        .get_webview_window(crate::pill_window::PILL_WINDOW_LABEL)
+        .is_some();
+
     let status_item = MenuItem::with_id(
         app,
         MENU_STATUS_ID,
@@ -409,36 +420,58 @@ pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(
         app,
         MENU_OPEN_ID,
-        "Buka AegisPC",
+        tr("Open AegisPC", "Buka AegisPC"),
         true,
         Some("Ctrl+Shift+A"),
     )?;
     let boost_item = MenuItem::with_id(
         app,
         MENU_BOOST_ID,
-        "Focus Boost — Bebaskan RAM",
+        tr("Focus Boost — Free RAM", "Focus Boost — Bebaskan RAM"),
         true,
         Some("Ctrl+Shift+B"),
     )?;
-    let audit_item = MenuItem::with_id(app, MENU_AUDIT_ID, "Run Deep Audit", true, None::<&str>)?;
+    let audit_item = MenuItem::with_id(
+        app,
+        MENU_AUDIT_ID,
+        tr("Run Deep Audit", "Jalankan Audit Mendalam"),
+        true,
+        None::<&str>,
+    )?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let pill_item = CheckMenuItem::with_id(
         app,
         MENU_PILL_ID,
         "Floating Pill (HUD)",
         true,
-        false,
+        pill_open,
         Some("Ctrl+Shift+P"),
     )?;
     let remote_item = MenuItem::with_id(app, MENU_REMOTE_ID, "Remote Monitor", true, None::<&str>)?;
     let details_item = MenuItem::with_id(app, MENU_DETAILS_ID, "System Details", true, None::<&str>)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let settings_item =
-        MenuItem::with_id(app, MENU_SETTINGS_ID, "Settings & TOS", true, None::<&str>)?;
-    let admin_item =
-        MenuItem::with_id(app, MENU_ADMIN_ID, "Restart as Administrator", true, None::<&str>)?;
+    let settings_item = MenuItem::with_id(
+        app,
+        MENU_SETTINGS_ID,
+        tr("Settings & Legal", "Pengaturan & Legal"),
+        true,
+        None::<&str>,
+    )?;
+    let admin_item = MenuItem::with_id(
+        app,
+        MENU_ADMIN_ID,
+        tr("Restart as Administrator", "Jalankan Ulang sebagai Administrator"),
+        true,
+        None::<&str>,
+    )?;
     let sep4 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, "Keluar dari AegisPC", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(
+        app,
+        MENU_QUIT_ID,
+        tr("Quit AegisPC", "Keluar dari AegisPC"),
+        true,
+        None::<&str>,
+    )?;
 
     let menu = if is_admin {
         Menu::with_items(
@@ -480,6 +513,33 @@ pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
             ],
         )?
     };
+    Ok((menu, status_item, pill_item, mode_label))
+}
+
+pub fn rebuild_tray_menu_labels(app: &AppHandle) {
+    if let Ok((menu, status_item, pill_item, mode_label)) = build_tray_menu(app) {
+        if let Some(state) = app.try_state::<WindowShellState>() {
+            if let Ok(mut g) = state.tray_status_item.lock() {
+                *g = Some(status_item);
+            }
+            if let Ok(mut g) = state.tray_pill_item.lock() {
+                *g = Some(pill_item);
+            }
+        }
+        if let Some(tray) = app.tray_by_id(TRAY_ID) {
+            let _ = tray.set_menu(Some(menu));
+            let tip = if crate::i18n::active_lang().is_id() {
+                format!("AegisPC ({mode_label}) — Klik untuk buka")
+            } else {
+                format!("AegisPC ({mode_label}) — Click to open")
+            };
+            let _ = tray.set_tooltip(Some(tip));
+        }
+    }
+}
+
+pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
+    let (menu, status_item, pill_item, mode_label) = build_tray_menu(app)?;
 
     if let Some(state) = app.try_state::<WindowShellState>() {
         if let Ok(mut g) = state.tray_status_item.lock() {
@@ -490,9 +550,15 @@ pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
         }
     }
 
+    let initial_tooltip = if crate::i18n::active_lang().is_id() {
+        format!("AegisPC ({mode_label}) — Klik untuk buka")
+    } else {
+        format!("AegisPC ({mode_label}) — Click to open")
+    };
+
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
-        .tooltip(format!("AegisPC ({mode_label}) — Klik untuk buka"))
+        .tooltip(initial_tooltip)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_OPEN_ID => {

@@ -8,6 +8,7 @@ import {
   Sparkles,
   Thermometer,
 } from "lucide-react";
+import { useI18n } from "../../i18n/I18nContext";
 import type { DiagnosticTriggerContext, ThermalSnapshot } from "../../types/agent";
 
 interface ThermalSubTabProps {
@@ -21,34 +22,42 @@ export function ThermalSubTab({
   onRestartAsAdmin,
   onAnalyzeWithAI,
 }: ThermalSubTabProps) {
+  const { lang, t } = useI18n();
   if (!data) {
     return (
       <div className="aegis-card flex min-h-[280px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
-        Memindai sensor termal multi-lapis (NVML, WMI, ACPI, SMART)...
+        {t.common.loading}
       </div>
     );
   }
 
   const effectiveSystemTemp = data.cpuTempC ?? data.systemTempC ?? null;
-  const systemCardTitle = data.cpuTempC !== null ? "Suhu CPU" : "Suhu Sistem / CPU";
+  const systemCardTitle =
+    data.cpuTempC !== null
+      ? lang === "en"
+        ? "CPU Temp"
+        : "Temp CPU"
+      : lang === "en"
+        ? "System / CPU Temp"
+        : "Temp Sistem / CPU";
   const systemCardSub =
     data.cpuTempC !== null
-      ? "Sensor CPU langsung"
+      ? "Direct CPU sensor"
       : data.systemTempC != null
         ? `Via ACPI Thermal Zone (${data.primaryZoneLabel ?? "TZ0"})`
-        : "Belum ada sensor terbaca";
+        : "N/A";
 
   const hasGpuTemp = data.gpuTempC !== null;
   const gpuPrimaryValue = hasGpuTemp
     ? `${data.gpuTempC!.toFixed(1)}°C`
     : data.gpuUtilizationPercent != null
       ? `${data.gpuUtilizationPercent.toFixed(0)}%`
-      : "Siaga";
+      : "Standby";
   const gpuSubtext = hasGpuTemp
-    ? (data.gpuName ?? "Sensor GPU langsung")
+    ? (data.gpuName ?? "GPU sensor")
     : data.gpuName
-      ? `${data.gpuName} · Sensor suhu khusus tidak tersedia`
-      : "Sensor suhu khusus tidak tersedia";
+      ? `${data.gpuName} · Dedicated temp sensor N/A`
+      : "Dedicated temp sensor N/A";
 
   const statusBadgeClass = (status: string) => {
     switch (status) {
@@ -91,7 +100,7 @@ export function ThermalSubTab({
           <div className="aegis-text-muted flex items-center justify-between text-xs">
             <span className="inline-flex items-center gap-1.5">
               <Monitor className="h-3.5 w-3.5" />
-              {hasGpuTemp ? "Suhu GPU" : "GPU"}
+              {hasGpuTemp ? "GPU Temp" : "GPU"}
             </span>
             {hasGpuTemp && <Thermometer className="h-3.5 w-3.5" />}
           </div>
@@ -107,7 +116,7 @@ export function ThermalSubTab({
           <div className="aegis-text-muted flex items-center justify-between text-xs">
             <span className="inline-flex items-center gap-1.5">
               <HardDrive className="h-3.5 w-3.5" />
-              Suhu SSD / NVMe
+              SSD / NVMe Temp
             </span>
             <Thermometer className="h-3.5 w-3.5" />
           </div>
@@ -115,7 +124,7 @@ export function ThermalSubTab({
             {data.diskTempC !== null ? `${data.diskTempC.toFixed(1)}°C` : "N/A"}
           </p>
           <p className="aegis-text-muted mt-1 truncate text-[10.5px]">
-            {data.diskTempC !== null ? "Via SMART Storage" : "Belum terbaca"}
+            {data.diskTempC !== null ? "Via SMART Storage" : "N/A"}
           </p>
         </div>
 
@@ -175,7 +184,7 @@ export function ThermalSubTab({
           <div>
             <div className="flex items-center gap-1.5">
               <h3 className="aegis-text-primary text-sm font-semibold">
-                Pembacaan Sensor Perangkat Keras ({data.sensors.length})
+                Hardware Sensors ({data.sensors.length})
               </h3>
               {data.hardwareBridgeHint && (
                 <span
@@ -209,7 +218,7 @@ export function ThermalSubTab({
 
         {data.sensors.length === 0 ? (
           <p className="aegis-text-muted py-10 text-center text-xs">
-            Belum ada sensor suhu yang diekspos oleh firmware Windows saat ini.
+            No thermal sensors are currently exposed by Windows firmware.
           </p>
         ) : (
           <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">

@@ -1,4 +1,5 @@
 import { Check } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 import type { PillAnchor, PillConfig, PillMetricSlot } from "../types/agent";
 
 interface PillCustomizePopoverProps {
@@ -7,34 +8,36 @@ interface PillCustomizePopoverProps {
   onChange: (next: PillConfig) => void;
 }
 
-const SLOT_OPTIONS: Array<{ id: PillMetricSlot; label: string }> = [
-  { id: "clock", label: "Waktu" },
-  { id: "cpu", label: "CPU" },
-  { id: "ram", label: "RAM" },
-  { id: "network", label: "Network" },
-  { id: "thermal", label: "Suhu" },
-];
-
-const ANCHOR_OPTIONS: Array<{ id: PillAnchor; label: string }> = [
-  { id: "top-center", label: "Atas Tengah" },
-  { id: "top-right", label: "Atas Kanan" },
-  { id: "bottom-right", label: "Bawah Kanan" },
-  { id: "free", label: "Bebas Geser" },
-];
-
 export function PillCustomizePopover({
   config,
   isDark,
   onChange,
 }: PillCustomizePopoverProps) {
+  const { t } = useI18n();
+
+  const slotOptions: Array<{ id: PillMetricSlot; label: string }> = [
+    { id: "clock", label: t.settings.slotClock },
+    { id: "cpu", label: t.settings.slotCpu },
+    { id: "ram", label: t.settings.slotRam },
+    { id: "network", label: t.settings.slotNetwork },
+    { id: "thermal", label: t.settings.slotThermal },
+  ];
+
+  const anchorOptions: Array<{ id: PillAnchor; label: string }> = [
+    { id: "top-center", label: t.settings.anchorTopCenter },
+    { id: "top-right", label: t.settings.anchorTopRight },
+    { id: "bottom-right", label: t.settings.anchorBottomRight },
+    { id: "free", label: t.settings.anchorFree },
+  ];
+
   const toggleSlot = (slot: PillMetricSlot) => {
     const exists = config.slots.includes(slot);
     let nextSlots: PillMetricSlot[];
     if (exists) {
-      if (config.slots.length <= 1) return; // keep at least 1 slot
+      if (config.slots.length <= 1) return;
       nextSlots = config.slots.filter((s) => s !== slot);
     } else {
-      if (config.slots.length >= 4) return; // max 4 slots for clean capsule width
+      if (config.slots.length >= 4) return;
       nextSlots = [...config.slots, slot];
     }
     onChange({ ...config, slots: nextSlots });
@@ -54,12 +57,12 @@ export function PillCustomizePopover({
       <div className={`rounded-2xl p-2.5 ${surfaceCls}`}>
         <div className="mb-1.5 flex items-center justify-between text-[10px]">
           <span className={`font-semibold uppercase tracking-wider ${mutedCls}`}>
-            Metrik di Pil (1–4)
+            {t.settings.pillSlots}
           </span>
           <span className={`tabular-nums ${mutedCls}`}>{config.slots.length}/4</span>
         </div>
         <div className="flex flex-wrap gap-1.5">
-          {SLOT_OPTIONS.map((opt) => {
+          {slotOptions.map((opt) => {
             const active = config.slots.includes(opt.id);
             const disabled = !active && config.slots.length >= 4;
             return (
@@ -82,10 +85,10 @@ export function PillCustomizePopover({
 
       <div className={`rounded-2xl p-2.5 ${surfaceCls}`}>
         <p className={`mb-1.5 text-[10px] font-semibold uppercase tracking-wider ${mutedCls}`}>
-          Posisi Jangkar
+          {t.settings.pillAnchor}
         </p>
         <div className="grid grid-cols-2 gap-1.5">
-          {ANCHOR_OPTIONS.map((opt) => {
+          {anchorOptions.map((opt) => {
             const active = config.anchor === opt.id;
             return (
               <button
@@ -106,7 +109,7 @@ export function PillCustomizePopover({
       <div className={`flex items-center justify-between rounded-2xl px-3 py-2 ${surfaceCls}`}>
         <div>
           <p className="text-[11px] font-semibold">Auto-Collapse</p>
-          <p className={`text-[9.5px] ${mutedCls}`}>Ciutkan otomatis saat klik luar</p>
+          <p className={`text-[9.5px] ${mutedCls}`}>{t.settings.pillAutoCollapse}</p>
         </div>
         <button
           type="button"
@@ -132,7 +135,7 @@ export function PillCustomizePopover({
       <div className={`flex items-center justify-between rounded-2xl px-3 py-2 ${surfaceCls}`}>
         <div>
           <p className="text-[11px] font-semibold">Auto-Hide Fullscreen</p>
-          <p className={`text-[9.5px] ${mutedCls}`}>Sembunyi saat video/game fullscreen</p>
+          <p className={`text-[9.5px] ${mutedCls}`}>{t.settings.pillAutoHideFs}</p>
         </div>
         <button
           type="button"
