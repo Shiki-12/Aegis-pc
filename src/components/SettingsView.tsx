@@ -4,22 +4,29 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Download,
   FileText,
   FlaskConical,
+  Info,
   Keyboard,
   Layers,
   Moon,
   PictureInPicture2,
+  RefreshCw,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
   Thermometer,
+  Trash2,
   WifiOff,
 } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { aegisBridge } from "../services/aegisBridge";
 import type {
   AppearanceSettings,
+  AppUpdateCheckResult,
+  AppVersionInfo,
   AutoStartStatus,
   DaemonSettings,
   GlassTheme,
@@ -115,6 +122,53 @@ export function SettingsView({
   const [sensorDiags, setSensorDiags] = useState<SensorSourceDiagnostic[]>([]);
   const [perfDiagOpen, setPerfDiagOpen] = useState(false);
   const [perfDiag, setPerfDiag] = useState<PerfDiagnosticsSnapshot | null>(null);
+  const [versionInfo, setVersionInfo] = useState<AppVersionInfo>({
+    currentVersion: "0.3.0",
+    isInstalledBuild: false,
+    uninstallerPath: null,
+  });
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateResult, setUpdateResult] = useState<AppUpdateCheckResult | null>(null);
+  const [uninstallErr, setUninstallErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    void aegisBridge.getAppVersionInfo().then(setVersionInfo).catch(() => {});
+  }, []);
+
+  const handleCheckUpdate = () => {
+    setUpdateChecking(true);
+    setUninstallErr(null);
+    void aegisBridge
+      .checkForAppUpdate()
+      .then(setUpdateResult)
+      .catch((err) => {
+        setUpdateResult({
+          currentVersion: versionInfo.currentVersion,
+          latestVersion: null,
+          updateAvailable: false,
+          releaseUrl: null,
+          downloadUrl: null,
+          summary: err instanceof Error ? err.message : String(err),
+          checkedAt: new Date().toLocaleTimeString("id-ID", { hour12: false }),
+        });
+      })
+      .finally(() => setUpdateChecking(false));
+  };
+
+  const handleOpenUpdateUrl = (url: string) => {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      void openUrl(url);
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  const handleLaunchUninstaller = () => {
+    setUninstallErr(null);
+    void aegisBridge.launchUninstaller().catch((err) => {
+      setUninstallErr(err instanceof Error ? err.message : String(err));
+    });
+  };
 
   useEffect(() => {
     if (!perfDiagOpen) return;
@@ -902,6 +956,89 @@ export function SettingsView({
             {offlineMode ? "Offline ON" : "Online"}
           </button>
         </div>
+      </section>
+
+      {/* 5. Tentang & Pembaruan AegisPC */}
+      <section className="aegis-card space-y-3.5 rounded-[24px] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Info className="aegis-text-primary h-4 w-4" />
+            <div>
+              <h3 className="aegis-text-primary text-sm font-semibold">
+                Tentang &amp; Pembaruan AegisPC
+              </h3>
+              <p className="aegis-text-muted text-[11px] tabular-nums">
+                Versi terpasang:{" "}
+                <strong className="aegis-text-primary">v{versionInfo.currentVersion}</strong>
+                {versionInfo.isInstalledBuild ? " • Build Installer Resmi" : " • Mode Dev / Portabel"}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={updateChecking}
+              onClick={handleCheckUpdate}
+              className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${updateChecking ? "animate-spin" : ""}`} />
+              {updateChecking ? "Mengecek..." : "Cek Pembaruan"}
+            </button>
+
+            {versionInfo.isInstalledBuild && (
+              <button
+                type="button"
+                onClick={handleLaunchUninstaller}
+                className="aegis-subtle-surface inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-rose-500 transition hover:bg-rose-500/12"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Uninstall AegisPC
+              </button>
+            )}
+          </div>
+        </div>
+
+        {updateResult && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-xs ${
+              updateResult.updateAvailable
+                ? "border-emerald-500/35 bg-emerald-500/12"
+                : "border-zinc-500/20 bg-zinc-500/8"
+            }`}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                {updateResult.updateAvailable && updateResult.latestVersion && (
+                  <span className="rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                    Update Tersedia → v{updateResult.latestVersion}
+                  </span>
+                )}
+                <span className="aegis-text-muted text-[10.5px] tabular-nums">
+                  Dicek {updateResult.checkedAt}
+                </span>
+              </div>
+              <p className="aegis-text-primary mt-1 text-xs">{updateResult.summary}</p>
+            </div>
+
+            {updateResult.updateAvailable && (updateResult.downloadUrl || updateResult.releaseUrl) && (
+              <button
+                type="button"
+                onClick={() =>
+                  handleOpenUpdateUrl((updateResult.downloadUrl || updateResult.releaseUrl)!)
+                }
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#141416] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Unduh Update
+              </button>
+            )}
+          </div>
+        )}
+
+        {uninstallErr && (
+          <p className="text-xs text-rose-500">{uninstallErr}</p>
+        )}
       </section>
     </div>
   );

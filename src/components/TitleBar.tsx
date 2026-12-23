@@ -36,6 +36,7 @@ interface TitleBarProps {
 const VIEW_TITLES: Record<ActiveView, string> = {
   health: "Overview — AegisPC",
   details: "Details — System Monitor",
+  maintenance: "Perawatan — Maintenance",
   plan: "Action Plan Console",
   trace: "Execution Trace",
   rollback: "Rollback History",

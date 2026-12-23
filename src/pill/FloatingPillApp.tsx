@@ -169,6 +169,7 @@ function FloatingPillInner() {
   const [awaitingApproval, setAwaitingApproval] = useState(false);
   const [trimBusy, setTrimBusy] = useState(false);
   const [trimToast, setTrimToast] = useState<string | null>(null);
+  const [activePowerMode, setActivePowerMode] = useState<string>("balanced");
 
   const expandGuardUntil = useRef(0);
   const isDark = glassTheme === "dark";
@@ -398,6 +399,29 @@ function FloatingPillInner() {
     }
   };
 
+  useEffect(() => {
+    if (!expanded || activeTab !== "system" || !tauri) return;
+    void aegisBridge
+      .getPowerPlans()
+      .then((plans) => {
+        const active = plans.find((p) => p.active);
+        if (active) setActivePowerMode(active.modeKey);
+      })
+      .catch(() => {});
+  }, [activeTab, expanded, tauri]);
+
+  const handleSelectPowerMode = async (mode: "saver" | "balanced" | "performance") => {
+    try {
+      const updated = await aegisBridge.setPowerProfile(mode);
+      setActivePowerMode(updated.modeKey);
+      setTrimToast(`Power: ${updated.friendlyName}`);
+      window.setTimeout(() => setTrimToast(null), 2600);
+    } catch {
+      setTrimToast("Gagal ubah Power Plan");
+      window.setTimeout(() => setTrimToast(null), 2600);
+    }
+  };
+
   const clockText = formatClock(now);
   const dateText = formatDateShort(now);
   const downloadMbps = networkData
@@ -437,6 +461,8 @@ function FloatingPillInner() {
           groupedApps={groupedApps}
           trimBusy={trimBusy}
           trimToast={trimToast}
+          activePowerMode={activePowerMode}
+          onSelectPowerMode={(mode) => void handleSelectPowerMode(mode)}
           onSelectTab={setActiveTab}
           onToggleCustomize={() => setCustomizing((c) => !c)}
           onChangeConfig={(cfg) => void handleConfigChange(cfg)}

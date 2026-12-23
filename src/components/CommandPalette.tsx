@@ -14,6 +14,7 @@ import {
   Smartphone,
   Sun,
   Terminal,
+  Wrench,
   Zap,
 } from "lucide-react";
 import type {
@@ -105,6 +106,14 @@ export function CommandPalette({
         keywords: "details monitor task manager cpu gpu thermal network processes startup services",
         icon: Cpu,
         action: () => onNavigate("details"),
+      },
+      {
+        id: "nav-maintenance",
+        label: "Buka Perawatan (Cleaner, Crash Log, Driver & Update)",
+        section: "Navigasi",
+        keywords: "perawatan maintenance cleaner junk cache temp crash event log driver winget power plan",
+        icon: Wrench,
+        action: () => onNavigate("maintenance"),
       },
       {
         id: "nav-details-processes",

@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Smartphone,
   Terminal,
+  Wrench,
 } from "lucide-react";
 import type { ActiveView, AgentState } from "../types/agent";
 
@@ -44,6 +45,7 @@ export function Sidebar({ activeView, agentState, onSelectView }: SidebarProps) 
   }> = [
     { id: "health", label: "Overview", icon: Activity },
     { id: "details", label: "Details", icon: Cpu },
+    { id: "maintenance", label: "Perawatan", icon: Wrench },
     {
       id: "plan",
       label: "Action Plan",

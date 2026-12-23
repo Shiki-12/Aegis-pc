@@ -336,6 +336,11 @@ struct TriggerAuditRequest {
     symptom: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct PowerProfileRequest {
+    mode: String,
+}
+
 struct ClientGuard(Arc<AtomicUsize>);
 impl Drop for ClientGuard {
     fn drop(&mut self) {
@@ -1191,6 +1196,63 @@ async fn action_trigger_audit(
         .into_response()
 }
 
+async fn action_power_profile(
+    State(shared): State<Arc<RemoteSharedContext>>,
+    headers: HeaderMap,
+    Query(query): Query<TokenQuery>,
+    Json(req): Json<PowerProfileRequest>,
+) -> Response {
+    if !verify_token(&shared, &headers, &query) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    if let Some(resp) = ensure_remote_control_allowed(&shared) {
+        return resp;
+    }
+
+    let Some(db_state) = shared.app_handle.try_state::<crate::db::DbState>() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": "Database lokal tidak tersedia." })),
+        )
+            .into_response();
+    };
+    let db_cloned = db_state.inner().clone();
+    let mode = req.mode.clone();
+
+    match tokio::task::spawn_blocking(move || {
+        crate::tools::tier2_mutating::set_power_profile_impl(&db_cloned, "REMOTE", &mode, true)
+    })
+    .await
+    {
+        Ok(Ok(plan)) => {
+            let msg = format!("Power Plan PC diubah ke {}.", plan.friendly_name);
+            push_remote_action_log(&shared, "POWER_PLAN", &plan.friendly_name, true, &msg);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "plan": plan, "message": msg })),
+            )
+                .into_response()
+        }
+        Ok(Err(e)) => {
+            push_remote_action_log(&shared, "POWER_PLAN", &req.mode, false, &e);
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            )
+                .into_response()
+        }
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": "Power plan task error" })),
+        )
+            .into_response(),
+    }
+}
+
 fn spawn_cloudflared_tunnel(
     port: u16,
     public_url_arc: Arc<Mutex<Option<String>>>,
@@ -1323,6 +1385,7 @@ pub async fn start_remote_monitor(
         .route("/api/action/flush-dns", post(action_flush_dns))
         .route("/api/action/lock-pc", post(action_lock_pc))
         .route("/api/action/trigger-audit", post(action_trigger_audit))
+        .route("/api/action/power-profile", post(action_power_profile))
         .with_state(Arc::clone(&shared));
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))

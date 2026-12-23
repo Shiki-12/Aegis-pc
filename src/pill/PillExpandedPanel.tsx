@@ -45,6 +45,8 @@ interface PillExpandedPanelProps {
   groupedApps: GroupedProcessesSnapshot | null;
   trimBusy: boolean;
   trimToast: string | null;
+  activePowerMode?: string;
+  onSelectPowerMode?: (mode: "saver" | "balanced" | "performance") => void;
   onSelectTab: (tab: PillTab) => void;
   onToggleCustomize: () => void;
   onChangeConfig: (next: PillConfig) => void;
@@ -74,6 +76,8 @@ export function PillExpandedPanel({
   groupedApps,
   trimBusy,
   trimToast,
+  activePowerMode = "balanced",
+  onSelectPowerMode,
   onSelectTab,
   onToggleCustomize,
   onChangeConfig,
@@ -205,7 +209,7 @@ export function PillExpandedPanel({
             onChange={onChangeConfig}
           />
         ) : activeTab === "system" ? (
-          <div className="flex h-full flex-col justify-between gap-2.5">
+          <div className="flex h-full flex-col justify-between gap-2">
             <div className="grid grid-cols-2 gap-2">
               <div className={`rounded-2xl p-2.5 ${tileCls}`}>
                 <div className={`flex items-center gap-1 text-[10px] font-semibold ${mutedCls}`}>
@@ -270,6 +274,31 @@ export function PillExpandedPanel({
             {trimToast && (
               <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-3 py-1.5 text-center text-[10.5px] font-semibold text-emerald-400">
                 {trimToast}
+              </div>
+            )}
+
+            {onSelectPowerMode && (
+              <div className={`grid grid-cols-3 gap-1 rounded-full p-0.5 ${segWrapCls}`}>
+                {(
+                  [
+                    { key: "saver", label: "Hemat" },
+                    { key: "balanced", label: "Seimbang" },
+                    { key: "performance", label: "Performa" },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => onSelectPowerMode(m.key)}
+                    className={`rounded-full py-1 text-[9.5px] font-semibold transition ${
+                      activePowerMode === m.key
+                        ? segActiveCls
+                        : `${mutedCls} hover:opacity-90`
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
               </div>
             )}
 
