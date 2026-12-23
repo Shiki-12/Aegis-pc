@@ -19,11 +19,14 @@ export type GlassTheme = "light" | "dark";
 export type ActiveView =
   | "health"
   | "details"
+  | "maintenance"
   | "plan"
   | "trace"
   | "rollback"
   | "remote"
   | "settings";
+
+export type MaintenanceSubTab = "cleaner" | "crashes" | "drivers" | "updates";
 
 export type DetailsSubTab = "performance" | "processes" | "network" | "startup" | "thermal";
 
@@ -368,12 +371,178 @@ export interface StartupServicesSnapshot {
 }
 
 export interface DiagnosticTriggerContext {
-  sourceTab: DetailsSubTab;
+  sourceTab: DetailsSubTab | "maintenance";
   title: string;
   summary: string;
   targetProcessName?: string;
   targetPid?: number;
   targetMemoryMb?: number;
+}
+
+export interface DbRollbackSession {
+  id: string;
+  createdAt: string;
+  triggerTitle: string;
+  category: string;
+  summaryBeforeAfter: string;
+  savedRamMb: number;
+  savedDiskMb: number;
+  actionsCount: number;
+  snapshotPayloadJson: string;
+  restorePointName?: string | null;
+  canRollback: boolean;
+  rolledBack: boolean;
+  rolledBackAt?: string | null;
+}
+
+export interface DbAuditLog {
+  id: string;
+  createdAt: string;
+  actor: string;
+  toolName: string;
+  tier: string;
+  argsSanitized: string;
+  resultSummary: string;
+  success: boolean;
+  durationMs: number;
+}
+
+export interface CacheTargetItem {
+  id: string;
+  label: string;
+  plainDescription: string;
+  pathSanitized: string;
+  sizeMb: number;
+  fileCount: number;
+  riskLevel: string;
+  selectedByDefault: boolean;
+  requiresAdmin: boolean;
+  accessible: boolean;
+}
+
+export interface CleanTargetSummary {
+  id: string;
+  label: string;
+  freedMb: number;
+  deletedFiles: number;
+  skippedLockedFiles: number;
+}
+
+export interface CleanCacheResult {
+  freedMb: number;
+  deletedFiles: number;
+  skippedLockedFiles: number;
+  targetSummaries: CleanTargetSummary[];
+}
+
+export interface CrashLogEntry {
+  recordId: number;
+  timestamp: string;
+  channel: string;
+  eventId: number;
+  level: string;
+  providerName: string;
+  appName?: string | null;
+  faultingModule?: string | null;
+  errorCode?: string | null;
+  plainExplanation: string;
+  suggestedAction: string;
+  rawMessageSanitized: string;
+}
+
+export interface ProblemDeviceInfo {
+  name: string;
+  instanceId: string;
+  deviceClass: string;
+  errorCode: number;
+  plainExplanation: string;
+  canRestartSafely: boolean;
+}
+
+export interface KeyDriverInfo {
+  category: string;
+  deviceName: string;
+  provider: string;
+  version: string;
+  driverDate: string;
+  ageHint?: string | null;
+}
+
+export interface OfficialVendorLink {
+  vendor: string;
+  label: string;
+  url: string;
+  wingetHint?: string | null;
+}
+
+export interface DriverHealthReport {
+  manufacturer: string;
+  model: string;
+  totalDevices: number;
+  healthyDevices: number;
+  problemDevices: ProblemDeviceInfo[];
+  keyDrivers: KeyDriverInfo[];
+  officialLinks: OfficialVendorLink[];
+  isAdmin: boolean;
+}
+
+export interface WindowsDriverUpdateItem {
+  title: string;
+  driverClass: string;
+  driverProvider: string;
+  driverVersionDate: string;
+}
+
+export interface WindowsDriverUpdateReport {
+  checkedAt: string;
+  updates: WindowsDriverUpdateItem[];
+  statusMessage: string;
+  timedOut: boolean;
+}
+
+export interface WingetUpgradeItem {
+  name: string;
+  packageId: string;
+  installedVersion: string;
+  availableVersion: string;
+  source: string;
+}
+
+export interface WingetCheckReport {
+  wingetAvailable: boolean;
+  items: WingetUpgradeItem[];
+  statusMessage: string;
+}
+
+export interface PowerPlanInfo {
+  guid: string;
+  rawName: string;
+  friendlyName: string;
+  modeKey: "saver" | "balanced" | "performance" | "custom" | string;
+  active: boolean;
+}
+
+export interface ProactiveAlertPayload {
+  kind: string;
+  title: string;
+  message: string;
+  timestamp: string;
+}
+
+export interface AppVersionInfo {
+  currentVersion: string;
+  isInstalledBuild: boolean;
+  uninstallerPath?: string | null;
+}
+
+export interface AppUpdateCheckResult {
+  currentVersion: string;
+  latestVersion?: string | null;
+  updateAvailable: boolean;
+  releaseUrl?: string | null;
+  downloadUrl?: string | null;
+  summary: string;
+  checkedAt: string;
 }
 
 export interface TelemetryPoint {

@@ -8,9 +8,17 @@ import type {
   AppearanceSettings,
   AppNetworkLeaderboard,
   AppPreferences,
+  AppUpdateCheckResult,
+  AppVersionInfo,
   AutoStartStatus,
+  CacheTargetItem,
+  CleanCacheResult,
+  CrashLogEntry,
   DaemonSettings,
+  DbAuditLog,
+  DbRollbackSession,
   DiagnosticTriggerContext,
+  DriverHealthReport,
   GlassTheme,
   GroupedProcessesSnapshot,
   HygieneBreakdown,
@@ -20,6 +28,7 @@ import type {
   PillConfig,
   PillMetricSlot,
   PlanItem,
+  PowerPlanInfo,
   PrivilegeStatus,
   ProcessEntry,
   ProcessesSnapshot,
@@ -35,6 +44,8 @@ import type {
   ThermalSnapshot,
   TraceEvent,
   WindowMaterial,
+  WindowsDriverUpdateReport,
+  WingetCheckReport,
 } from "../types/agent";
 import {
   buildBrowserGroupedProcessesFallback,
@@ -1901,6 +1912,241 @@ class AegisBridgeService {
       status: "GATE",
     });
     this.emit();
+  }
+
+  // -------------------------------------------------------------------------
+  // SQLite Local Persistence & 5 Non-AI Maintenance Engines
+  // -------------------------------------------------------------------------
+
+  async getDbRollbackSessions(limit = 50): Promise<DbRollbackSession[]> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<DbRollbackSession[]>("get_rollback_sessions", { limit });
+    }
+    return [];
+  }
+
+  async getDbAuditLogs(limit = 80): Promise<DbAuditLog[]> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<DbAuditLog[]>("get_audit_logs", { limit });
+    }
+    return [];
+  }
+
+  async executeDbRollbackSession(sessionId: string): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("execute_rollback_session", { sessionId });
+    }
+    return "Mode Preview: rollback disimulasikan.";
+  }
+
+  async scanReclaimableCache(): Promise<CacheTargetItem[]> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<CacheTargetItem[]>("scan_reclaimable_cache");
+    }
+    return [
+      {
+        id: "user_temp",
+        label: "Temporary Files Pengguna (%TEMP%)",
+        plainDescription: "File sementara aplikasi yang aman dihapus.",
+        pathSanitized: "C:\\Users\\<USER>\\AppData\\Local\\Temp",
+        sizeMb: 412.6,
+        fileCount: 184,
+        riskLevel: "LOW",
+        selectedByDefault: true,
+        requiresAdmin: false,
+        accessible: true,
+      },
+      {
+        id: "shader_cache",
+        label: "Cache Shader GPU (DirectX / NVIDIA)",
+        plainDescription: "Cache kompilasi grafis; sering membantu atasi crash UI.",
+        pathSanitized: "C:\\Users\\<USER>\\AppData\\Local\\D3DSCache",
+        sizeMb: 196.2,
+        fileCount: 42,
+        riskLevel: "LOW",
+        selectedByDefault: true,
+        requiresAdmin: false,
+        accessible: true,
+      },
+    ];
+  }
+
+  async cleanTempCache(targetIds: string[]): Promise<CleanCacheResult> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<CleanCacheResult>("clean_temp_cache", { targetIds });
+    }
+    return {
+      freedMb: 608.8,
+      deletedFiles: 226,
+      skippedLockedFiles: 3,
+      targetSummaries: [],
+    };
+  }
+
+  async readWindowsEventLogs(hours = 48, maxEntries = 40): Promise<CrashLogEntry[]> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<CrashLogEntry[]>("read_windows_event_logs", { hours, maxEntries });
+    }
+    return [];
+  }
+
+  async checkDriverHealth(): Promise<DriverHealthReport> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<DriverHealthReport>("check_driver_health");
+    }
+    return {
+      manufacturer: "Preview PC",
+      model: "Browser Demo",
+      totalDevices: 112,
+      healthyDevices: 112,
+      problemDevices: [],
+      keyDrivers: [],
+      officialLinks: [],
+      isAdmin: false,
+    };
+  }
+
+  async checkWindowsDriverUpdates(): Promise<WindowsDriverUpdateReport> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<WindowsDriverUpdateReport>("check_windows_driver_updates");
+    }
+    return {
+      checkedAt: nowTimeStr(),
+      updates: [],
+      statusMessage: "Mode Preview Browser: pemeriksaan Windows Update tersedia di aplikasi desktop.",
+      timedOut: false,
+    };
+  }
+
+  async openWindowsUpdateOptionalDrivers(): Promise<void> {
+    if (this.state.isTauriRuntime) {
+      await invoke("open_windows_update_optional_drivers");
+    }
+  }
+
+  async restartProblemDevice(instanceId: string, deviceClass: string): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("restart_problem_device", { instanceId, deviceClass });
+    }
+    return "Mode Preview: restart perangkat hanya aktif di desktop Administrator.";
+  }
+
+  async rescanHardwareDevices(): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("rescan_hardware_devices");
+    }
+    return "Mode Preview: rescan hardware tersedia di desktop Administrator.";
+  }
+
+  async checkWingetPackages(): Promise<WingetCheckReport> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<WingetCheckReport>("check_winget_packages");
+    }
+    return {
+      wingetAvailable: false,
+      items: [],
+      statusMessage: "Mode Preview Browser: winget hanya berjalan di desktop Windows.",
+    };
+  }
+
+  async wingetUpgradePackage(packageId: string): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("winget_upgrade_package", { packageId });
+    }
+    return `Mode Preview: simulasi upgrade ${packageId}.`;
+  }
+
+  async wingetRepairPackage(packageId: string): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("winget_repair_package", { packageId });
+    }
+    return `Mode Preview: simulasi repair ${packageId}.`;
+  }
+
+  async getPowerPlans(): Promise<PowerPlanInfo[]> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<PowerPlanInfo[]>("get_power_plans");
+    }
+    return [
+      {
+        guid: "a1841308-3541-4fab-bc81-f71556f20b4a",
+        rawName: "Power saver",
+        friendlyName: "Hemat Baterai",
+        modeKey: "saver",
+        active: false,
+      },
+      {
+        guid: "381b4222-f694-41f0-9685-ff5bb260df2e",
+        rawName: "Balanced",
+        friendlyName: "Seimbang",
+        modeKey: "balanced",
+        active: true,
+      },
+      {
+        guid: "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+        rawName: "High performance",
+        friendlyName: "Performa Tinggi",
+        modeKey: "performance",
+        active: false,
+      },
+    ];
+  }
+
+  async setPowerProfile(modeOrGuid: string): Promise<PowerPlanInfo> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<PowerPlanInfo>("set_power_profile", { modeOrGuid });
+    }
+    return {
+      guid: "381b4222-f694-41f0-9685-ff5bb260df2e",
+      rawName: modeOrGuid,
+      friendlyName:
+        modeOrGuid === "saver"
+          ? "Hemat Baterai"
+          : modeOrGuid === "performance"
+            ? "Performa Tinggi"
+            : "Seimbang",
+      modeKey: modeOrGuid,
+      active: true,
+    };
+  }
+
+  async createWindowsRestorePoint(description: string): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("create_windows_restore_point", { description });
+    }
+    return "Mode Preview: Windows Restore Point hanya tersedia di desktop Administrator.";
+  }
+
+  async getAppVersionInfo(): Promise<AppVersionInfo> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AppVersionInfo>("get_app_version_info");
+    }
+    return {
+      currentVersion: "0.3.0",
+      isInstalledBuild: false,
+      uninstallerPath: null,
+    };
+  }
+
+  async checkForAppUpdate(): Promise<AppUpdateCheckResult> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AppUpdateCheckResult>("check_for_app_update");
+    }
+    return {
+      currentVersion: "0.3.0",
+      latestVersion: "0.3.0",
+      updateAvailable: false,
+      releaseUrl: null,
+      downloadUrl: null,
+      summary: "Mode Preview Browser: Anda melihat versi v0.3.0.",
+      checkedAt: nowTimeStr(),
+    };
+  }
+
+  async launchUninstaller(): Promise<void> {
+    if (this.state.isTauriRuntime) {
+      await invoke("launch_uninstaller");
+    }
   }
 }
 

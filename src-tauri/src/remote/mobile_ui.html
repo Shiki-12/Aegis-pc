@@ -388,6 +388,14 @@
             <span>Lock Windows PC</span>
           </button>
         </div>
+        <div style="margin-top:10px;">
+          <div class="label" style="margin-bottom:6px;">Power Plan PC</div>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;">
+            <button id="pwr-saver" class="action-btn" style="text-align:center;padding:8px 6px;" type="button"><strong>Hemat</strong></button>
+            <button id="pwr-balanced" class="action-btn" style="text-align:center;padding:8px 6px;" type="button"><strong>Seimbang</strong></button>
+            <button id="pwr-perf" class="action-btn" style="text-align:center;padding:8px 6px;" type="button"><strong>Performa</strong></button>
+          </div>
+        </div>
         <p id="rc-note" class="muted hidden" style="margin-top:10px;font-size:11px;">Aktifkan Remote Control di PC untuk mengirim perintah.</p>
       </section>
 
@@ -777,6 +785,9 @@
     document.getElementById("btn-lock").addEventListener("click", () => {
       openConfirm("Kunci layar PC?", "Layar Windows akan langsung dikunci (LockWorkStation).", "Ya, Kunci PC", () => sendAction("/api/action/lock-pc"));
     });
+    document.getElementById("pwr-saver").addEventListener("click", () => sendAction("/api/action/power-profile", { mode: "saver" }));
+    document.getElementById("pwr-balanced").addEventListener("click", () => sendAction("/api/action/power-profile", { mode: "balanced" }));
+    document.getElementById("pwr-perf").addEventListener("click", () => sendAction("/api/action/power-profile", { mode: "performance" }));
 
     document.getElementById("logout-btn").addEventListener("click", async () => {
       await fetch("/api/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});

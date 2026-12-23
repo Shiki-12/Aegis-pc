@@ -9,6 +9,7 @@ pub mod preferences;
 pub mod privilege;
 pub mod remote;
 pub mod tools;
+pub mod updater;
 pub mod window_shell;
 
 use daemon::{LiveTelemetrySnapshot, ProcessEntry, TelemetryState};
@@ -308,6 +309,7 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .manage(shell_state)
+        .manage(db::DbState::default())
         .manage(TelemetryState::default())
         .manage(MonitorState::default())
         .manage(RemoteMonitorState::default())
@@ -390,7 +392,27 @@ pub fn run() {
             pill_window::get_pill_config,
             pill_window::update_pill_config,
             pill_window::set_pill_expanded,
-            pill_window::open_main_window_to_tab
+            pill_window::open_main_window_to_tab,
+            db::get_rollback_sessions,
+            db::get_audit_logs,
+            tools::tier1_readonly::scan_reclaimable_cache,
+            tools::tier1_readonly::read_windows_event_logs,
+            tools::tier1_readonly::check_driver_health,
+            tools::tier1_readonly::check_windows_driver_updates,
+            tools::tier1_readonly::check_winget_packages,
+            tools::tier1_readonly::get_power_plans,
+            tools::tier2_mutating::clean_temp_cache,
+            tools::tier2_mutating::restart_problem_device,
+            tools::tier2_mutating::rescan_hardware_devices,
+            tools::tier2_mutating::open_windows_update_optional_drivers,
+            tools::tier2_mutating::winget_upgrade_package,
+            tools::tier2_mutating::winget_repair_package,
+            tools::tier2_mutating::set_power_profile,
+            tools::tier2_mutating::create_windows_restore_point,
+            tools::tier2_mutating::execute_rollback_session,
+            updater::get_app_version_info,
+            updater::check_for_app_update,
+            updater::launch_uninstaller
         ])
         .build(tauri::generate_context!())
         .expect("error while building AegisPC application");

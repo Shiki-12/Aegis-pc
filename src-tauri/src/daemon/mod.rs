@@ -19,7 +19,20 @@ use sysinfo::{Disks, ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub const EVENT_TELEMETRY_UPDATE: &str = "aegis://telemetry-update";
+pub const EVENT_PROACTIVE_ALERT: &str = "aegis://proactive-alert";
 const HISTORY_CAPACITY: usize = 16;
+const ALERT_COOLDOWN_SECS: u64 = 15 * 60;
+const RAM_SUSTAINED_SECS: u64 = 30;
+const CRASH_POLL_INTERVAL_SECS: u64 = 30;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProactiveAlertPayload {
+    pub kind: String,
+    pub title: String,
+    pub message: String,
+    pub timestamp: String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -203,6 +216,8 @@ impl TelemetryState {
     pub fn start_background_loop(&self, app: AppHandle) {
         let inner = Arc::clone(&self.inner);
         let interval_atomic = Arc::clone(&self.active_interval_secs);
+        let ram_threshold_atomic = Arc::clone(&self.ram_threshold_percent);
+        let disk_threshold_atomic = Arc::clone(&self.disk_threshold_gb);
 
         tauri::async_runtime::spawn(async move {
             // Warm up sysinfo CPU delta once so the first reading is non-zero and accurate.
@@ -244,6 +259,16 @@ impl TelemetryState {
             }
 
             let mut tick_count: u64 = 0;
+            let mut ram_high_started: Option<std::time::Instant> = None;
+            let mut last_ram_alert: Option<std::time::Instant> = None;
+            let mut last_disk_alert: Option<std::time::Instant> = None;
+            let mut last_crash_alert: Option<std::time::Instant> = None;
+            let mut last_crash_probe = std::time::Instant::now();
+            let mut last_seen_crash_record: Option<u64> = None;
+            let mut last_db_sample = std::time::Instant::now()
+                .checked_sub(Duration::from_secs(10))
+                .unwrap_or_else(std::time::Instant::now);
+
             loop {
                 let window_visible = app.get_webview_window(MAIN_WINDOW_LABEL).is_some();
                 let active_secs = interval_atomic.load(Ordering::Relaxed).clamp(1, 10);
@@ -315,12 +340,126 @@ impl TelemetryState {
                         snap.ram_percent,
                     );
                     if window_visible {
-                        let _ = app.emit(EVENT_TELEMETRY_UPDATE, snap);
+                        let _ = app.emit(EVENT_TELEMETRY_UPDATE, snap.clone());
+                    }
+
+                    // Persist lightweight sample to SQLite every ~10 seconds (auto-pruned at 2,000 rows)
+                    if last_db_sample.elapsed() >= Duration::from_secs(10) {
+                        last_db_sample = std::time::Instant::now();
+                        if let Some(db_state) = app.try_state::<crate::db::DbState>() {
+                            let db_cloned = db_state.inner().clone();
+                            let cpu = snap.cpu_percent;
+                            let ram = snap.ram_percent;
+                            let disk = snap.disk_free_gb;
+                            let score = snap.health_score;
+                            tauri::async_runtime::spawn(async move {
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    db_cloned.record_telemetry_sample(cpu, ram, disk, score)
+                                })
+                                .await;
+                            });
+                        }
+                    }
+
+                    // Proactive Alert 1: Sustained RAM >= threshold for >= 30 seconds
+                    let ram_limit = ram_threshold_atomic.load(Ordering::Relaxed);
+                    if snap.ram_percent >= ram_limit {
+                        let started = ram_high_started.get_or_insert_with(std::time::Instant::now);
+                        let cooldown_ok = last_ram_alert
+                            .map(|t| t.elapsed() >= Duration::from_secs(ALERT_COOLDOWN_SECS))
+                            .unwrap_or(true);
+                        if started.elapsed() >= Duration::from_secs(RAM_SUSTAINED_SECS) && cooldown_ok
+                        {
+                            last_ram_alert = Some(std::time::Instant::now());
+                            emit_proactive_alert(
+                                &app,
+                                "RAM_HIGH",
+                                "AegisPC — RAM Hampir Penuh",
+                                &format!(
+                                    "Pemakaian RAM bertahan di {}% selama >30 detik. Klik Focus Boost atau tinjau proses berat.",
+                                    snap.ram_percent
+                                ),
+                            );
+                        }
+                    } else {
+                        ram_high_started = None;
+                    }
+
+                    // Proactive Alert 2: Low System Drive C: (< threshold GB or < 10%)
+                    let disk_limit = disk_threshold_atomic.load(Ordering::Relaxed) as f64;
+                    if snap.disk_total_gb > 0.0
+                        && (snap.disk_free_gb < disk_limit || snap.disk_free_percent < 10)
+                    {
+                        let cooldown_ok = last_disk_alert
+                            .map(|t| t.elapsed() >= Duration::from_secs(ALERT_COOLDOWN_SECS))
+                            .unwrap_or(true);
+                        if cooldown_ok {
+                            last_disk_alert = Some(std::time::Instant::now());
+                            emit_proactive_alert(
+                                &app,
+                                "DISK_LOW",
+                                "AegisPC — Ruang Disk C: Menipis",
+                                &format!(
+                                    "Drive C: hanya tersisa {:.1} GB ({}%). Buka tab Perawatan -> Cleaner untuk membersihkan cache aman.",
+                                    snap.disk_free_gb, snap.disk_free_percent
+                                ),
+                            );
+                        }
+                    }
+
+                    // Proactive Alert 3: Lightweight crash check every 30 seconds
+                    if last_crash_probe.elapsed() >= Duration::from_secs(CRASH_POLL_INTERVAL_SECS) {
+                        last_crash_probe = std::time::Instant::now();
+                        let crash = tokio::task::spawn_blocking(
+                            crate::tools::tier1_readonly::detect_latest_crash_event_lightweight,
+                        )
+                        .await
+                        .ok()
+                        .flatten();
+
+                        if let Some((rec_id, ev_id, app_label)) = crash {
+                            if last_seen_crash_record != Some(rec_id) {
+                                let is_first_probe = last_seen_crash_record.is_none();
+                                last_seen_crash_record = Some(rec_id);
+                                let cooldown_ok = last_crash_alert
+                                    .map(|t| t.elapsed() >= Duration::from_secs(ALERT_COOLDOWN_SECS))
+                                    .unwrap_or(true);
+                                if !is_first_probe && cooldown_ok {
+                                    last_crash_alert = Some(std::time::Instant::now());
+                                    emit_proactive_alert(
+                                        &app,
+                                        "APP_CRASH",
+                                        "AegisPC — Crash Aplikasi Terdeteksi",
+                                        &format!(
+                                            "Windows mencatat error baru pada {app_label} (Event ID {ev_id}). Buka Perawatan -> Crash & Log untuk terjemahan awam."
+                                        ),
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }
         });
     }
+}
+
+fn emit_proactive_alert(app: &AppHandle, kind: &str, title: &str, message: &str) {
+    let payload = ProactiveAlertPayload {
+        kind: kind.to_string(),
+        title: title.to_string(),
+        message: message.to_string(),
+        timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+    };
+    let _ = app.emit(EVENT_PROACTIVE_ALERT, payload);
+
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app
+        .notification()
+        .builder()
+        .title(title)
+        .body(message)
+        .show();
 }
 
 fn read_cpu_percent(system: &System) -> u8 {

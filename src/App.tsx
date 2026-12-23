@@ -8,6 +8,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { DetailsView } from "./components/DetailsView";
 import { ExecutionTrace } from "./components/ExecutionTrace";
 import { HealthDashboard } from "./components/HealthDashboard";
+import { MaintenanceView } from "./components/MaintenanceView";
 import { OnboardingConsentModal } from "./components/OnboardingConsentModal";
 import { RemoteMonitorView } from "./components/RemoteMonitorView";
 import { RollbackHistory } from "./components/RollbackHistory";
@@ -21,9 +22,12 @@ import type {
   AutoStartStatus,
   DetailsSubTab,
   DiagnosticTriggerContext,
+  MaintenanceSubTab,
   PillConfig,
+  ProactiveAlertPayload,
   RemoteActionLog,
   RemoteMonitorStatus,
+  RollbackSession,
   SimulationScenarioId,
 } from "./types/agent";
 import "./App.css";
@@ -62,6 +66,8 @@ function App() {
   const [snapshot, setSnapshot] = useState<AegisStoreSnapshot>(() => aegisBridge.getSnapshot());
   const [activeView, setActiveView] = useState<ActiveView>("health");
   const [detailsSubTab, setDetailsSubTab] = useState<DetailsSubTab>("performance");
+  const [maintenanceSubTab, setMaintenanceSubTab] = useState<MaintenanceSubTab>("cleaner");
+  const [dbRollbackSessions, setDbRollbackSessions] = useState<RollbackSession[]>([]);
   const [remoteStatus, setRemoteStatus] = useState<RemoteMonitorStatus>(INITIAL_REMOTE_STATUS);
   const [autostartStatus, setAutostartStatus] =
     useState<AutoStartStatus>(INITIAL_AUTOSTART_STATUS);
@@ -152,6 +158,12 @@ function App() {
           }),
         );
         pillUnlisteners.push(
+          await listen<ProactiveAlertPayload>("aegis://proactive-alert", (ev) => {
+            if (!ev.payload) return;
+            aegisBridge.reportBanner(`${ev.payload.title}: ${ev.payload.message}`);
+          }),
+        );
+        pillUnlisteners.push(
           await listen<{ tab: string; subTab?: string | null }>(
             "aegis://navigate-tab",
             (ev) => {
@@ -171,6 +183,16 @@ function App() {
                   setDetailsSubTab(subTab);
                 }
                 setActiveView("details");
+              } else if (tab === "maintenance") {
+                if (
+                  subTab === "cleaner" ||
+                  subTab === "crashes" ||
+                  subTab === "drivers" ||
+                  subTab === "updates"
+                ) {
+                  setMaintenanceSubTab(subTab);
+                }
+                setActiveView("maintenance");
               } else if (
                 tab === "health" ||
                 tab === "plan" ||
@@ -264,6 +286,63 @@ function App() {
       window.clearInterval(timer);
     };
   }, [activeView, remoteStatus.running]);
+
+  const loadDbRollbacks = () => {
+    if (!snapshot.isTauriRuntime) return;
+    void aegisBridge
+      .getDbRollbackSessions(60)
+      .then((rows) => {
+        setDbRollbackSessions(
+          rows.map((r) => ({
+            id: r.id,
+            executedAt: r.createdAt,
+            triggerTitle: r.triggerTitle,
+            summaryBeforeAfter: r.summaryBeforeAfter,
+            savedRamGb: Math.round((r.savedRamMb / 1024) * 100) / 100,
+            savedDiskGb: Math.round((r.savedDiskMb / 1024) * 100) / 100,
+            actionsCount: r.actionsCount,
+            canRollback: r.canRollback,
+            rolledBack: r.rolledBack,
+            snapshotId: r.restorePointName || r.category.toUpperCase(),
+          })),
+        );
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    if (activeView === "rollback" || activeView === "health") {
+      loadDbRollbacks();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeView, snapshot.isTauriRuntime]);
+
+  const handleRollbackSession = (sessionId: string) => {
+    if (snapshot.isTauriRuntime && !snapshot.simulationMode && sessionId.startsWith("sess-")) {
+      void aegisBridge
+        .executeDbRollbackSession(sessionId)
+        .then((msg) => {
+          aegisBridge.reportBanner(msg);
+          loadDbRollbacks();
+        })
+        .catch((err) => {
+          aegisBridge.reportBanner(err instanceof Error ? err.message : String(err));
+        });
+      return;
+    }
+    aegisBridge.rollbackSession(sessionId);
+  };
+
+  const handleCreateRestorePoint = async (description: string) => {
+    const msg = await aegisBridge.createWindowsRestorePoint(description);
+    loadDbRollbacks();
+    return msg;
+  };
+
+  const effectiveRollbackHistory =
+    snapshot.isTauriRuntime && !snapshot.simulationMode && dbRollbackSessions.length > 0
+      ? dbRollbackSessions
+      : snapshot.rollbackHistory;
 
   const handleOpenDetails = (subTab?: DetailsSubTab) => {
     if (subTab) setDetailsSubTab(subTab);
@@ -432,7 +511,7 @@ function App() {
               agentState={snapshot.agentState}
               telemetry={snapshot.telemetry}
               hygiene={snapshot.hygiene}
-              rollbackHistory={snapshot.rollbackHistory}
+              rollbackHistory={effectiveRollbackHistory}
               onRunDeepAudit={handleRunDeepAudit}
               onRunQuickScan={() => void aegisBridge.runQuickScan()}
               onTriggerScenario={handleTriggerScenario}
@@ -445,6 +524,14 @@ function App() {
           {activeView === "details" && (
             <DetailsView
               initialSubTab={detailsSubTab}
+              onAnalyzeWithAI={handleAnalyzeFromDetails}
+            />
+          )}
+
+          {activeView === "maintenance" && (
+            <MaintenanceView
+              initialSubTab={maintenanceSubTab}
+              isAdmin={snapshot.privilege.isAdmin}
               onAnalyzeWithAI={handleAnalyzeFromDetails}
             />
           )}
@@ -475,8 +562,10 @@ function App() {
 
           {activeView === "rollback" && (
             <RollbackHistory
-              sessions={snapshot.rollbackHistory}
-              onRollback={(sessionId) => aegisBridge.rollbackSession(sessionId)}
+              sessions={effectiveRollbackHistory}
+              isAdmin={snapshot.privilege.isAdmin}
+              onRollback={handleRollbackSession}
+              onCreateRestorePoint={handleCreateRestorePoint}
             />
           )}
 
