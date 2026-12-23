@@ -1,4 +1,5 @@
 import { ArrowRight, Lock, RotateCcw, Sparkles } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 import type { AgentState, TraceEvent } from "../types/agent";
 
 interface AgentActivityPillProps {
@@ -12,6 +13,7 @@ export function AgentActivityPill({
   latestTrace,
   onOpenActionPlan,
 }: AgentActivityPillProps) {
+  const { t } = useI18n();
   if (agentState === "MONITORING" || agentState === "COMPLETED") {
     return null;
   }
@@ -55,7 +57,7 @@ export function AgentActivityPill({
             onClick={onOpenActionPlan}
             className="inline-flex items-center gap-1 rounded-full bg-[#141416] px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-zinc-800"
           >
-            Tinjau &amp; Setujui Plan
+            {t.pill.reviewPlan}
             <ArrowRight className="h-3 w-3" />
           </button>
         )}

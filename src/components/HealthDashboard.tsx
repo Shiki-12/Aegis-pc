@@ -15,6 +15,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import type {
   AgentState,
@@ -43,32 +44,6 @@ interface HealthDashboardProps {
   onOpenActionPlan: () => void;
   onOpenDetails: (subTab?: DetailsSubTab) => void;
 }
-
-const QUICK_ACTIONS: Array<{
-  title: string;
-  subtitle: string;
-  scenarioId: SimulationScenarioId;
-  icon: typeof Gauge;
-}> = [
-  {
-    title: "Laptop Terasa Lambat",
-    subtitle: "Periksa proses berat dan aplikasi startup",
-    scenarioId: "ram_bottleneck_bloat",
-    icon: Gauge,
-  },
-  {
-    title: "Aplikasi Baru Saja Crash",
-    subtitle: "Telusuri akar masalah dari catatan sistem",
-    scenarioId: "app_crash_0xc0000005",
-    icon: AlertTriangle,
-  },
-  {
-    title: "Cek Driver & Update",
-    subtitle: "Periksa pembaruan aplikasi dan perangkat",
-    scenarioId: "outdated_driver_winget",
-    icon: Wrench,
-  },
-];
 
 const SIMULATION_SCENARIOS: Array<{
   id: SimulationScenarioId;
@@ -104,7 +79,34 @@ export function HealthDashboard({
   onOpenActionPlan,
   onOpenDetails,
 }: HealthDashboardProps) {
+  const { lang, t } = useI18n();
   const [simModalOpen, setSimModalOpen] = useState(false);
+
+  const quickActions: Array<{
+    title: string;
+    subtitle: string;
+    scenarioId: SimulationScenarioId;
+    icon: typeof Gauge;
+  }> = [
+    {
+      title: t.dashboard.symSlowTitle,
+      subtitle: t.dashboard.symSlowSub,
+      scenarioId: "ram_bottleneck_bloat",
+      icon: Gauge,
+    },
+    {
+      title: t.dashboard.symCrashTitle,
+      subtitle: t.dashboard.symCrashSub,
+      scenarioId: "app_crash_0xc0000005",
+      icon: AlertTriangle,
+    },
+    {
+      title: t.dashboard.symDriverTitle,
+      subtitle: t.dashboard.symDriverSub,
+      scenarioId: "outdated_driver_winget",
+      icon: Wrench,
+    },
+  ];
   const [inspectorMetric, setInspectorMetric] = useState<"cpu" | "ram" | null>(null);
   const [hotspotTab, setHotspotTab] = useState<"heavy" | "network">("heavy");
   const [groupedApps, setGroupedApps] = useState<GroupedProcessesSnapshot | null>(null);
@@ -152,13 +154,13 @@ export function HealthDashboard({
       const res = await aegisBridge.runSafeRamTrim();
       const label =
         res.freedMb >= 10
-          ? `+${Math.round(res.freedMb)} MB RAM dibebaskan (${res.trimmedProcesses} proses)`
-          : `RAM sudah optimal (${res.trimmedProcesses} proses diperiksa)`;
+          ? `+${Math.round(res.freedMb)} ${t.pill.freedSuffix} (${res.trimmedProcesses})`
+          : `${t.pill.ramOptimal} (${res.trimmedProcesses})`;
       setTrimToast(label);
       setGroupedApps(await aegisBridge.getGroupedHeavyProcesses());
       window.setTimeout(() => setTrimToast(null), 3800);
     } catch (err) {
-      setTrimToast(err instanceof Error ? err.message : "Focus Boost gagal dijalankan.");
+      setTrimToast(err instanceof Error ? err.message : t.pill.boostFailed);
       window.setTimeout(() => setTrimToast(null), 3800);
     } finally {
       setTrimBusy(false);
@@ -184,10 +186,16 @@ export function HealthDashboard({
 
   const healthMessage =
     telemetry.healthScore >= 85
-      ? "Performa perangkat stabil dan ruang sistem terjaga."
+      ? lang === "en"
+        ? "System performance is stable and disk headroom is healthy."
+        : "Performa stabil dan ruang sistem terjaga."
       : telemetry.healthScore >= 65
-        ? "Beban sumber daya meningkat — pertimbangkan audit ringan."
-        : "Anomali terdeteksi — rencana pemulihan siap disusun.";
+        ? lang === "en"
+          ? "Resource pressure is rising — consider a quick check."
+          : "Beban resource meningkat — pertimbangkan audit ringan."
+        : lang === "en"
+          ? "Anomalies detected — a remediation plan is ready."
+          : "Anomali terdeteksi — Action Plan siap disusun.";
 
   const recentThree = rollbackHistory.slice(0, 3);
   const recentGridClass =
@@ -201,14 +209,14 @@ export function HealthDashboard({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-amber-500/35 bg-amber-500/14 px-4 py-2.5">
           <div className="flex items-center gap-2.5 text-xs font-medium text-amber-700">
             <Sparkles className="h-4 w-4 shrink-0" />
-            <span>Rencana pemulihan menunggu persetujuan Anda sebelum dieksekusi.</span>
+            <span>{t.plan.hitlGateSub}</span>
           </div>
           <button
             type="button"
             onClick={onOpenActionPlan}
             className="inline-flex items-center gap-1 rounded-full bg-[#141416] px-3 py-1 text-xs font-semibold text-white transition hover:bg-zinc-800"
           >
-            Tinjau Plan
+            {t.pill.reviewPlan}
             <ArrowUpRight className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -345,7 +353,7 @@ export function HealthDashboard({
         </section>
       </div>
 
-      {/* Dual-Tab Hotspot Card: Paling Berat | Sedot Internet */}
+      {/* Dual-Tab Hotspot Card */}
       <section className="aegis-card flex flex-col gap-3.5 rounded-[24px] p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="aegis-subtle-surface inline-flex rounded-full p-1 text-xs font-semibold">
@@ -358,7 +366,7 @@ export function HealthDashboard({
                   : "aegis-text-secondary"
               }`}
             >
-              Paling Berat
+              {t.dashboard.tabHeavy}
             </button>
             <button
               type="button"
@@ -369,7 +377,7 @@ export function HealthDashboard({
                   : "aegis-text-secondary"
               }`}
             >
-              Sedot Internet
+              {t.dashboard.tabNetwork}
             </button>
           </div>
 
@@ -388,7 +396,7 @@ export function HealthDashboard({
                 className="inline-flex items-center gap-1.5 rounded-full bg-[#141416] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50"
               >
                 <Zap className="h-3.5 w-3.5 text-amber-400" />
-                {trimBusy ? "Membebaskan..." : "Focus Boost"}
+                {trimBusy ? t.pill.trimming : t.dashboard.focusBoost}
               </button>
             )}
 
@@ -399,7 +407,7 @@ export function HealthDashboard({
               }
               className="aegis-text-secondary inline-flex items-center gap-1 text-xs font-semibold hover:underline"
             >
-              Lihat Semua
+              {t.dashboard.viewAll}
               <ArrowUpRight className="h-3.5 w-3.5" />
             </button>
           </div>
@@ -466,7 +474,7 @@ export function HealthDashboard({
           <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
             {topFourNet.length === 0 ? (
               <p className="aegis-text-muted col-span-full py-4 text-center text-xs">
-                Belum ada trafik internet aktif signifikan saat ini.
+                {t.pill.noTraffic}
               </p>
             ) : (
               topFourNet.map((app) => {
@@ -524,7 +532,7 @@ export function HealthDashboard({
       <section className="space-y-3">
         <div className="flex items-center justify-between px-1">
           <h2 className="aegis-glass-label text-xs font-semibold tracking-wider uppercase">
-            Periksa Gejala Cepat
+            {t.dashboard.quickActionsTitle}
           </h2>
           <button
             type="button"
@@ -533,12 +541,12 @@ export function HealthDashboard({
             className="aegis-glass-label inline-flex items-center gap-1.5 text-xs font-medium transition hover:opacity-80 disabled:opacity-50"
           >
             <FlaskConical className="h-3.5 w-3.5" />
-            Simulasi Juri
+            {t.commandPalette.secSim}
           </button>
         </div>
 
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-          {QUICK_ACTIONS.map((action) => {
+          {quickActions.map((action) => {
             const Icon = action.icon;
             return (
               <button
@@ -567,14 +575,14 @@ export function HealthDashboard({
       <section className="space-y-3">
         <div className="flex items-center justify-between px-1">
           <h2 className="aegis-glass-label text-xs font-semibold tracking-wider uppercase">
-            Recent Sessions
+            {t.dashboard.recentSessions}
           </h2>
           <button
             type="button"
             onClick={onOpenRollback}
             className="aegis-glass-label inline-flex items-center gap-1 text-xs font-medium hover:underline"
           >
-            Semua Riwayat
+            {t.dashboard.viewAll}
             <ArrowUpRight className="h-3.5 w-3.5" />
           </button>
         </div>

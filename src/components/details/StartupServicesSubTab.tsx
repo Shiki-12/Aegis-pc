@@ -272,7 +272,7 @@ export function StartupServicesSubTab({
                             type="button"
                             disabled={svc.isProtected}
                             onClick={() => setConfirmService({ svc, action: "start" })}
-                            title="Jalankan Layanan"
+                            title="Start Service"
                             className="aegis-subtle-surface aegis-text-primary inline-flex h-7 w-7 items-center justify-center rounded-full disabled:opacity-30"
                           >
                             <Play className="h-3.5 w-3.5" />
@@ -351,7 +351,7 @@ export function StartupServicesSubTab({
                 onClick={() => setConfirmStartup(null)}
                 className="aegis-subtle-surface aegis-text-primary rounded-full px-4 py-1.5 text-xs font-semibold"
               >
-                Batal
+                Cancel
               </button>
               <button
                 type="button"
@@ -362,7 +362,7 @@ export function StartupServicesSubTab({
                 }}
                 className="rounded-full bg-[#141416] px-4 py-1.5 text-xs font-semibold text-white"
               >
-                Konfirmasi
+                Confirm
               </button>
             </div>
           </div>
@@ -393,7 +393,7 @@ export function StartupServicesSubTab({
                 onClick={() => setConfirmService(null)}
                 className="aegis-subtle-surface aegis-text-primary rounded-full px-4 py-1.5 text-xs font-semibold"
               >
-                Batal
+                Cancel
               </button>
               <button
                 type="button"
@@ -404,7 +404,7 @@ export function StartupServicesSubTab({
                 }}
                 className="rounded-full bg-[#141416] px-4 py-1.5 text-xs font-semibold text-white"
               >
-                Ya, Jalankan
+                Confirm
               </button>
             </div>
           </div>

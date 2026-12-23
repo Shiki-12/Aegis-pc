@@ -2,6 +2,7 @@
 //! Directly powers both the Non-AI Maintenance UI and upcoming AI Agent Tool Calling.
 
 use crate::db::DbState;
+use crate::i18n::{active_lang, tr, tr_owned};
 use crate::monitor::hidden_command;
 use crate::privilege::is_current_process_elevated;
 use crate::tools::denylist::sanitize_user_path;
@@ -61,8 +62,11 @@ pub fn build_whitelisted_cache_targets() -> Vec<CacheTargetDef> {
     // 1. User Temp
     targets.push(CacheTargetDef {
         id: "user_temp",
-        label: "Temporary Files Pengguna (%TEMP%)",
-        plain_description: "File sementara sisa instalasi & aplikasi yang sudah tidak dipakai. Aman dihapus.",
+        label: tr("User Temporary Files (%TEMP%)", "File Sementara Pengguna (%TEMP%)"),
+        plain_description: tr(
+            "Temporary installer and app files that are no longer needed. Safe to remove.",
+            "File sementara sisa instalasi dan aplikasi yang sudah tidak dipakai. Aman dihapus.",
+        ),
         paths: vec![std::env::temp_dir()],
         selected_by_default: true,
         requires_admin: false,
@@ -72,8 +76,11 @@ pub fn build_whitelisted_cache_targets() -> Vec<CacheTargetDef> {
     // 2. Windows Temp
     targets.push(CacheTargetDef {
         id: "windows_temp",
-        label: "Windows Temp System",
-        plain_description: "Berkas sementara tingkat sistem di C:\\Windows\\Temp (memanfaatkan Mode Administrator).",
+        label: tr("Windows System Temp", "Windows Temp System"),
+        plain_description: tr(
+            "System-level temporary files in C:\\Windows\\Temp (uses Administrator Mode).",
+            "File sementara tingkat sistem di C:\\Windows\\Temp (memanfaatkan Mode Administrator).",
+        ),
         paths: vec![PathBuf::from(r"C:\Windows\Temp")],
         selected_by_default: true,
         requires_admin: true,
@@ -83,8 +90,11 @@ pub fn build_whitelisted_cache_targets() -> Vec<CacheTargetDef> {
     // 3. Windows Update Download Cache
     targets.push(CacheTargetDef {
         id: "prefetch_cache",
-        label: "Cache Unduhan Windows Update",
-        plain_description: "Sisa paket pembaruan Windows di SoftwareDistribution\\Download yang tidak sedang dipakai.",
+        label: tr("Windows Update Download Cache", "Cache Download Windows Update"),
+        plain_description: tr(
+            "Leftover Windows Update packages in SoftwareDistribution\\Download not currently in use.",
+            "Sisa paket Update Windows di SoftwareDistribution\\Download yang tidak sedang dipakai.",
+        ),
         paths: vec![PathBuf::from(r"C:\Windows\SoftwareDistribution\Download")],
         selected_by_default: false,
         requires_admin: true,
@@ -102,8 +112,11 @@ pub fn build_whitelisted_cache_targets() -> Vec<CacheTargetDef> {
     }
     targets.push(CacheTargetDef {
         id: "browser_cache",
-        label: "Cache Browser & Discord",
-        plain_description: "Hanya folder gambar/aset sementara (Cache_Data & Code Cache). Cookie, login, riwayat & bookmark tidak disentuh.",
+        label: tr("Browser & Discord Cache", "Cache Browser & Discord"),
+        plain_description: tr(
+            "Only temporary image/script caches (Cache_Data & Code Cache). Cookies, logins, history, and bookmarks are never touched.",
+            "Hanya folder Cache gambar/skrip sementara (Cache_Data & Code Cache). Cookie, login, riwayat, dan bookmark tidak disentuh.",
+        ),
         paths: browser_paths,
         selected_by_default: true,
         requires_admin: false,
@@ -118,8 +131,11 @@ pub fn build_whitelisted_cache_targets() -> Vec<CacheTargetDef> {
     }
     targets.push(CacheTargetDef {
         id: "shader_cache",
-        label: "Cache Shader GPU (DirectX / NVIDIA)",
-        plain_description: "Cache kompilasi grafis. Membersihkannya sering membantu mengatasi crash Figma, editor, atau game.",
+        label: tr("GPU Shader Cache (DirectX / NVIDIA)", "Shader Cache GPU (DirectX / NVIDIA)"),
+        plain_description: tr(
+            "Compiled graphics cache. Clearing it often helps resolve Figma, editor, or game crashes.",
+            "Cache kompilasi grafis. Membersihkannya sering membantu mengatasi Crash Figma, editor, atau game.",
+        ),
         paths: shader_paths,
         selected_by_default: true,
         requires_admin: false,
@@ -129,8 +145,11 @@ pub fn build_whitelisted_cache_targets() -> Vec<CacheTargetDef> {
     // 6. Recycle Bin
     targets.push(CacheTargetDef {
         id: "recycle_bin",
-        label: "Recycle Bin (Tong Sampah)",
-        plain_description: "File yang sudah Anda hapus ke Recycle Bin. Tidak dicentang otomatis agar aman.",
+        label: "Recycle Bin",
+        plain_description: tr(
+            "Files you already deleted to the Recycle Bin. Unchecked by default for safety.",
+            "File yang sudah Anda buang ke Recycle Bin. Tidak dicentang otomatis agar aman.",
+        ),
         paths: Vec::new(),
         selected_by_default: false,
         requires_admin: false,
@@ -297,53 +316,133 @@ pub fn translate_crash_code(event_id: u32, error_code: Option<&str>, message: &s
 
     if code_lower == "0xc0000005" || msg_lower.contains("0xc0000005") {
         return (
-            "Akses memori ilegal (sering dipicu cache korup atau konflik driver grafis).".to_string(),
-            "Coba bersihkan Shader Cache & cek pembaruan aplikasi terkait.".to_string(),
+            tr(
+                "Illegal memory access (often triggered by corrupted cache or graphics driver conflicts).",
+                "Akses memori ilegal (sering dipicu Cache korup atau konflik Driver grafis).",
+            )
+            .to_string(),
+            tr(
+                "Try clearing Shader Cache and checking for app updates.",
+                "Coba bersihkan Shader Cache dan cek Update aplikasi terkait.",
+            )
+            .to_string(),
         );
     }
     if code_lower == "0xc0000409" || msg_lower.contains("0xc0000409") {
         return (
-            "Stack buffer overflow pada aplikasi (kegagalan internal modul atau plugin).".to_string(),
-            "Cek update aplikasi melalui winget atau lakukan Repair.".to_string(),
+            tr(
+                "Stack buffer overflow inside the application or a plugin module.",
+                "Stack buffer overflow pada aplikasi (kegagalan internal modul atau plugin).",
+            )
+            .to_string(),
+            tr(
+                "Check for app updates via Winget or run Repair.",
+                "Cek Update aplikasi lewat Winget atau jalankan Repair.",
+            )
+            .to_string(),
         );
     }
     if code_lower == "0xe0434352" || msg_lower.contains("0xe0434352") {
         return (
-            "Error runtime .NET pada aplikasi Windows.".to_string(),
-            "Perbarui aplikasi dan runtime .NET atau jalankan Repair.".to_string(),
+            tr(
+                ".NET runtime exception in a Windows application.",
+                "Error runtime .NET pada aplikasi Windows.",
+            )
+            .to_string(),
+            tr(
+                "Update the app and .NET runtime, or run Repair.",
+                "Perbarui aplikasi dan runtime .NET atau jalankan Repair.",
+            )
+            .to_string(),
         );
     }
     if code_lower == "0xc0000374" || msg_lower.contains("0xc0000374") {
         return (
-            "Heap corruption / struktur memori aplikasi rusak sementara.".to_string(),
-            "Restart aplikasi, bersihkan cache sementara, lalu cek pembaruan.".to_string(),
+            tr(
+                "Heap corruption / damaged application memory structure.",
+                "Heap corruption / struktur memori aplikasi rusak sementara.",
+            )
+            .to_string(),
+            tr(
+                "Restart the app, clear temporary cache, and check for updates.",
+                "Restart aplikasi, bersihkan Cache sementara, lalu cek Update.",
+            )
+            .to_string(),
         );
     }
 
     match event_id {
         4101 => (
-            "Driver grafis sempat macet lalu dipulihkan otomatis oleh Windows.".to_string(),
-            "Bersihkan Shader Cache dan periksa update driver GPU resmi.".to_string(),
+            tr(
+                "The graphics driver stopped responding and was recovered by Windows.",
+                "Driver grafis sempat berhenti merespons lalu dipulihkan otomatis oleh Windows.",
+            )
+            .to_string(),
+            tr(
+                "Clear Shader Cache and check for official GPU driver updates.",
+                "Bersihkan Shader Cache dan periksa Update Driver GPU resmi.",
+            )
+            .to_string(),
         ),
         1002 => (
-            "Aplikasi berhenti merespons (Not Responding / Freeze).".to_string(),
-            "Tutup proses macet, cek beban RAM/CPU, dan perbarui aplikasi.".to_string(),
+            tr(
+                "Application stopped responding (Not Responding / Freeze).",
+                "Aplikasi berhenti merespons (Not Responding / Freeze).",
+            )
+            .to_string(),
+            tr(
+                "Close the stuck process, review RAM/CPU load, and update the app.",
+                "Tutup Process macet, cek beban RAM/CPU, dan perbarui aplikasi.",
+            )
+            .to_string(),
         ),
         41 => (
-            "Windows mati mendadak tanpa shutdown normal (Kernel-Power).".to_string(),
-            "Periksa suhu perangkat, baterai/charger, dan stabilitas driver.".to_string(),
+            tr(
+                "Windows rebooted unexpectedly without a clean shutdown (Kernel-Power).",
+                "Windows mati mendadak tanpa shutdown normal (Kernel-Power).",
+            )
+            .to_string(),
+            tr(
+                "Inspect temperatures, battery/charger stability, and drivers.",
+                "Periksa suhu laptop, kestabilan baterai/charger, dan Driver.",
+            )
+            .to_string(),
         ),
         7031 | 7034 => (
-            "Layanan latar belakang Windows (service) berhenti tak terduga.".to_string(),
-            "Pantau apakah berulang; gunakan Analisis Aegis AI bila mengganggu.".to_string(),
+            tr(
+                "A Windows background service terminated unexpectedly.",
+                "Service latar belakang Windows berhenti tak terduga.",
+            )
+            .to_string(),
+            tr(
+                "Monitor if it repeats; run Analyze with Aegis AI if disruptive.",
+                "Pantau apakah berulang; gunakan Analisis Aegis AI bila mengganggu.",
+            )
+            .to_string(),
         ),
         1001 => (
-            "Windows Error Reporting mencatat laporan crash atau masalah aplikasi.".to_string(),
-            "Tinjau detail aplikasi dan pastikan versi aplikasi terbaru.".to_string(),
+            tr(
+                "Windows Error Reporting logged an application crash or fault report.",
+                "Windows Error Reporting mencatat laporan Crash atau masalah aplikasi.",
+            )
+            .to_string(),
+            tr(
+                "Review the app details and make sure it is updated.",
+                "Tinjau detail aplikasi dan pastikan versinya terbaru.",
+            )
+            .to_string(),
         ),
         _ => (
-            "Error sistem atau aplikasi tercatat di Windows Event Viewer.".to_string(),
-            "Gunakan tombol Analisis dengan Aegis AI untuk pemeriksaan mendalam.".to_string(),
+            tr(
+                "A system or application error was recorded in Event Viewer.",
+                "Error sistem atau aplikasi tercatat di Event Viewer.",
+            )
+            .to_string(),
+            tr(
+                "Use Analyze with Aegis AI for a deeper diagnostic.",
+                "Gunakan tombol Analisis dengan Aegis AI untuk pemeriksaan lebih lanjut.",
+            )
+            .to_string(),
         ),
     }
 }
@@ -574,15 +673,42 @@ pub struct WindowsDriverUpdateReport {
 
 pub fn translate_pnp_error_code(code: u32) -> &'static str {
     match code {
-        10 => "Code 10: Perangkat tidak dapat dimulai oleh Windows (sering pulih dengan Restart Perangkat atau update driver).",
-        12 => "Code 12: Konflik sumber daya hardware. Tutup perangkat duplikat atau restart PC.",
-        22 => "Code 22: Perangkat sedang dinonaktifkan secara manual di Device Manager.",
-        28 => "Code 28: Driver untuk perangkat ini belum terpasang. Gunakan Windows Update.",
-        31 => "Code 31: Windows tidak dapat memuat driver perangkat ini dengan benar.",
-        43 => "Code 43: Perangkat melaporkan masalah ke Windows (bisa karena driver macet atau USB/kabel bermasalah).",
-        45 => "Code 45: Perangkat saat ini tidak terhubung ke komputer.",
-        52 => "Code 52: Tanda tangan digital driver tidak dapat diverifikasi oleh Windows.",
-        _ => "Perangkat melaporkan kode error PnP. Coba cek Windows Update resmi.",
+        10 => tr(
+            "Code 10: This device cannot start (often resolved with Restart Device or a driver update).",
+            "Code 10: Perangkat tidak bisa dimulai oleh Windows (sering pulih lewat Restart atau Update Driver).",
+        ),
+        12 => tr(
+            "Code 12: Hardware resource conflict. Disable duplicate devices or restart your PC.",
+            "Code 12: Konflik sumber daya hardware. Nonaktifkan perangkat duplikat atau restart PC.",
+        ),
+        22 => tr(
+            "Code 22: This device is manually disabled in Device Manager.",
+            "Code 22: Perangkat sedang dinonaktifkan manual di Device Manager.",
+        ),
+        28 => tr(
+            "Code 28: Drivers for this device are not installed yet. Check Windows Update.",
+            "Code 28: Driver untuk perangkat ini belum terpasang. Cek Windows Update.",
+        ),
+        31 => tr(
+            "Code 31: Windows cannot load the driver required for this device.",
+            "Code 31: Windows tidak dapat memuat Driver perangkat ini dengan benar.",
+        ),
+        43 => tr(
+            "Code 43: Windows stopped this device because it reported problems (driver stall or cable/USB issue).",
+            "Code 43: Perangkat melaporkan masalah ke Windows (bisa akibat Driver macet atau kabel/USB).",
+        ),
+        45 => tr(
+            "Code 45: Currently, this hardware device is not connected to the computer.",
+            "Code 45: Perangkat saat ini tidak terhubung ke komputer.",
+        ),
+        52 => tr(
+            "Code 52: Windows cannot verify the digital signature for the drivers required for this device.",
+            "Code 52: Tanda tangan digital Driver tidak dapat diverifikasi oleh Windows.",
+        ),
+        _ => tr(
+            "Device reported a PnP error code. Try checking official Windows Update drivers.",
+            "Perangkat melaporkan kode error PnP. Coba cek Update resmi Windows.",
+        ),
     }
 }
 
@@ -817,8 +943,8 @@ $drivers = @(Get-CimInstance Win32_PnPSignedDriver | Where-Object {
                 gpu_providers.push(format!("{name} {provider}"));
             }
             let age_hint = match d.age_days {
-                Some(days) if days >= 730 => Some("Driver > 2 tahun".to_string()),
-                Some(days) if days >= 365 => Some("Driver > 1 tahun".to_string()),
+                Some(days) if days >= 730 => Some(tr("Driver > 2 years old", "Driver > 2 tahun").to_string()),
+                Some(days) if days >= 365 => Some(tr("Driver > 1 year old", "Driver > 1 tahun").to_string()),
                 _ => None,
             };
             KeyDriverInfo {
@@ -905,7 +1031,11 @@ $items | ConvertTo-Json -Compress -Depth 3
         return WindowsDriverUpdateReport {
             checked_at: chrono::Local::now().format("%H:%M:%S").to_string(),
             updates: Vec::new(),
-            status_message: "Pemeriksaan Windows Update melewati batas waktu 25 detik. Anda tetap dapat membukanya langsung lewat tombol Buka Windows Update.".to_string(),
+            status_message: tr(
+                "Windows Update check timed out after 25 seconds. You can still open it directly with Open Windows Update.",
+                "Pemeriksaan Windows Update melewati 25 detik. Anda tetap bisa membukanya langsung lewat tombol Buka Windows Update.",
+            )
+            .to_string(),
             timed_out: true,
         };
     }
@@ -914,7 +1044,11 @@ $items | ConvertTo-Json -Compress -Depth 3
         return WindowsDriverUpdateReport {
             checked_at: chrono::Local::now().format("%H:%M:%S").to_string(),
             updates: Vec::new(),
-            status_message: "Gagal membaca hasil Windows Update.".to_string(),
+            status_message: tr(
+                "Failed to read Windows Update results.",
+                "Gagal membaca hasil Windows Update.",
+            )
+            .to_string(),
             timed_out: false,
         };
     };
@@ -923,7 +1057,11 @@ $items | ConvertTo-Json -Compress -Depth 3
         return WindowsDriverUpdateReport {
             checked_at: chrono::Local::now().format("%H:%M:%S").to_string(),
             updates: Vec::new(),
-            status_message: "Layanan Windows Update sedang sibuk atau memerlukan koneksi internet.".to_string(),
+            status_message: tr(
+                "Windows Update service is busy or requires an internet connection.",
+                "Service Windows Update sedang sibuk atau memerlukan koneksi internet.",
+            )
+            .to_string(),
             timed_out: false,
         };
     }
@@ -949,9 +1087,16 @@ $items | ConvertTo-Json -Compress -Depth 3
         .collect();
 
     let status_message = if updates.is_empty() {
-        "Tidak ada pembaruan driver resmi tertunda di Windows Update saat ini.".to_string()
+        tr(
+            "No pending official driver updates found in Windows Update.",
+            "Tidak ada Update Driver resmi tertunda di Windows Update saat ini.",
+        )
+        .to_string()
     } else {
-        format!("Ditemukan {} pembaruan driver resmi WHQL dari Microsoft/OEM.", updates.len())
+        tr_owned(
+            format!("Found {} official WHQL driver update(s) from Microsoft/OEM.", updates.len()),
+            format!("Ditemukan {} Update Driver resmi WHQL dari Microsoft/OEM.", updates.len()),
+        )
     };
 
     WindowsDriverUpdateReport {
@@ -1086,16 +1231,27 @@ pub fn check_winget_packages_impl() -> WingetCheckReport {
         return WingetCheckReport {
             winget_available: false,
             items: Vec::new(),
-            status_message: "Windows Package Manager (winget) belum tersedia di mesin ini.".to_string(),
+            status_message: tr(
+                "Windows Package Manager (Winget) is not available on this PC.",
+                "Windows Package Manager (Winget) belum tersedia di mesin ini.",
+            )
+            .to_string(),
         };
     };
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let items = parse_winget_upgrade_table(&stdout);
     let status_message = if items.is_empty() {
-        "Semua aplikasi yang terdeteksi winget sudah dalam versi terbaru.".to_string()
+        tr(
+            "All apps tracked by Winget are already up to date.",
+            "Semua aplikasi yang terdeteksi Winget sudah dalam versi terbaru.",
+        )
+        .to_string()
     } else {
-        format!("{} aplikasi memiliki pembaruan resmi tersedia.", items.len())
+        tr_owned(
+            format!("{} app(s) have official updates available.", items.len()),
+            format!("{} aplikasi memiliki Update resmi tersedia.", items.len()),
+        )
     };
 
     WingetCheckReport {
@@ -1143,18 +1299,19 @@ pub fn parse_powercfg_list(output: &str) -> Vec<PowerPlanInfo> {
         };
 
         let name_lower = raw_name.to_ascii_lowercase();
+        let is_id = active_lang().is_id();
         let (mode_key, friendly_name) = if name_lower.contains("saver") || name_lower.contains("hemat") {
-            ("saver", "Hemat Baterai")
+            ("saver", if is_id { "Hemat Baterai" } else { "Power Saver" })
         } else if name_lower.contains("high") || name_lower.contains("ultimate") || name_lower.contains("tinggi") || name_lower.contains("maksimal") {
-            ("performance", "Performa Tinggi")
+            ("performance", if is_id { "Performa Tinggi" } else { "High Performance" })
         } else if name_lower.contains("balanced") || name_lower.contains("seimbang") {
-            ("balanced", "Seimbang")
+            ("balanced", if is_id { "Seimbang" } else { "Balanced" })
         } else if lower.contains("381b4222") {
-            ("balanced", "Seimbang")
+            ("balanced", if is_id { "Seimbang" } else { "Balanced" })
         } else if lower.contains("a1841308") {
-            ("saver", "Hemat Baterai")
+            ("saver", if is_id { "Hemat Baterai" } else { "Power Saver" })
         } else if lower.contains("8c5e7fda") {
-            ("performance", "Performa Tinggi")
+            ("performance", if is_id { "Performa Tinggi" } else { "High Performance" })
         } else {
             ("custom", raw_name.as_str())
         };
@@ -1321,14 +1478,22 @@ mod tests {
 
     #[test]
     fn translates_common_crash_and_hang_codes() {
-        let (exp1, _) = translate_crash_code(1000, Some("0xc0000005"), "");
-        assert!(exp1.to_ascii_lowercase().contains("memori"));
+        crate::i18n::set_active_lang(crate::i18n::Lang::En);
+        let (en1, _) = translate_crash_code(1000, Some("0xc0000005"), "");
+        assert!(en1.to_ascii_lowercase().contains("memory"));
+        let (en2, _) = translate_crash_code(1002, None, "");
+        assert!(en2.to_ascii_lowercase().contains("responding"));
+        let (en3, _) = translate_crash_code(4101, None, "");
+        assert!(en3.to_ascii_lowercase().contains("graphics"));
 
-        let (exp2, _) = translate_crash_code(1002, None, "");
-        assert!(exp2.to_ascii_lowercase().contains("merespons"));
-
-        let (exp3, _) = translate_crash_code(4101, None, "");
-        assert!(exp3.to_ascii_lowercase().contains("grafis"));
+        crate::i18n::set_active_lang(crate::i18n::Lang::Id);
+        let (id1, _) = translate_crash_code(1000, Some("0xc0000005"), "");
+        assert!(id1.to_ascii_lowercase().contains("memori"));
+        let (id2, _) = translate_crash_code(1002, None, "");
+        assert!(id2.to_ascii_lowercase().contains("merespons"));
+        let (id3, _) = translate_crash_code(4101, None, "");
+        assert!(id3.to_ascii_lowercase().contains("grafis"));
+        crate::i18n::set_active_lang(crate::i18n::Lang::En);
     }
 
     #[test]

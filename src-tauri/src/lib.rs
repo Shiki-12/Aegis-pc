@@ -3,6 +3,7 @@ pub mod autostart;
 pub mod daemon;
 pub mod db;
 pub mod hotkeys;
+pub mod i18n;
 pub mod monitor;
 pub mod pill_window;
 pub mod preferences;
@@ -270,8 +271,9 @@ pub fn run() {
         return;
     }
 
-    // 2. Load cross-privilege preferences (`%APPDATA%\AegisPC\preferences.json`)
+    // 2. Load cross-privilege preferences (`%APPDATA%\AegisPC\preferences.json`) and initialize language
     let prefs = preferences::load_preferences();
+    i18n::set_active_lang(i18n::Lang::parse(&prefs.language).unwrap_or(i18n::Lang::En));
     let mut standard_fallback_active = false;
 
     // 3. Coordinate HKCU\Run (`--startup-run`) -> prefer elevated Task Scheduler task if present
@@ -364,6 +366,8 @@ pub fn run() {
             consume_pending_deep_audit,
             preferences::get_app_preferences,
             preferences::save_app_preferences,
+            preferences::get_app_language,
+            preferences::set_app_language,
             monitor::get_details_performance,
             monitor::get_details_processes,
             monitor::get_details_network,

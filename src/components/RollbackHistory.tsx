@@ -8,6 +8,7 @@ import {
   ShieldAlert,
   ShieldPlus,
 } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 import type { RollbackSession } from "../types/agent";
 
 interface RollbackHistoryProps {
@@ -23,6 +24,7 @@ export function RollbackHistory({
   onRollback,
   onCreateRestorePoint,
 }: RollbackHistoryProps) {
+  const { t } = useI18n();
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [rpOpen, setRpOpen] = useState(false);
   const [rpDesc, setRpDesc] = useState("AegisPC Manual Checkpoint");
@@ -52,9 +54,9 @@ export function RollbackHistory({
             <History className="h-5 w-5" />
           </div>
           <div>
-            <h2 className="text-sm font-bold text-white">History &amp; One-Click Rollback</h2>
+            <h2 className="text-sm font-bold text-white">{t.rollback.title}</h2>
             <p className="text-xs text-zinc-400">
-              Snapshot tersimpan permanen di{" "}
+              {t.rollback.subtitle}{" "}
               <code className="text-zinc-200">%APPDATA%\AegisPC\aegis.db</code>
             </p>
           </div>
@@ -62,7 +64,7 @@ export function RollbackHistory({
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-[11px] font-semibold text-zinc-200 tabular-nums">
             <Database className="h-3.5 w-3.5" />
-            {sessions.length} Sesi
+            {sessions.length} {t.rollback.sessionsCount}
           </span>
           {onCreateRestorePoint && (
             <button
@@ -74,7 +76,7 @@ export function RollbackHistory({
               className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-bold text-[#141416] transition hover:bg-zinc-200"
             >
               <Plus className="h-3.5 w-3.5" />
-              Buat Restore Point
+              {t.rollback.createRestorePoint}
             </button>
           )}
         </div>
@@ -84,13 +86,11 @@ export function RollbackHistory({
         <section className="aegis-card flex flex-col gap-3 rounded-[20px] p-4">
           <div className="flex items-center gap-2">
             <ShieldPlus className="h-4 w-4 text-emerald-500" />
-            <h3 className="aegis-text-primary text-xs font-bold">
-              Buat Windows System Restore Point Manual
-            </h3>
+            <h3 className="aegis-text-primary text-xs font-bold">{t.rollback.rpTitle}</h3>
           </div>
           {!isAdmin && (
             <p className="rounded-xl border border-amber-500/30 bg-amber-500/12 px-3 py-2 text-[11px] text-amber-600">
-              Mode Administrator diperlukan untuk membuat System Restore Point asli di Windows.
+              {t.rollback.rpAdminRequired}
             </p>
           )}
           <div className="flex flex-wrap items-center gap-2">
@@ -99,7 +99,7 @@ export function RollbackHistory({
               value={rpDesc}
               maxLength={64}
               onChange={(e) => setRpDesc(e.target.value)}
-              placeholder="Deskripsi checkpoint..."
+              placeholder={t.rollback.rpPlaceholder}
               className="aegis-subtle-surface aegis-text-primary min-w-[220px] flex-1 rounded-full px-4 py-2 text-xs outline-none"
             />
             <button
@@ -108,14 +108,14 @@ export function RollbackHistory({
               onClick={() => void handleSubmitRestorePoint()}
               className="rounded-full bg-[#141416] px-4 py-2 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-45"
             >
-              {rpBusy ? "Membuat..." : "Simpan Checkpoint"}
+              {rpBusy ? t.rollback.rpCreating : t.rollback.rpSave}
             </button>
             <button
               type="button"
               onClick={() => setRpOpen(false)}
               className="aegis-text-secondary rounded-full px-3 py-2 text-xs font-semibold"
             >
-              Batal
+              {t.common.cancel}
             </button>
           </div>
         </section>
@@ -136,12 +136,8 @@ export function RollbackHistory({
       {sessions.length === 0 ? (
         <div className="aegis-card flex min-h-[280px] flex-col items-center justify-center rounded-[24px] p-8 text-center">
           <History className="aegis-text-muted h-7 w-7 opacity-60" />
-          <h3 className="aegis-text-primary mt-3 text-sm font-bold">
-            Belum Ada Riwayat Pemulihan
-          </h3>
-          <p className="aegis-text-muted mt-1 max-w-sm text-xs">
-            Setiap aksi pemeliharaan (Cleaner, Power Plan, winget, Restore Point) akan tercatat permanen di database lokal SQLite untuk pemulihan aman.
-          </p>
+          <h3 className="aegis-text-primary mt-3 text-sm font-bold">{t.rollback.emptyTitle}</h3>
+          <p className="aegis-text-muted mt-1 max-w-sm text-xs">{t.rollback.emptySub}</p>
         </div>
       ) : (
         <div className="flex flex-col gap-3">
@@ -169,10 +165,10 @@ export function RollbackHistory({
                       >
                         <CheckCircle2 className="h-3 w-3" />
                         {session.rolledBack
-                          ? "Rolled Back"
+                          ? t.rollback.statusRolledBack
                           : session.canRollback
-                            ? "Dapat Rollback"
-                            : "Tercatat"}
+                            ? t.rollback.statusCanRollback
+                            : t.rollback.statusLogged}
                       </span>
                     </div>
 
@@ -190,7 +186,7 @@ export function RollbackHistory({
                         className="inline-flex items-center gap-1.5 rounded-full bg-[#141416] px-4 py-2 text-xs font-semibold text-white transition hover:bg-zinc-800"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
-                        Rollback Perubahan
+                        {t.rollback.rollbackBtn}
                       </button>
                     )}
 
@@ -198,7 +194,7 @@ export function RollbackHistory({
                       <div className="flex flex-wrap items-center gap-2 rounded-full border border-amber-500/35 bg-amber-500/14 px-3 py-1.5">
                         <ShieldAlert className="h-3.5 w-3.5 text-amber-600" />
                         <span className="aegis-text-primary text-[11px] font-semibold">
-                          Pulihkan snapshot?
+                          {t.rollback.confirmPrompt}
                         </span>
                         <button
                           type="button"
@@ -208,14 +204,14 @@ export function RollbackHistory({
                           }}
                           className="rounded-full bg-[#141416] px-3 py-1 text-[11px] font-bold text-white hover:bg-zinc-800"
                         >
-                          Ya, Rollback
+                          {t.rollback.confirmYes}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmingId(null)}
                           className="aegis-text-secondary rounded-full px-2 py-1 text-[11px] font-semibold"
                         >
-                          Batal
+                          {t.common.cancel}
                         </button>
                       </div>
                     )}

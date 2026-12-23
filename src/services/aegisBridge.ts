@@ -2122,7 +2122,7 @@ class AegisBridgeService {
       return await invoke<AppVersionInfo>("get_app_version_info");
     }
     return {
-      currentVersion: "0.3.0",
+      currentVersion: "0.4.0",
       isInstalledBuild: false,
       uninstallerPath: null,
     };
@@ -2133,12 +2133,12 @@ class AegisBridgeService {
       return await invoke<AppUpdateCheckResult>("check_for_app_update");
     }
     return {
-      currentVersion: "0.3.0",
-      latestVersion: "0.3.0",
+      currentVersion: "0.4.0",
+      latestVersion: "0.4.0",
       updateAvailable: false,
       releaseUrl: null,
       downloadUrl: null,
-      summary: "Mode Preview Browser: Anda melihat versi v0.3.0.",
+      summary: "Preview Mode: You are viewing v0.4.0.",
       checkedAt: nowTimeStr(),
     };
   }

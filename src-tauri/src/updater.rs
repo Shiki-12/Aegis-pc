@@ -1,6 +1,7 @@
 //! Lightweight on-demand GitHub Releases version checker & uninstaller launcher.
 //! Zero startup network traffic — runs strictly when user clicks "Cek Pembaruan" in Settings.
 
+use crate::i18n::{tr, tr_owned};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -104,7 +105,11 @@ pub async fn check_for_app_update() -> Result<AppUpdateCheckResult, String> {
                 update_available: false,
                 release_url: None,
                 download_url: None,
-                summary: "Tidak dapat terhubung ke GitHub Releases (periksa koneksi internet Anda).".to_string(),
+                summary: tr(
+                    "Unable to reach GitHub Releases. Please check your internet connection.",
+                    "Tidak dapat terhubung ke GitHub Releases. Periksa koneksi internet Anda.",
+                )
+                .to_string(),
                 checked_at,
             });
         }
@@ -117,7 +122,11 @@ pub async fn check_for_app_update() -> Result<AppUpdateCheckResult, String> {
             update_available: false,
             release_url: Some("https://github.com/shiki-12/aegis-pc/releases".to_string()),
             download_url: None,
-            summary: "Belum ada rilis publik yang diterbitkan di GitHub Releases.".to_string(),
+            summary: tr(
+                "No public release has been published on GitHub Releases yet.",
+                "Belum ada rilis publik yang diterbitkan di GitHub Releases.",
+            )
+            .to_string(),
             checked_at,
         });
     }
@@ -129,7 +138,10 @@ pub async fn check_for_app_update() -> Result<AppUpdateCheckResult, String> {
             update_available: false,
             release_url: None,
             download_url: None,
-            summary: format!("Server GitHub mengembalikan status {}. Coba lagi beberapa saat.", resp.status()),
+            summary: tr_owned(
+                format!("GitHub returned status {}. Please try again later.", resp.status()),
+                format!("GitHub mengembalikan status {}. Coba lagi beberapa saat.", resp.status()),
+            ),
             checked_at,
         });
     }
@@ -164,9 +176,17 @@ pub async fn check_for_app_update() -> Result<AppUpdateCheckResult, String> {
     let summary = if update_available {
         short_note
             .or(release.name)
-            .unwrap_or_else(|| format!("Versi terbaru {tag} siap diunduh."))
+            .unwrap_or_else(|| {
+                tr_owned(
+                    format!("Version {tag} is ready to download."),
+                    format!("Versi terbaru {tag} siap diunduh."),
+                )
+            })
     } else {
-        format!("Anda sudah menggunakan versi terbaru (v{current}).")
+        tr_owned(
+            format!("You are up to date (v{current})."),
+            format!("Anda sudah menggunakan versi terbaru (v{current})."),
+        )
     };
 
     Ok(AppUpdateCheckResult {
@@ -183,11 +203,15 @@ pub async fn check_for_app_update() -> Result<AppUpdateCheckResult, String> {
 #[tauri::command]
 pub async fn launch_uninstaller() -> Result<(), String> {
     let Some(uninstaller) = find_sibling_uninstaller() else {
-        return Err("Uninstaller hanya tersedia pada build AegisPC yang terinstal.".to_string());
+        return Err(tr(
+            "Uninstaller is only available for installed builds of AegisPC.",
+            "Uninstall hanya tersedia pada build AegisPC yang terinstal.",
+        )
+        .to_string());
     };
     std::process::Command::new(uninstaller)
         .spawn()
-        .map_err(|e| format!("Gagal menjalankan uninstall.exe: {e}"))?;
+        .map_err(|e| format!("Failed to launch uninstall.exe: {e}"))?;
     Ok(())
 }
 

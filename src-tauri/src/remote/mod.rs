@@ -99,6 +99,7 @@ struct RemoteNetworkAppDto {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RemoteSnapshotPayload {
+    language: String,
     hostname_masked: String,
     os_version: String,
     is_admin: bool,
@@ -721,6 +722,7 @@ fn build_snapshot(shared: &RemoteSharedContext) -> RemoteSnapshotPayload {
     };
 
     RemoteSnapshotPayload {
+        language: crate::i18n::active_lang().code().to_string(),
         hostname_masked: priv_info.computer_name_masked,
         os_version: priv_info.os_version,
         is_admin: priv_info.is_admin,
@@ -1229,7 +1231,10 @@ async fn action_power_profile(
     .await
     {
         Ok(Ok(plan)) => {
-            let msg = format!("Power Plan PC diubah ke {}.", plan.friendly_name);
+            let msg = crate::i18n::tr_owned(
+                format!("PC Power Plan changed to {}.", plan.friendly_name),
+                format!("Power Plan PC diubah ke {}.", plan.friendly_name),
+            );
             push_remote_action_log(&shared, "POWER_PLAN", &plan.friendly_name, true, &msg);
             (
                 StatusCode::OK,

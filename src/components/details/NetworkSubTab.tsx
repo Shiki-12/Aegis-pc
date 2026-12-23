@@ -179,7 +179,7 @@ export function NetworkSubTab({
 
         {data.appUsage.length === 0 ? (
           <p className="aegis-text-muted py-4 text-center text-xs">
-            Belum ada aplikasi dengan aktivitas jaringan signifikan saat ini.
+            No apps with significant network activity right now.
           </p>
         ) : (
           <div className="space-y-2.5">

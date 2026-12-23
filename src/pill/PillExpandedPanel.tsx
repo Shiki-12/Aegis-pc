@@ -19,6 +19,7 @@ import type {
   GroupedProcessesSnapshot,
   PillConfig,
 } from "../types/agent";
+import { useI18n } from "../i18n/I18nContext";
 import { PillAppIcon } from "./PillAppIcon";
 import { PillCustomizePopover } from "./PillCustomizePopover";
 
@@ -85,6 +86,7 @@ export function PillExpandedPanel({
   onFocusBoost,
   onOpenMainTab,
 }: PillExpandedPanelProps) {
+  const { t } = useI18n();
   const pillSurface = isDark ? "aegis-pill-dark" : "aegis-pill-light";
   const tileCls = isDark
     ? "bg-white/[0.06] border border-white/[0.1]"
@@ -145,7 +147,7 @@ export function PillExpandedPanel({
           <button
             type="button"
             onClick={onToggleCustomize}
-            title="Kustomisasi Floating Pill"
+            title={t.pill.customizeTitle}
             className={`inline-flex h-6.5 w-6.5 items-center justify-center rounded-full transition ${
               customizing ? segActiveCls : iconBtnCls
             }`}
@@ -155,7 +157,7 @@ export function PillExpandedPanel({
           <button
             type="button"
             onClick={() => onOpenMainTab("health")}
-            title="Buka Jendela Utama AegisPC"
+            title={t.pill.expandTooltip}
             className={`inline-flex h-6.5 w-6.5 items-center justify-center rounded-full transition ${iconBtnCls}`}
           >
             <ArrowUpRight className="h-3.5 w-3.5" />
@@ -163,7 +165,7 @@ export function PillExpandedPanel({
           <button
             type="button"
             onClick={onCollapse}
-            title="Ciutkan Pil"
+            title={t.pill.collapseTooltip}
             className={`inline-flex h-6.5 w-6.5 items-center justify-center rounded-full transition ${iconBtnCls}`}
           >
             <ChevronUp className="h-3.5 w-3.5" />
@@ -176,24 +178,24 @@ export function PillExpandedPanel({
         <div className={`mb-2.5 grid shrink-0 grid-cols-3 gap-1 rounded-full p-1 ${segWrapCls}`}>
           {(
             [
-              { id: "system", label: "System", icon: Activity },
-              { id: "network", label: "Network", icon: Wifi },
-              { id: "apps", label: "Apps", icon: LayoutGrid },
+              { id: "system", label: t.pill.tabSystem, icon: Activity },
+              { id: "network", label: t.pill.tabNetwork, icon: Wifi },
+              { id: "apps", label: t.pill.tabApps, icon: LayoutGrid },
             ] as const
-          ).map((t) => {
-            const Icon = t.icon;
-            const active = activeTab === t.id;
+          ).map((tabItem) => {
+            const Icon = tabItem.icon;
+            const active = activeTab === tabItem.id;
             return (
               <button
-                key={t.id}
+                key={tabItem.id}
                 type="button"
-                onClick={() => onSelectTab(t.id)}
+                onClick={() => onSelectTab(tabItem.id)}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-full py-1 text-[11px] font-semibold transition ${
                   active ? segActiveCls : `${mutedCls} hover:opacity-90`
                 }`}
               >
                 <Icon className="h-3 w-3" />
-                {t.label}
+                {tabItem.label}
               </button>
             );
           })}
@@ -254,19 +256,19 @@ export function PillExpandedPanel({
                 <p className="mt-1 text-lg font-semibold leading-none tabular-nums">
                   {diskFreeGb}G
                 </p>
-                <p className={`mt-1.5 text-[9.5px] ${mutedCls}`}>Ruang tersedia</p>
+                <p className={`mt-1.5 text-[9.5px] ${mutedCls}`}>{t.pill.availableSpace}</p>
               </div>
 
               <div className={`rounded-2xl p-2.5 ${tileCls}`}>
                 <div className={`flex items-center gap-1 text-[10px] font-semibold ${mutedCls}`}>
                   <Thermometer className="h-3 w-3" />
-                  Suhu
+                  {t.settings.slotThermal}
                 </div>
                 <p className="mt-1 text-lg font-semibold leading-none tabular-nums">
                   {tempC !== null ? `${Math.round(tempC)}°C` : "—"}
                 </p>
                 <p className={`mt-1.5 text-[9.5px] ${mutedCls}`}>
-                  {tempC !== null ? tempStatus : "Buka Details"}
+                  {tempC !== null ? tempStatus : t.pill.openDetails}
                 </p>
               </div>
             </div>
@@ -281,9 +283,9 @@ export function PillExpandedPanel({
               <div className={`grid grid-cols-3 gap-1 rounded-full p-0.5 ${segWrapCls}`}>
                 {(
                   [
-                    { key: "saver", label: "Hemat" },
-                    { key: "balanced", label: "Seimbang" },
-                    { key: "performance", label: "Performa" },
+                    { key: "saver", label: t.common.powerSaver },
+                    { key: "balanced", label: t.common.powerBalanced },
+                    { key: "performance", label: t.common.powerPerformance },
                   ] as const
                 ).map((m) => (
                   <button
@@ -314,7 +316,7 @@ export function PillExpandedPanel({
                 }`}
               >
                 <Zap className="h-3.5 w-3.5 text-amber-400" />
-                {trimBusy ? "Trimming..." : "Focus Boost"}
+                {trimBusy ? t.pill.trimming : t.pill.focusBoost}
               </button>
 
               {awaitingApproval ? (
@@ -324,7 +326,7 @@ export function PillExpandedPanel({
                   className="inline-flex items-center justify-center gap-1 rounded-full bg-amber-400 py-2 text-[11px] font-bold text-zinc-950 transition hover:bg-amber-300"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  Tinjau Plan
+                  {t.pill.reviewPlan}
                 </button>
               ) : (
                 <button
@@ -333,7 +335,7 @@ export function PillExpandedPanel({
                   className={`inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-[11px] font-semibold transition ${segActiveCls}`}
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  Deep Audit
+                  {t.pill.deepAudit}
                 </button>
               )}
             </div>
@@ -359,9 +361,7 @@ export function PillExpandedPanel({
 
               <div className="space-y-1.5">
                 {topNet.length === 0 ? (
-                  <p className={`py-6 text-center text-[11px] ${mutedCls}`}>
-                    Belum ada trafik aktif saat ini.
-                  </p>
+                  <p className={`py-6 text-center text-[11px] ${mutedCls}`}>{t.pill.noTraffic}</p>
                 ) : (
                   topNet.map((app) => {
                     const pct = Math.max(6, Math.min(100, (app.totalBps / maxNetBps) * 100));
@@ -402,7 +402,7 @@ export function PillExpandedPanel({
               onClick={() => onOpenMainTab("details", "network")}
               className={`self-end text-[10.5px] font-semibold transition hover:underline ${mutedCls}`}
             >
-              Lihat detail jaringan →
+              {t.pill.viewNetDetails}
             </button>
           </div>
         ) : (
@@ -410,7 +410,7 @@ export function PillExpandedPanel({
             <div className="space-y-1.5">
               {topApps.length === 0 ? (
                 <p className={`py-10 text-center text-[11px] ${mutedCls}`}>
-                  Memuat daftar aplikasi aktif...
+                  {t.pill.loadingApps}
                 </p>
               ) : (
                 topApps.map((app) => {
@@ -468,7 +468,7 @@ export function PillExpandedPanel({
               onClick={() => onOpenMainTab("details", "processes")}
               className={`self-end text-[10.5px] font-semibold transition hover:underline ${mutedCls}`}
             >
-              Kelola semua proses →
+              {t.pill.manageProcesses}
             </button>
           </div>
         )}

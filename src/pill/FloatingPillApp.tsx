@@ -15,6 +15,7 @@ import {
   buildBrowserNetworkLeaderboardFallback,
   buildBrowserRamTrimFallback,
 } from "../services/monitorFallbacks";
+import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import { PillCollapsedBar } from "./PillCollapsedBar";
 import { PillExpandedPanel, type PillTab } from "./PillExpandedPanel";
@@ -92,18 +93,10 @@ function computeCollapsedSize(slots: PillMetricSlot[], awaitingApproval: boolean
 }
 
 function formatClock(d: Date): string {
-  return d.toLocaleTimeString("id-ID", {
+  return d.toLocaleTimeString("en-US", {
     hour12: false,
     hour: "2-digit",
     minute: "2-digit",
-  });
-}
-
-function formatDateShort(d: Date): string {
-  return d.toLocaleDateString("id-ID", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
   });
 }
 
@@ -147,6 +140,7 @@ export function FloatingPillApp() {
 }
 
 function FloatingPillInner() {
+  const { lang, t } = useI18n();
   const tauri = isTauri();
   const [glassTheme, setGlassTheme] = useState<GlassTheme>(() => readStoredTheme());
   const [pillConfig, setPillConfig] = useState<PillConfig>(() => readStoredPillConfig());
@@ -380,12 +374,12 @@ function FloatingPillInner() {
         : buildBrowserRamTrimFallback();
       const label =
         res.freedMb >= 10
-          ? `+${Math.round(res.freedMb)} MB bebas`
-          : `RAM sudah optimal`;
+          ? `+${Math.round(res.freedMb)} ${t.pill.freedSuffix}`
+          : t.pill.ramOptimal;
       setTrimToast(label);
       window.setTimeout(() => setTrimToast(null), 3200);
     } catch {
-      setTrimToast("Focus Boost gagal");
+      setTrimToast(t.pill.boostFailed);
       window.setTimeout(() => setTrimToast(null), 2800);
     } finally {
       setTrimBusy(false);
@@ -417,13 +411,17 @@ function FloatingPillInner() {
       setTrimToast(`Power: ${updated.friendlyName}`);
       window.setTimeout(() => setTrimToast(null), 2600);
     } catch {
-      setTrimToast("Gagal ubah Power Plan");
+      setTrimToast(t.pill.powerFailed);
       window.setTimeout(() => setTrimToast(null), 2600);
     }
   };
 
   const clockText = formatClock(now);
-  const dateText = formatDateShort(now);
+  const dateText = now.toLocaleDateString(lang === "en" ? "en-US" : "id-ID", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+  });
   const downloadMbps = networkData
     ? ((networkData.totalDownloadBps * 8) / 1_000_000)
     : null;
@@ -432,9 +430,13 @@ function FloatingPillInner() {
     primaryTempC === null
       ? "Standby"
       : primaryTempC >= 82
-        ? "Panas"
+        ? lang === "en"
+          ? "Hot"
+          : "Panas"
         : primaryTempC >= 68
-          ? "Hangat"
+          ? lang === "en"
+            ? "Warm"
+            : "Hangat"
           : "Normal";
 
   return (

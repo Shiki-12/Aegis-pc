@@ -1,26 +1,32 @@
-AEGISPC — TERMS OF SERVICE, PRIVACY NOTICE & MIT LICENSE
-Version 1.0 (Indonesia & English)
-==========================================================
+AEGISPC — TERMS OF SERVICE, PRIVACY POLICY & MIT LICENSE
+Version 1.0 (United States English / en-US)
+=================================================================
 
-1. PRIVASI & KEAMANAN DATA (PRIVACY NOTICE)
-- Seluruh pemantauan performa (CPU, RAM, Disk, Jaringan, Suhu, Proses, dan Event Viewer)
-  berjalan 100% secara lokal di komputer Windows Anda.
-- AegisPC TIDAK PERNAH membaca dokumen pribadi, foto, kata sandi, atau riwayat browser.
-- Jika fitur analisis AI dijalankan, nama pengguna/jalur lokal disamarkan menjadi
-  "C:\Users\<USER>\..." sebelum data diagnostik ringkas dikirim.
-- Fitur Remote Monitor & Control NONAKTIF secara default dan hanya dapat diakses dengan
-  6-digit Pairing PIN / Session Token sementara.
-- Protected Process Denylist melindungi proses vital Windows dari penghentian tidak sengaja.
+1. PRIVACY POLICY — LOCAL-FIRST & ZERO PERSONAL FILE ACCESS
+- 100% of performance monitoring (CPU, RAM, Disk, Network, Thermal sensors,
+  Processes, and Windows Event Viewer) runs locally on your Windows PC.
+- AegisPC NEVER reads your personal documents, photos, passwords, cookies,
+  saved logins, bookmarks, or browser history.
+- When optional AI analysis is requested, Windows usernames and local paths
+  are automatically masked (for example, "C:\Users\<USER>\...") before any
+  compact diagnostic summary is sent.
+- Remote Monitor & Remote Control are DISABLED by default and protected by a
+  temporary 6-digit Pairing PIN and HttpOnly session token.
+- The Protected Process Denylist prevents accidental termination of critical
+  Windows system processes and vital hardware device classes.
 
-2. KETENTUAN PENGGUNAAN (TERMS OF SERVICE)
-- AegisPC disediakan sebagai alat bantu pemantauan dan pemeliharaan mandiri ("AS IS").
-- Mode Administrator (opsional / default setelah disetujui) diperlukan untuk membaca sensor
-  hardware ACPI/SMART, kecepatan Mbps presisi per aplikasi (TCP EStats), pengelolaan HKLM,
-  dan pembuatan Windows System Restore Point. Aplikasi tetap memiliki fallback Mode Standar.
-- Tidak ada mutasi sistem otonom diam-diam: perubahan yang dijalankan agen AI selalu
-  memerlukan persetujuan eksplisit pengguna (Human-in-the-Loop).
-- Anda dapat menonaktifkan Auto-Start, mematikan Remote Control, atau mencopot pemasangan
-  AegisPC kapan saja melalui Pengaturan Windows.
+2. TERMS OF SERVICE & SAFETY (HUMAN-IN-THE-LOOP)
+- AegisPC is provided as a self-service monitoring, diagnostics, and
+  maintenance utility on an "AS IS" basis without warranty of any kind.
+- Administrator Mode (optional, recommended default after consent) enables
+  hardware ACPI/SMART thermal readings, per-app TCP EStats bandwidth metrics,
+  Windows\Temp cleanup, device restart, and Windows System Restore Point
+  creation. AegisPC gracefully falls back to Standard Mode if UAC is declined.
+- No silent autonomous system mutations: AI-generated remediation plans always
+  require explicit human approval (Human-in-the-Loop) prior to execution.
+- You remain in full control and may disable Auto-Start, turn off Remote
+  Control, roll back supported changes, or uninstall AegisPC at any time
+  through Windows Settings or the official uninstaller.
 
 3. MIT LICENSE
 Copyright (c) 2026 AegisPC Team

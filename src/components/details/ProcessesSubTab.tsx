@@ -612,10 +612,10 @@ export function ProcessesSubTab({
                   Konfirmasi End Task: {confirmKill.friendlyName}
                 </h3>
                 <p className="aegis-text-secondary mt-1 text-xs leading-relaxed">
-                  Anda akan menghentikan proses <strong>{confirmKill.name}</strong> (PID{" "}
-                  <span className="tabular-nums">{confirmKill.pid}</span>) yang memakai{" "}
-                  <strong>{confirmKill.memoryMb.toFixed(0)} MB RAM</strong>. Data yang belum
-                  disimpan di aplikasi tersebut dapat hilang.
+                  End task for <strong>{confirmKill.name}</strong> (PID{" "}
+                  <span className="tabular-nums">{confirmKill.pid}</span>) using{" "}
+                  <strong>{confirmKill.memoryMb.toFixed(0)} MB RAM</strong>. Unsaved data in this app
+                  may be lost.
                 </p>
               </div>
             </div>
@@ -626,7 +626,7 @@ export function ProcessesSubTab({
                 onClick={() => setConfirmKill(null)}
                 className="aegis-subtle-surface aegis-text-primary rounded-full px-4 py-1.5 text-xs font-semibold"
               >
-                Batal
+                Cancel
               </button>
               <button
                 type="button"

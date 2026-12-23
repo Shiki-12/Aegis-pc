@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Check, Lock, ShieldCheck, X } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 
 interface OnboardingConsentModalProps {
   open: boolean;
@@ -14,6 +15,7 @@ export function OnboardingConsentModal({
   onAccept,
   onClose,
 }: OnboardingConsentModalProps) {
+  const { lang, setLang, t } = useI18n();
   const [tosChecked, setTosChecked] = useState(viewOnly);
   const [defaultAdmin, setDefaultAdmin] = useState(true);
   const [autoStart, setAutoStart] = useState(true);
@@ -39,29 +41,50 @@ export function OnboardingConsentModal({
                 id="onboarding-title"
                 className="aegis-text-primary text-lg font-bold tracking-tight"
               >
-                {viewOnly ? "Terms of Service & Privacy Policy" : "Selamat Datang di AegisPC"}
+                {viewOnly ? t.onboarding.legalTitle : t.onboarding.welcomeTitle}
               </h2>
               <p className="aegis-text-muted text-xs">
-                {viewOnly
-                  ? "Versi 1.0 — Ringkasan privasi lokal & ketentuan penggunaan"
-                  : "Satu langkah singkat sebelum mulai memantau & mengoptimalkan PC Anda."}
+                {viewOnly ? t.onboarding.legalSub : t.onboarding.welcomeSub}
               </p>
             </div>
           </div>
 
-          {viewOnly && onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Tutup"
-              className="aegis-subtle-surface aegis-text-secondary inline-flex h-8 w-8 items-center justify-center rounded-full"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {/* Compact EN | ID Switcher */}
+            <div className="aegis-subtle-surface inline-flex items-center rounded-full p-0.5 text-[10px] font-bold">
+              <button
+                type="button"
+                onClick={() => void setLang("en")}
+                className={`rounded-full px-2 py-1 transition ${
+                  lang === "en" ? "bg-[#141416] text-white" : "aegis-text-secondary"
+                }`}
+              >
+                EN
+              </button>
+              <button
+                type="button"
+                onClick={() => void setLang("id")}
+                className={`rounded-full px-2 py-1 transition ${
+                  lang === "id" ? "bg-[#141416] text-white" : "aegis-text-secondary"
+                }`}
+              >
+                ID
+              </button>
+            </div>
+
+            {viewOnly && onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={t.common.close}
+                className="aegis-subtle-surface aegis-text-secondary inline-flex h-8 w-8 items-center justify-center rounded-full"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Privacy / TOS Tabs */}
         <div className="aegis-subtle-surface mt-4 grid grid-cols-2 gap-1 rounded-full p-1 text-xs font-semibold">
           <button
             type="button"
@@ -72,7 +95,7 @@ export function OnboardingConsentModal({
                 : "aegis-text-secondary"
             }`}
           >
-            Privasi &amp; Keamanan Data
+            {t.onboarding.tabPrivacy}
           </button>
           <button
             type="button"
@@ -83,7 +106,7 @@ export function OnboardingConsentModal({
                 : "aegis-text-secondary"
             }`}
           >
-            Ketentuan Penggunaan (TOS)
+            {t.onboarding.tabTos}
           </button>
         </div>
 
@@ -92,47 +115,26 @@ export function OnboardingConsentModal({
             <ul className="space-y-2">
               <li className="flex items-start gap-2">
                 <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 aegis-text-primary" />
-                <span>
-                  100% pemantauan performa (CPU, RAM, Disk, Jaringan, Suhu) berjalan{" "}
-                  <strong>lokal di PC Anda</strong>.
-                </span>
+                <span>{t.onboarding.priv1}</span>
               </li>
               <li className="flex items-start gap-2">
                 <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 aegis-text-primary" />
-                <span>
-                  AegisPC <strong>tidak pernah membaca</strong> dokumen, foto, kata sandi, atau
-                  riwayat browser Anda.
-                </span>
+                <span>{t.onboarding.priv2}</span>
               </li>
               <li className="flex items-start gap-2">
                 <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 aegis-text-primary" />
-                <span>
-                  <em>Username</em> Windows disamarkan (<code>C:\Users\&lt;USER&gt;\...</code>)
-                  sebelum analisis; <em>Protected Denylist</em> mencegah penghentian proses inti
-                  Windows.
-                </span>
+                <span>{t.onboarding.priv3}</span>
               </li>
               <li className="flex items-start gap-2">
                 <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 aegis-text-primary" />
-                <span>
-                  Tidak ada perubahan sistem tanpa persetujuan eksplisit (Human-in-the-Loop).
-                </span>
+                <span>{t.onboarding.priv4}</span>
               </li>
             </ul>
           ) : (
             <ul className="space-y-2">
-              <li>
-                • Aplikasi disediakan sebagai alat bantu pemantauan &amp; pemeliharaan mandiri (
-                <strong>&ldquo;as-is&rdquo;</strong>, lisensi MIT).
-              </li>
-              <li>
-                • Fitur akses jaringan lokal/tunnel (<strong>Remote Monitor</strong>) nonaktif
-                secara default dan selalu dilindungi 6-digit PIN / cookie sesi sementara.
-              </li>
-              <li>
-                • Pengguna memegang kendali penuh dan dapat menonaktifkan <em>Auto-Start</em>,
-                mode Administrator, atau melakukan <em>Rollback</em> kapan saja melalui Settings.
-              </li>
+              <li>• {t.onboarding.tos1}</li>
+              <li>• {t.onboarding.tos2}</li>
+              <li>• {t.onboarding.tos3}</li>
             </ul>
           )}
         </div>
@@ -146,9 +148,7 @@ export function OnboardingConsentModal({
                 onChange={(e) => setTosChecked(e.target.checked)}
                 className="mt-0.5 h-4 w-4 accent-[#141416]"
               />
-              <span className="aegis-text-primary font-semibold">
-                Saya telah membaca dan menyetujui Terms of Service serta Privacy Policy AegisPC.
-              </span>
+              <span className="aegis-text-primary font-semibold">{t.onboarding.checkTos}</span>
             </label>
 
             <label className="aegis-subtle-surface flex cursor-pointer items-start gap-2.5 rounded-2xl px-3.5 py-2.5">
@@ -159,13 +159,8 @@ export function OnboardingConsentModal({
                 className="mt-0.5 h-4 w-4 accent-[#141416]"
               />
               <div>
-                <p className="aegis-text-primary font-semibold">
-                  Jalankan Mode Administrator sebagai default
-                </p>
-                <p className="aegis-text-muted text-[11px]">
-                  Sensor suhu hardware, Mbps presisi EStats, &amp; Restore Point (otomatis
-                  fallback ke Mode Standar bila UAC dibatalkan).
-                </p>
+                <p className="aegis-text-primary font-semibold">{t.onboarding.checkAdmin}</p>
+                <p className="aegis-text-muted text-[11px]">{t.onboarding.checkAdminHint}</p>
               </div>
             </label>
 
@@ -177,12 +172,8 @@ export function OnboardingConsentModal({
                 className="mt-0.5 h-4 w-4 accent-[#141416]"
               />
               <div>
-                <p className="aegis-text-primary font-semibold">
-                  Aktifkan Auto-Start saat Windows menyala
-                </p>
-                <p className="aegis-text-muted text-[11px]">
-                  Langsung berjalan senyap di System Tray &amp; tampil di tab Startup Task Manager.
-                </p>
+                <p className="aegis-text-primary font-semibold">{t.onboarding.checkAutoStart}</p>
+                <p className="aegis-text-muted text-[11px]">{t.onboarding.checkAutoStartHint}</p>
               </div>
             </label>
           </div>
@@ -195,7 +186,7 @@ export function OnboardingConsentModal({
               onClick={onClose}
               className="rounded-full bg-[#141416] px-5 py-2 text-xs font-semibold text-white hover:bg-zinc-800"
             >
-              Tutup
+              {t.common.close}
             </button>
           ) : (
             <button
@@ -204,7 +195,7 @@ export function OnboardingConsentModal({
               onClick={() => onAccept?.({ defaultAdmin, autoStart })}
               className="w-full rounded-full bg-[#141416] px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              Setuju &amp; Lanjutkan
+              {t.onboarding.agreeContinue}
             </button>
           )}
         </div>

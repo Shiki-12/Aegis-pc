@@ -16,6 +16,7 @@ import {
   Zap,
 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import type {
   CacheTargetItem,
@@ -35,19 +36,20 @@ interface MaintenanceViewProps {
   onAnalyzeWithAI: (ctx: DiagnosticTriggerContext) => void;
 }
 
-const SUB_TABS: Array<{ id: MaintenanceSubTab; label: string; icon: typeof Trash2 }> = [
-  { id: "cleaner", label: "Cleaner", icon: Trash2 },
-  { id: "crashes", label: "Crash & Log", icon: AlertTriangle },
-  { id: "drivers", label: "Driver", icon: Cpu },
-  { id: "updates", label: "App Updates", icon: Package },
-];
-
 export function MaintenanceView({
   initialSubTab = "cleaner",
   isAdmin,
   onAnalyzeWithAI,
 }: MaintenanceViewProps) {
+  const { lang, t } = useI18n();
   const [subTab, setSubTab] = useState<MaintenanceSubTab>(initialSubTab);
+
+  const subTabs: Array<{ id: MaintenanceSubTab; label: string; icon: typeof Trash2 }> = [
+    { id: "cleaner", label: t.maintenance.tabCleaner, icon: Trash2 },
+    { id: "crashes", label: t.maintenance.tabCrashes, icon: AlertTriangle },
+    { id: "drivers", label: t.maintenance.tabDrivers, icon: Cpu },
+    { id: "updates", label: t.maintenance.tabUpdates, icon: Package },
+  ];
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   // Power Plan state
@@ -152,6 +154,16 @@ export function MaintenanceView({
     void loadPowerPlans();
   }, [loadPowerPlans]);
 
+  // Refresh Rust-translated strings immediately when language changes
+  useEffect(() => {
+    void loadPowerPlans();
+    if (cacheItems.length > 0) void runCacheScan();
+    if (crashLoaded) void runCrashScan();
+    if (driverReport) void runDriverScan();
+    if (wingetReport) void runWingetScan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lang]);
+
   useEffect(() => {
     if (subTab === "cleaner" && cacheItems.length === 0 && !scanBusy) {
       void runCacheScan();
@@ -169,7 +181,7 @@ export function MaintenanceView({
     setPowerBusy(true);
     try {
       const updated = await aegisBridge.setPowerProfile(mode);
-      showNotice("ok", `Power Plan diubah ke ${updated.friendlyName}. GUID lama tersimpan di Rollback.`);
+      showNotice("ok", `${t.maintenance.powerChanged} (${updated.friendlyName})`);
       await loadPowerPlans();
     } catch (err) {
       showNotice("err", err instanceof Error ? err.message : String(err));
@@ -187,7 +199,7 @@ export function MaintenanceView({
       setLastCleanResult(res);
       showNotice(
         "ok",
-        `Berhasil membebaskan ${res.freedMb.toFixed(1)} MB (${res.deletedFiles} file dihapus, ${res.skippedLockedFiles} dilewati).`,
+        `${t.maintenance.cleanDone}: +${res.freedMb.toFixed(1)} MB (${res.deletedFiles} ${t.maintenance.filesDeleted}, ${res.skippedLockedFiles} ${t.maintenance.filesSkipped}).`,
       );
       await runCacheScan();
     } catch (err) {
@@ -259,14 +271,14 @@ export function MaintenanceView({
       {/* Top Bar: Segmented Sub-Tabs + Compact Power Plan Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="aegis-card inline-flex flex-wrap items-center gap-1 rounded-full p-1">
-          {SUB_TABS.map((t) => {
-            const Icon = t.icon;
-            const active = subTab === t.id;
+          {subTabs.map((item) => {
+            const Icon = item.icon;
+            const active = subTab === item.id;
             return (
               <button
-                key={t.id}
+                key={item.id}
                 type="button"
-                onClick={() => setSubTab(t.id)}
+                onClick={() => setSubTab(item.id)}
                 className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
                   active
                     ? "bg-[#141416] text-white shadow-sm"
@@ -274,7 +286,7 @@ export function MaintenanceView({
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
-                {t.label}
+                {item.label}
               </button>
             );
           })}
@@ -284,13 +296,13 @@ export function MaintenanceView({
         <div className="aegis-card flex items-center gap-1 rounded-full p-1">
           <span className="aegis-text-muted hidden items-center gap-1 pl-2.5 pr-1 text-[11px] font-semibold sm:inline-flex">
             <BatteryCharging className="h-3.5 w-3.5" />
-            Power:
+            {t.maintenance.powerLabel}
           </span>
           {(
             [
-              { key: "saver", label: "Hemat" },
-              { key: "balanced", label: "Seimbang" },
-              { key: "performance", label: "Performa" },
+              { key: "saver", label: t.common.powerSaver },
+              { key: "balanced", label: t.common.powerBalanced },
+              { key: "performance", label: t.common.powerPerformance },
             ] as const
           ).map((mode) => {
             const isAct = activeMode === mode.key;
@@ -331,16 +343,14 @@ export function MaintenanceView({
           <section className="aegis-obsidian flex flex-wrap items-center justify-between gap-4 rounded-[24px] p-5">
             <div>
               <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
-                Ruang Aman untuk Dibebaskan
+                {t.maintenance.safeSpaceTitle}
               </p>
               <p className="mt-1 text-3xl font-semibold tracking-tight text-white tabular-nums">
                 {totalReclaimableMb >= 1024
                   ? `${(totalReclaimableMb / 1024).toFixed(2)} GB`
                   : `${totalReclaimableMb.toFixed(1)} MB`}
               </p>
-              <p className="mt-1 text-xs text-zinc-400">
-                Hanya folder temp, cache aset &amp; shader GPU. Dokumen pribadi, password, dan cookie browser tidak disentuh.
-              </p>
+              <p className="mt-1 text-xs text-zinc-400">{t.maintenance.safeSpaceNote}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -350,7 +360,7 @@ export function MaintenanceView({
                 className="inline-flex items-center gap-1.5 rounded-full bg-white/12 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/20 disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${scanBusy ? "animate-spin" : ""}`} />
-                Pindai Ulang
+                {t.maintenance.rescan}
               </button>
               <button
                 type="button"
@@ -360,8 +370,8 @@ export function MaintenanceView({
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 {cleanBusy
-                  ? "Membersihkan..."
-                  : `Bersihkan Terpilih (${totalSelectedMb.toFixed(1)} MB)`}
+                  ? t.maintenance.cleaning
+                  : `${t.maintenance.cleanSelected} (${totalSelectedMb.toFixed(1)} MB)`}
               </button>
             </div>
           </section>
@@ -371,11 +381,11 @@ export function MaintenanceView({
               <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500" />
               <div>
                 <p className="aegis-text-primary font-bold">
-                  Pembersihan Selesai — +{lastCleanResult.freedMb.toFixed(1)} MB dibebaskan
+                  {t.maintenance.cleanDone} — +{lastCleanResult.freedMb.toFixed(1)} MB
                 </p>
                 <p className="aegis-text-muted mt-0.5 tabular-nums">
-                  {lastCleanResult.deletedFiles} file berhasil dihapus •{" "}
-                  {lastCleanResult.skippedLockedFiles} file aktif sedang dipakai OS &amp; dilewati aman.
+                  {lastCleanResult.deletedFiles} {t.maintenance.filesDeleted} •{" "}
+                  {lastCleanResult.skippedLockedFiles} {t.maintenance.filesSkipped}.
                 </p>
               </div>
             </div>
@@ -415,12 +425,12 @@ export function MaintenanceView({
                     <div className="aegis-text-muted mt-2 flex flex-wrap items-center gap-2 text-[10px]">
                       <span className="inline-flex items-center gap-1 tabular-nums">
                         <HardDrive className="h-3 w-3" />
-                        {item.fileCount} file
+                        {item.fileCount} {t.maintenance.filesCount}
                       </span>
                       <span className="truncate font-mono">{item.pathSanitized}</span>
                       {item.requiresAdmin && !isAdmin && (
                         <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-semibold text-amber-600">
-                          Butuh Admin
+                          {t.common.requiresAdmin}
                         </span>
                       )}
                     </div>
@@ -437,12 +447,8 @@ export function MaintenanceView({
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="aegis-text-primary text-sm font-bold">
-                Riwayat Crash &amp; Error (48 Jam Terakhir)
-              </h2>
-              <p className="aegis-text-muted text-xs">
-                Membaca Windows Event Viewer (Application ID 1000/1001/1002 &amp; System Error). Nama pengguna disamarkan otomatis.
-              </p>
+              <h2 className="aegis-text-primary text-sm font-bold">{t.maintenance.crashTitle}</h2>
+              <p className="aegis-text-muted text-xs">{t.maintenance.crashSub}</p>
             </div>
             <button
               type="button"
@@ -451,21 +457,21 @@ export function MaintenanceView({
               className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${crashBusy ? "animate-spin" : ""}`} />
-              Muat Ulang Log
+              {t.maintenance.reloadLogs}
             </button>
           </div>
 
           {crashBusy && !crashLoaded ? (
             <div className="aegis-card rounded-[22px] p-8 text-center text-xs aegis-text-muted">
-              Membaca catatan Windows Event Viewer...
+              {t.maintenance.scanningEvents}
             </div>
           ) : crashLogs.length === 0 ? (
             <div className="aegis-card flex flex-col items-center justify-center rounded-[22px] p-10 text-center">
               <CheckCircle2 className="h-8 w-8 text-emerald-500" />
-              <p className="aegis-text-primary mt-3 text-sm font-bold">Sistem Stabil</p>
-              <p className="aegis-text-muted mt-1 text-xs">
-                Tidak ada crash aplikasi tercatat dalam 48 jam terakhir.
+              <p className="aegis-text-primary mt-3 text-sm font-bold">
+                {t.maintenance.systemStable}
               </p>
+              <p className="aegis-text-muted mt-1 text-xs">{t.maintenance.noCrashes}</p>
             </div>
           ) : (
             <div className="flex flex-col gap-3">
@@ -492,7 +498,7 @@ export function MaintenanceView({
                         {ev.plainExplanation}
                       </p>
                       <p className="aegis-text-muted text-[11px]">
-                        Saran awal: {ev.suggestedAction}
+                        {t.maintenance.suggestedAction} {ev.suggestedAction}
                       </p>
                     </div>
                     <button
@@ -500,15 +506,15 @@ export function MaintenanceView({
                       onClick={() =>
                         onAnalyzeWithAI({
                           sourceTab: "maintenance",
-                          title: `Analisis Crash ${ev.appName || ev.providerName} (ID ${ev.eventId})`,
-                          summary: `${ev.plainExplanation} ${ev.errorCode ? `Kode: ${ev.errorCode}.` : ""}`,
+                          title: `${ev.appName || ev.providerName} (ID ${ev.eventId})`,
+                          summary: `${ev.plainExplanation} ${ev.errorCode ? `(${ev.errorCode})` : ""}`,
                           targetProcessName: ev.appName ?? undefined,
                         })
                       }
                       className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#141416] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-zinc-800"
                     >
                       <Sparkles className="h-3 w-3" />
-                      Analisis dengan Aegis AI
+                      {t.maintenance.analyzeWithAi}
                     </button>
                   </div>
                 </article>
@@ -524,15 +530,17 @@ export function MaintenanceView({
           <section className="aegis-obsidian flex flex-wrap items-center justify-between gap-4 rounded-[24px] p-5">
             <div>
               <p className="text-[11px] uppercase tracking-wider text-zinc-400">
-                Universal Driver Health
+                {t.maintenance.driverTitle}
               </p>
               <h2 className="mt-1 text-lg font-bold text-white">
-                {driverReport ? `${driverReport.manufacturer} ${driverReport.model}` : "Memindai perangkat..."}
+                {driverReport
+                  ? `${driverReport.manufacturer} ${driverReport.model}`
+                  : t.maintenance.scanningDevices}
               </h2>
               {driverReport && (
                 <p className="mt-1 text-xs text-zinc-300 tabular-nums">
-                  {driverReport.healthyDevices} perangkat sehat •{" "}
-                  {driverReport.problemDevices.length} perangkat perlu perhatian
+                  {driverReport.healthyDevices} {t.maintenance.devicesHealthy} •{" "}
+                  {driverReport.problemDevices.length} {t.maintenance.devicesAttention}
                 </p>
               )}
             </div>
@@ -544,7 +552,7 @@ export function MaintenanceView({
                 className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-bold text-[#141416] transition hover:bg-zinc-200 disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${winUpdateBusy ? "animate-spin" : ""}`} />
-                {winUpdateBusy ? "Mengecek Windows Update..." : "Cek Update Resmi Windows"}
+                {winUpdateBusy ? t.maintenance.checkingWinUpdate : t.maintenance.checkWinUpdate}
               </button>
               <button
                 type="button"
@@ -552,7 +560,7 @@ export function MaintenanceView({
                 className="inline-flex items-center gap-1.5 rounded-full bg-white/12 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/20"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
-                Buka Windows Update
+                {t.maintenance.openWinUpdate}
               </button>
             </div>
           </section>
@@ -561,10 +569,10 @@ export function MaintenanceView({
             <section className="aegis-card rounded-[20px] p-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="aegis-text-primary text-xs font-bold">
-                  Hasil Windows Update Driver Resmi (WHQL)
+                  {t.maintenance.winUpdateResult}
                 </h3>
                 <span className="aegis-text-muted text-[10.5px] tabular-nums">
-                  Dicek {winUpdateReport.checkedAt}
+                  {winUpdateReport.checkedAt}
                 </span>
               </div>
               <p className="aegis-text-secondary mt-1 text-xs">{winUpdateReport.statusMessage}</p>
@@ -590,7 +598,7 @@ export function MaintenanceView({
             <section className="aegis-card rounded-[20px] border border-amber-500/35 p-4">
               <h3 className="aegis-text-primary mb-2.5 flex items-center gap-1.5 text-xs font-bold">
                 <AlertTriangle className="h-4 w-4 text-amber-500" />
-                Perangkat Bermasalah Terdeteksi
+                {t.maintenance.problemDevicesTitle}
               </h3>
               <div className="space-y-2.5">
                 {driverReport.problemDevices.map((dev) => (
@@ -619,7 +627,7 @@ export function MaintenanceView({
                         className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#141416] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-40"
                       >
                         <RotateCw className="h-3 w-3" />
-                        Restart Perangkat
+                        {t.maintenance.restartDevice}
                       </button>
                     )}
                   </div>
@@ -632,7 +640,9 @@ export function MaintenanceView({
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
               <section className="aegis-card overflow-x-auto rounded-[20px] p-4 xl:col-span-8">
                 <div className="mb-3 flex items-center justify-between gap-2">
-                  <h3 className="aegis-text-primary text-xs font-bold">Driver Kunci Sistem</h3>
+                  <h3 className="aegis-text-primary text-xs font-bold">
+                    {t.maintenance.keyDriversTitle}
+                  </h3>
                   <button
                     type="button"
                     disabled={driverBusy}
@@ -640,16 +650,16 @@ export function MaintenanceView({
                     className="aegis-text-muted inline-flex items-center gap-1 text-[11px] font-semibold hover:opacity-80"
                   >
                     <RefreshCw className={`h-3 w-3 ${driverBusy ? "animate-spin" : ""}`} />
-                    Refresh
+                    {t.common.refresh}
                   </button>
                 </div>
                 <table className="w-full min-w-[520px] text-left text-xs">
                   <thead>
                     <tr className="aegis-text-muted border-b border-zinc-500/15 text-[10.5px]">
-                      <th className="pb-2 font-semibold">Kategori</th>
-                      <th className="pb-2 font-semibold">Perangkat</th>
-                      <th className="pb-2 font-semibold">Versi</th>
-                      <th className="pb-2 font-semibold">Tanggal</th>
+                      <th className="pb-2 font-semibold">{t.maintenance.colCategory}</th>
+                      <th className="pb-2 font-semibold">{t.maintenance.colDevice}</th>
+                      <th className="pb-2 font-semibold">{t.maintenance.colVersion}</th>
+                      <th className="pb-2 font-semibold">{t.maintenance.colDate}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-500/10">
@@ -680,14 +690,14 @@ export function MaintenanceView({
               <section className="aegis-card flex flex-col gap-2.5 rounded-[20px] p-4 xl:col-span-4">
                 <h3 className="aegis-text-primary flex items-center gap-1.5 text-xs font-bold">
                   <ShieldCheck className="h-4 w-4 text-emerald-500" />
-                  Tautan Resmi Pabrikan
+                  {t.maintenance.officialLinksTitle}
                 </h3>
                 <p className="aegis-text-muted text-[11px] leading-relaxed">
-                  AegisPC tidak pernah mengunduh driver dari situs pihak ketiga. Gunakan tautan resmi di bawah atau Windows Update.
+                  {t.maintenance.officialLinksNote}
                 </p>
                 {driverReport.officialLinks.length === 0 ? (
                   <p className="aegis-text-muted text-[11px]">
-                    Gunakan tombol <strong>Buka Windows Update</strong> di atas untuk pembaruan resmi Microsoft.
+                    {t.maintenance.officialLinksFallback}
                   </p>
                 ) : (
                   driverReport.officialLinks.map((lnk) => (
@@ -720,13 +730,8 @@ export function MaintenanceView({
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="aegis-text-primary text-sm font-bold">
-                Pembaruan &amp; Perbaikan Aplikasi (winget)
-              </h2>
-              <p className="aegis-text-muted text-xs">
-                {wingetReport?.statusMessage ??
-                  "Memeriksa daftar paket resmi yang memiliki versi terbaru."}
-              </p>
+              <h2 className="aegis-text-primary text-sm font-bold">{t.maintenance.wingetTitle}</h2>
+              <p className="aegis-text-muted text-xs">{wingetReport?.statusMessage ?? ""}</p>
             </div>
             <button
               type="button"
@@ -735,18 +740,20 @@ export function MaintenanceView({
               className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${wingetBusy ? "animate-spin" : ""}`} />
-              Cek Ulang winget
+              {t.maintenance.wingetRecheck}
             </button>
           </div>
 
           {wingetBusy && !wingetReport ? (
             <div className="aegis-card rounded-[22px] p-8 text-center text-xs aegis-text-muted">
-              Menjalankan pemeriksaan paket winget...
+              {t.maintenance.wingetScanning}
             </div>
           ) : wingetReport && wingetReport.items.length === 0 ? (
             <div className="aegis-card flex flex-col items-center justify-center rounded-[22px] p-10 text-center">
               <Zap className="h-7 w-7 text-emerald-500" />
-              <p className="aegis-text-primary mt-3 text-sm font-bold">Semua Aplikasi Mutakhir</p>
+              <p className="aegis-text-primary mt-3 text-sm font-bold">
+                {t.maintenance.allUpToDate}
+              </p>
               <p className="aegis-text-muted mt-1 text-xs">{wingetReport.statusMessage}</p>
             </div>
           ) : (
@@ -775,7 +782,7 @@ export function MaintenanceView({
                         className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold disabled:opacity-45"
                       >
                         <Wrench className="h-3 w-3" />
-                        {repBusy ? "Repair..." : "Repair"}
+                        {repBusy ? t.maintenance.repairing : t.maintenance.repair}
                       </button>
                       <button
                         type="button"
@@ -784,7 +791,7 @@ export function MaintenanceView({
                         className="inline-flex items-center gap-1 rounded-full bg-[#141416] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-45"
                       >
                         <RefreshCw className={`h-3 w-3 ${upBusy ? "animate-spin" : ""}`} />
-                        {upBusy ? "Updating..." : "Perbarui"}
+                        {upBusy ? t.maintenance.updating : t.maintenance.update}
                       </button>
                     </div>
                   </div>

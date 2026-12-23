@@ -1,4 +1,5 @@
 import { Clock, Lock, RotateCcw, Terminal, X } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 import type { AgentState, TraceEvent } from "../types/agent";
 import { AgentStatePill } from "./ui/StateBadge";
 
@@ -15,6 +16,7 @@ export function ExecutionTrace({
   variant = "page",
   onClose,
 }: ExecutionTraceProps) {
+  const { t } = useI18n();
   const isDrawer = variant === "drawer";
 
   return (
@@ -31,12 +33,8 @@ export function ExecutionTrace({
             <Terminal className="h-4 w-4" />
           </div>
           <div className="min-w-0">
-            <h2 className="aegis-text-primary truncate text-sm font-bold">
-              Live Execution Trace
-            </h2>
-            <p className="aegis-text-muted truncate text-[11px]">
-              Kronologi tool calls &amp; transisi state agen
-            </p>
+            <h2 className="aegis-text-primary truncate text-sm font-bold">{t.trace.title}</h2>
+            <p className="aegis-text-muted truncate text-[11px]">{t.trace.subtitle}</p>
           </div>
         </div>
 
@@ -58,10 +56,8 @@ export function ExecutionTrace({
       {events.length === 0 ? (
         <div className="flex min-h-[260px] flex-col items-center justify-center text-center">
           <Terminal className="aegis-text-muted h-7 w-7 opacity-60" />
-          <p className="aegis-text-primary mt-3 text-sm font-semibold">Belum Ada Jejak Eksekusi</p>
-          <p className="aegis-text-muted mt-1 max-w-xs text-xs">
-            Jalankan Deep Audit atau uji gejala cepat untuk memantau pemanggilan tool secara live.
-          </p>
+          <p className="aegis-text-primary mt-3 text-sm font-semibold">{t.trace.empty}</p>
+          <p className="aegis-text-muted mt-1 max-w-xs text-xs">{t.plan.emptySub}</p>
         </div>
       ) : (
         <div

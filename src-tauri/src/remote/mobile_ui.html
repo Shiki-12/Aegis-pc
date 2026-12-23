@@ -274,15 +274,18 @@
 
   <!-- AUTH VIEW -->
   <div id="auth-view" class="card auth-wrap hidden">
+    <div style="display:flex;justify-content:flex-end;margin-bottom:8px;">
+      <button id="lang-btn-auth" class="icon-btn" type="button" style="font-size:11px;padding:4px 10px;">EN | ID</button>
+    </div>
     <div class="brand-icon" style="margin:0 auto 12px;width:44px;height:44px;font-size:18px;">A</div>
-    <div style="font-size:21px;font-weight:700;letter-spacing:-0.02em;">AegisPC Remote</div>
-    <p class="muted" style="margin-top:6px;">Masukkan 6-Digit Pairing PIN yang tampil di layar AegisPC pada komputer Anda.</p>
+    <div id="auth-title" style="font-size:21px;font-weight:700;letter-spacing:-0.02em;">AegisPC Remote</div>
+    <p id="auth-sub" class="muted" style="margin-top:6px;">Enter the 6-digit Pairing PIN shown on your AegisPC desktop window.</p>
     <form id="pin-form">
       <input id="pin-input" class="pin-input" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="11" placeholder="••••••" />
       <div class="row" style="justify-content:center;margin-bottom:14px;">
-        <button id="toggle-pin-vis" type="button" class="btn-link">Tampilkan PIN</button>
+        <button id="toggle-pin-vis" type="button" class="btn-link">Show PIN</button>
       </div>
-      <button class="btn-primary" type="submit">Hubungkan ke PC</button>
+      <button id="auth-submit" class="btn-primary" type="submit">Connect to PC</button>
       <div id="auth-err" class="err-msg hidden"></div>
     </form>
   </div>
@@ -294,19 +297,20 @@
         <div class="brand-icon">A</div>
         <div>
           <div style="font-size:15px;font-weight:700;letter-spacing:-0.01em;">AegisPC Console</div>
-          <div id="host-sub" class="muted">Menyambungkan...</div>
+          <div id="host-sub" class="muted">Connecting...</div>
         </div>
       </div>
 
       <div class="header-actions">
-        <span id="conn-chip" class="chip"><span id="conn-dot" class="status-dot"></span><span id="conn-label">Terhubung</span></span>
+        <span id="conn-chip" class="chip"><span id="conn-dot" class="status-dot"></span><span id="conn-label">Connected</span></span>
+        <button id="lang-btn" class="icon-btn" type="button">EN</button>
         <button id="theme-btn" class="icon-btn" type="button">Light Frost</button>
         <button id="logout-btn" class="icon-btn" type="button">Logout</button>
       </div>
     </header>
 
-    <div id="reconn-banner" class="banner hidden">Koneksi terputus sementara. Menyambung ulang secara otomatis...</div>
-    <div id="hitl-banner" class="banner hidden"><strong>Action Plan Menunggu di PC:</strong> <span id="hitl-text"></span></div>
+    <div id="reconn-banner" class="banner hidden">Connection interrupted. Reconnecting automatically...</div>
+    <div id="hitl-banner" class="banner hidden"><strong id="hitl-prefix">Action Plan waiting on PC:</strong> <span id="hitl-text"></span></div>
 
     <div class="bento">
       <!-- Row 1 Col 1-4: Health Hero -->
@@ -480,6 +484,116 @@
     }
 
     const STORAGE_THEME = "aegis.remote.theme";
+    const STORAGE_LANG = "aegis.remote.lang";
+    const I18N = {
+      en: {
+        authSub: "Enter the 6-digit Pairing PIN shown on your AegisPC desktop window.",
+        showPin: "Show PIN",
+        hidePin: "Hide PIN",
+        connect: "Connect to PC",
+        pinErr6: "Please enter all 6 digits from your PC screen.",
+        pinBad: "Invalid PIN. Check AegisPC on your computer.",
+        connLost: "Connection interrupted. Reconnecting automatically...",
+        connected: "Connected",
+        reconnecting: "Reconnecting",
+        hitlPrefix: "Action Plan waiting on PC:",
+        emptyNet: "No active network traffic.",
+        emptyLog: "No remote actions sent yet.",
+        killTitle: (n) => `Force close ${n}?`,
+        killBody: (n, c, r) => `Closing ${n} (${c} processes, ${r} RAM). Unsaved work may be lost.`,
+        killOk: "Yes, End App",
+        lockTitle: "Lock PC screen?",
+        lockBody: "Windows will immediately lock this session (LockWorkStation).",
+        lockOk: "Yes, Lock PC",
+        pwrSaver: "Saver",
+        pwrBalanced: "Balanced",
+        pwrPerf: "Performance",
+        tabOverview: "Overview",
+        tabApps: "Apps",
+        tabInternet: "Internet",
+        tabControls: "Controls",
+        quickTitle: "Quick Controls",
+        heavyTitle: "Heaviest Apps",
+        netTitle: "Top Bandwidth Hogs",
+        logTitle: "Recent Remote Activity",
+        rcNote: "Enable Remote Control on your PC to run commands.",
+      },
+      id: {
+        authSub: "Masukkan PIN Pairing 6-digit yang tampil di layar AegisPC pada PC Anda.",
+        showPin: "Tampilkan PIN",
+        hidePin: "Sembunyikan PIN",
+        connect: "Hubungkan ke PC",
+        pinErr6: "Masukkan tepat 6 digit PIN dari layar PC.",
+        pinBad: "PIN salah. Cek AegisPC di PC Anda.",
+        connLost: "Koneksi terputus sementara. Menyambung ulang otomatis...",
+        connected: "Terhubung",
+        reconnecting: "Menyambung ulang",
+        hitlPrefix: "Action Plan menunggu di PC:",
+        emptyNet: "Belum ada trafik internet aktif.",
+        emptyLog: "Belum ada perintah remote yang dikirim.",
+        killTitle: (n) => `Tutup paksa ${n}?`,
+        killBody: (n, c, r) => `Menutup ${n} (${c} Process, ${r} RAM). Data belum tersimpan dapat hilang.`,
+        killOk: "Ya, Matikan App",
+        lockTitle: "Kunci layar PC?",
+        lockBody: "Windows akan langsung mengunci layar PC (LockWorkStation).",
+        lockOk: "Ya, Kunci PC",
+        pwrSaver: "Hemat",
+        pwrBalanced: "Seimbang",
+        pwrPerf: "Performa",
+        tabOverview: "Ringkasan",
+        tabApps: "Aplikasi",
+        tabInternet: "Internet",
+        tabControls: "Kontrol",
+        quickTitle: "Kontrol Cepat",
+        heavyTitle: "Aplikasi Paling Berat",
+        netTitle: "Bandwidth Terbesar",
+        logTitle: "Aktivitas Remote Terbaru",
+        rcNote: "Aktifkan Remote Control di PC untuk mengirim perintah.",
+      },
+    };
+    let activeLang = localStorage.getItem(STORAGE_LANG) || "en";
+    function dict() { return I18N[activeLang === "id" ? "id" : "en"]; }
+    function applyLangUI() {
+      const d = dict();
+      document.documentElement.lang = activeLang === "id" ? "id-ID" : "en-US";
+      const lb = document.getElementById("lang-btn");
+      if (lb) lb.textContent = activeLang === "id" ? "ID" : "EN";
+      const lba = document.getElementById("lang-btn-auth");
+      if (lba) lba.textContent = activeLang === "id" ? "ID • Switch EN" : "EN • Switch ID";
+      const sub = document.getElementById("auth-sub");
+      if (sub) sub.textContent = d.authSub;
+      const btn = document.getElementById("auth-submit");
+      if (btn) btn.textContent = d.connect;
+      const rb = document.getElementById("reconn-banner");
+      if (rb) rb.textContent = d.connLost;
+      const hp = document.getElementById("hitl-prefix");
+      if (hp) hp.textContent = d.hitlPrefix;
+      const rn = document.getElementById("rc-note");
+      if (rn) rn.textContent = d.rcNote;
+      const ps = document.getElementById("pwr-saver");
+      if (ps) ps.innerHTML = `<strong>${d.pwrSaver}</strong>`;
+      const pb = document.getElementById("pwr-balanced");
+      if (pb) pb.innerHTML = `<strong>${d.pwrBalanced}</strong>`;
+      const pp = document.getElementById("pwr-perf");
+      if (pp) pp.innerHTML = `<strong>${d.pwrPerf}</strong>`;
+      document.querySelectorAll(".mobile-tab").forEach((el) => {
+        const k = el.getAttribute("data-tab");
+        if (k === "overview") el.textContent = d.tabOverview;
+        if (k === "apps") el.textContent = d.tabApps;
+        if (k === "internet") el.textContent = d.tabInternet;
+        if (k === "controls") el.textContent = d.tabControls;
+      });
+    }
+    function toggleRemoteLang() {
+      activeLang = activeLang === "id" ? "en" : "id";
+      localStorage.setItem(STORAGE_LANG, activeLang);
+      applyLangUI();
+      if (lastSnapshot) renderSnapshot(lastSnapshot);
+    }
+    document.getElementById("lang-btn").addEventListener("click", toggleRemoteLang);
+    document.getElementById("lang-btn-auth").addEventListener("click", toggleRemoteLang);
+    applyLangUI();
+
     const root = document.documentElement;
     const savedTheme = localStorage.getItem(STORAGE_THEME) || "dark";
     root.setAttribute("data-theme", savedTheme);
@@ -704,7 +818,11 @@
 
       renderHeavyApps(s);
 
-      // Network leaderboard
+      if (s && s.language && !localStorage.getItem(STORAGE_LANG) && (s.language === "en" || s.language === "id")) {
+        activeLang = s.language;
+        applyLangUI();
+      }
+      const d = dict();
       const nets = s.topNetworkApps || [];
       document.getElementById("net-list").innerHTML = nets.map(n => {
         const pct = Math.min(100, Math.max(5, n.sharePercent));
@@ -715,11 +833,11 @@
               <strong style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(n.friendlyName)}</strong>
               <span class="num" style="font-size:11.5px;font-weight:600;flex-shrink:0;">↓ ${n.downloadMbps.toFixed(1)} · ↑ ${n.uploadMbps.toFixed(1)}</span>
             </div>
-            <div class="muted" style="font-size:10.5px;margin-top:2px;">${escapeHtml(n.categoryLabel)} · ${n.sessionTotalMb.toFixed(1)} MB sesi</div>
+            <div class="muted" style="font-size:10.5px;margin-top:2px;">${escapeHtml(n.categoryLabel)} · ${n.sessionTotalMb.toFixed(1)} MB</div>
             <div class="bar-bg"><div class="bar-fill" style="width:${pct}%"></div></div>
           </div>
         </div>`;
-      }).join("") || `<div class="muted" style="text-align:center;padding:18px;">Belum ada trafik internet aktif.</div>`;
+      }).join("") || `<div class="muted" style="text-align:center;padding:18px;">${d.emptyNet}</div>`;
 
       // Logs
       const logs = s.recentRemoteActions || [];
@@ -731,7 +849,7 @@
           </div>
           <span class="muted num" style="flex-shrink:0;">${escapeHtml(l.timestamp)}</span>
         </div>
-      `).join("") || `<div class="muted" style="font-size:12px;">Belum ada perintah remote yang dikirim.</div>`;
+      `).join("") || `<div class="muted" style="font-size:12px;">${d.emptyLog}</div>`;
     }
 
     appSearch.addEventListener("input", () => { if (lastSnapshot) renderHeavyApps(lastSnapshot); });
@@ -746,10 +864,11 @@
       let pids = [];
       try { pids = JSON.parse(btn.getAttribute("data-kill-pids") || "[]"); } catch (_) {}
 
+      const d = dict();
       openConfirm(
-        `Tutup paksa ${friendlyName}?`,
-        `Menutup ${friendlyName} (${count} proses, ${ram} RAM). Pekerjaan yang belum disimpan di aplikasi tersebut dapat hilang.`,
-        "Ya, Matikan Aplikasi",
+        d.killTitle(friendlyName),
+        d.killBody(friendlyName, count, ram),
+        d.killOk,
         async () => {
           await sendAction("/api/action/terminate-app", { processName, friendlyName, pids });
         }
@@ -783,7 +902,8 @@
     document.getElementById("btn-dns").addEventListener("click", () => sendAction("/api/action/flush-dns"));
     document.getElementById("btn-audit").addEventListener("click", () => sendAction("/api/action/trigger-audit", { symptom: "deep_audit" }));
     document.getElementById("btn-lock").addEventListener("click", () => {
-      openConfirm("Kunci layar PC?", "Layar Windows akan langsung dikunci (LockWorkStation).", "Ya, Kunci PC", () => sendAction("/api/action/lock-pc"));
+      const d = dict();
+      openConfirm(d.lockTitle, d.lockBody, d.lockOk, () => sendAction("/api/action/lock-pc"));
     });
     document.getElementById("pwr-saver").addEventListener("click", () => sendAction("/api/action/power-profile", { mode: "saver" }));
     document.getElementById("pwr-balanced").addEventListener("click", () => sendAction("/api/action/power-profile", { mode: "balanced" }));
