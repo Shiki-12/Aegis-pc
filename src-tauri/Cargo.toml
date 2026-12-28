@@ -1,6 +1,6 @@
 [package]
 name = "aegis-pc"
-version = "0.9.0"
+version = "0.9.1"
 description = "AegisPC - Autonomous Windows Self-Healing & Performance Agent"
 authors = ["you"]
 edition = "2024"
@@ -58,6 +58,9 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "json
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 png = "0.18.1"
 base64 = "0.23.1"
+ring = "0.17"
+hex = "0.4"
+constant_time_eq = "0.6"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

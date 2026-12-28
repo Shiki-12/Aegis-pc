@@ -1,34 +1,56 @@
 AEGISPC — TERMS OF SERVICE, PRIVACY POLICY & MIT LICENSE
-Version 1.0 (United States English / en-US)
+Version 2.0 (United States English / en-US — Updated for v0.9.x+)
 =================================================================
 
 1. PRIVACY POLICY — LOCAL-FIRST & ZERO PERSONAL FILE ACCESS
-- 100% of performance monitoring (CPU, RAM, Disk, Network, Thermal sensors,
-  Processes, and Windows Event Viewer) runs locally on your Windows PC.
-- AegisPC NEVER reads your personal documents, photos, passwords, cookies,
-  saved logins, bookmarks, or browser history.
-- When optional AI analysis is requested, Windows usernames and local paths
-  are automatically masked (for example, "C:\Users\<USER>\...") before any
-  compact diagnostic summary is sent.
-- Remote Monitor & Remote Control are DISABLED by default and protected by a
-  temporary 6-digit Pairing PIN and HttpOnly session token.
-- The Protected Process Denylist prevents accidental termination of critical
-  Windows system processes and vital hardware device classes.
+- 100% of local performance monitoring (CPU, RAM, Disk, Network, Thermal
+  sensors, Processes, Startup Items, Services, and Windows Event Viewer) runs
+  on your Windows PC and is stored locally in "%APPDATA%\AegisPC\aegis.db".
+- AegisPC NEVER reads your personal documents, photos, passwords, browser
+  cookies, saved logins, bookmarks, or browsing history.
+- When optional AI analysis is requested, Windows usernames and user folder
+  paths are automatically masked (for example, "C:\Users\<USER>\...") before
+  any compact diagnostic summary is sent to the configured AI provider.
 
-2. TERMS OF SERVICE & SAFETY (HUMAN-IN-THE-LOOP)
+2. FLEET MONITOR (MULTI-PC LAN HUB & CLIENT)
+- Fleet Monitor is DISABLED by default (Standalone mode, zero network traffic).
+- Each device can hold strictly one role at a time: Standalone, Server, or Client.
+- Client-to-Server connections require BOTH a valid 6-digit Join Code AND
+  explicit approval by the Fleet Admin. Any disconnected client that attempts
+  to reconnect must be approved again by the Admin.
+- When you voluntarily connect as a Client PC, AegisPC shares only operational
+  telemetry with your approved Fleet Server: device/hardware & network adapter
+  specifications, resource usage, active top processes, per-app bandwidth, and
+  uptime. Personal files, passwords, and screen contents are NEVER shared.
+- Fleet Admins receive alerts when clients request to join, disconnect, or go
+  offline. Client PCs strictly enforce the Protected Process Denylist and
+  always notify the local user via both Windows notifications and in-app/Pill
+  notices whenever an Admin sends a message or executes a remote action.
+
+3. REMOTE PHONE MONITOR & IN-APP AUTO-UPDATES
+- Remote Phone Monitor & Remote Control are DISABLED by default and protected
+  by a temporary 6-digit Pairing PIN and HttpOnly session token.
+- The optional auto-check update feature performs a lightweight read-only check
+  against official GitHub Releases metadata (`latest.json` or REST API) and
+  can be disabled at any time in Settings -> About & Updates.
+- In-place installs and updates automatically preserve your local preferences,
+  Terms of Service consent, and SQLite database.
+
+4. TERMS OF SERVICE & SAFETY (HUMAN-IN-THE-LOOP)
 - AegisPC is provided as a self-service monitoring, diagnostics, and
   maintenance utility on an "AS IS" basis without warranty of any kind.
 - Administrator Mode (optional, recommended default after consent) enables
   hardware ACPI/SMART thermal readings, per-app TCP EStats bandwidth metrics,
-  Windows\Temp cleanup, device restart, and Windows System Restore Point
-  creation. AegisPC gracefully falls back to Standard Mode if UAC is declined.
-- No silent autonomous system mutations: AI-generated remediation plans always
-  require explicit human approval (Human-in-the-Loop) prior to execution.
-- You remain in full control and may disable Auto-Start, turn off Remote
-  Control, roll back supported changes, or uninstall AegisPC at any time
-  through Windows Settings or the official uninstaller.
+  Windows\Temp cleanup, automatic Fleet Hub firewall rules, device restart,
+  and Windows System Restore Point creation. AegisPC gracefully falls back to
+  Standard Mode if UAC is declined.
+- No silent autonomous system mutations: remediation plans always require
+  explicit human approval (Human-in-the-Loop) prior to execution.
+- You remain in full control and may disconnect from Fleet, disable Auto-Start,
+  turn off Remote Control, roll back supported changes, or uninstall AegisPC
+  at any time via Windows Settings or the official uninstaller.
 
-3. MIT LICENSE
+5. MIT LICENSE
 Copyright (c) 2026 AegisPC Team
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

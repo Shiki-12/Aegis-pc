@@ -1,15 +1,19 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
   Database,
+  Download,
   History,
   Plus,
   RotateCcw,
+  Search,
   ShieldAlert,
   ShieldPlus,
+  Terminal,
 } from "lucide-react";
 import { useI18n } from "../i18n/I18nContext";
-import type { RollbackSession } from "../types/agent";
+import { aegisBridge } from "../services/aegisBridge";
+import type { DbAuditLog, RollbackSession } from "../types/agent";
 
 interface RollbackHistoryProps {
   sessions: RollbackSession[];
@@ -18,6 +22,8 @@ interface RollbackHistoryProps {
   onCreateRestorePoint?: (description: string) => Promise<string>;
 }
 
+type HistoryTab = "sessions" | "audit";
+
 export function RollbackHistory({
   sessions,
   isAdmin = false,
@@ -25,11 +31,50 @@ export function RollbackHistory({
   onCreateRestorePoint,
 }: RollbackHistoryProps) {
   const { t } = useI18n();
+  const [activeTab, setActiveTab] = useState<HistoryTab>("sessions");
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [rpOpen, setRpOpen] = useState(false);
   const [rpDesc, setRpDesc] = useState("AegisPC Manual Checkpoint");
   const [rpBusy, setRpBusy] = useState(false);
   const [rpNotice, setRpNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  const [auditLogs, setAuditLogs] = useState<DbAuditLog[]>([]);
+  const [auditQuery, setAuditQuery] = useState("");
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeTab !== "audit") return;
+    void aegisBridge
+      .getDbAuditLogs(200)
+      .then(setAuditLogs)
+      .catch(() => {});
+  }, [activeTab]);
+
+  const filteredLogs = useMemo(() => {
+    const q = auditQuery.trim().toLowerCase();
+    if (!q) return auditLogs;
+    return auditLogs.filter(
+      (l) =>
+        l.toolName.toLowerCase().includes(q) ||
+        l.actor.toLowerCase().includes(q) ||
+        l.tier.toLowerCase().includes(q) ||
+        l.resultSummary.toLowerCase().includes(q),
+    );
+  }, [auditLogs, auditQuery]);
+
+  const handleExport = async (format: "csv" | "json") => {
+    setExportBusy(true);
+    setExportNotice(null);
+    try {
+      const savedPath = await aegisBridge.exportAuditLogsFile(format, 500);
+      setExportNotice(`${t.rollback.exportSaved}: ${savedPath}`);
+    } catch (err) {
+      setExportNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExportBusy(false);
+    }
+  };
 
   const handleSubmitRestorePoint = async () => {
     if (!onCreateRestorePoint) return;
@@ -82,6 +127,71 @@ export function RollbackHistory({
         </div>
       </section>
 
+      {/* Segmented Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="aegis-card inline-flex items-center gap-1 rounded-full p-1 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => setActiveTab("sessions")}
+            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 transition ${
+              activeTab === "sessions" ? "bg-[#141416] text-white" : "aegis-text-secondary"
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            {t.rollback.tabSessions}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("audit")}
+            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 transition ${
+              activeTab === "audit" ? "bg-[#141416] text-white" : "aegis-text-secondary"
+            }`}
+          >
+            <Terminal className="h-3.5 w-3.5" />
+            {t.rollback.tabAuditLogs}
+          </button>
+        </div>
+
+        {activeTab === "audit" && (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="aegis-card flex items-center gap-2 rounded-full px-3.5 py-1.5">
+              <Search className="aegis-text-muted h-3.5 w-3.5" />
+              <input
+                type="text"
+                value={auditQuery}
+                onChange={(e) => setAuditQuery(e.target.value)}
+                placeholder={t.rollback.searchLogsPlaceholder}
+                className="aegis-text-primary w-48 bg-transparent text-xs outline-none placeholder:text-zinc-400"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={exportBusy}
+              onClick={() => void handleExport("csv")}
+              className="aegis-card aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {t.rollback.exportCsv}
+            </button>
+            <button
+              type="button"
+              disabled={exportBusy}
+              onClick={() => void handleExport("json")}
+              className="aegis-card aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {t.rollback.exportJson}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {exportNotice && activeTab === "audit" && (
+        <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/12 px-4 py-2 text-xs font-medium text-emerald-600 break-all">
+          {exportNotice}
+        </div>
+      )}
+
       {rpOpen && (
         <section className="aegis-card flex flex-col gap-3 rounded-[20px] p-4">
           <div className="flex items-center gap-2">
@@ -133,7 +243,65 @@ export function RollbackHistory({
         </div>
       )}
 
-      {sessions.length === 0 ? (
+      {activeTab === "audit" ? (
+        filteredLogs.length === 0 ? (
+          <div className="aegis-card flex min-h-[240px] flex-col items-center justify-center rounded-[24px] p-8 text-center">
+            <Terminal className="aegis-text-muted h-7 w-7 opacity-60" />
+            <p className="aegis-text-muted mt-3 text-xs">{t.rollback.auditEmpty}</p>
+          </div>
+        ) : (
+          <div className="aegis-card overflow-hidden rounded-[22px]">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-zinc-500/15 text-[10.5px] font-semibold uppercase tracking-wider aegis-text-muted">
+                  <tr>
+                    <th className="px-4 py-3">Time</th>
+                    <th className="px-4 py-3">Tool</th>
+                    <th className="px-4 py-3">Tier</th>
+                    <th className="px-4 py-3">Actor</th>
+                    <th className="px-4 py-3">Summary</th>
+                    <th className="px-4 py-3 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-500/10">
+                  {filteredLogs.map((log) => (
+                    <tr key={log.id} className="hover:bg-zinc-500/5">
+                      <td className="aegis-text-muted whitespace-nowrap px-4 py-2.5 font-mono text-[10.5px]">
+                        {log.createdAt}
+                      </td>
+                      <td className="aegis-text-primary whitespace-nowrap px-4 py-2.5 font-mono font-semibold">
+                        {log.toolName}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5">
+                        <span className="aegis-subtle-surface aegis-text-secondary rounded-full px-2 py-0.5 text-[10px] font-semibold">
+                          {log.tier}
+                        </span>
+                      </td>
+                      <td className="aegis-text-secondary whitespace-nowrap px-4 py-2.5">
+                        {log.actor}
+                      </td>
+                      <td className="aegis-text-secondary max-w-md truncate px-4 py-2.5">
+                        {log.resultSummary}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            log.success
+                              ? "bg-emerald-500/15 text-emerald-600"
+                              : "bg-rose-500/15 text-rose-500"
+                          }`}
+                        >
+                          {log.success ? t.rollback.auditOk : t.rollback.auditErr}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )
+      ) : sessions.length === 0 ? (
         <div className="aegis-card flex min-h-[280px] flex-col items-center justify-center rounded-[24px] p-8 text-center">
           <History className="aegis-text-muted h-7 w-7 opacity-60" />
           <h3 className="aegis-text-primary mt-3 text-sm font-bold">{t.rollback.emptyTitle}</h3>

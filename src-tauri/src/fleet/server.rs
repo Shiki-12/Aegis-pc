@@ -2,19 +2,22 @@
 //! Client-push architecture means zero inbound ports need to be opened on client PCs.
 
 use super::{
-    analyze_node_flags, collect_local_ipv4_broadcasts, ensure_can_start_server,
-    generate_join_code, validate_join_code, FleetActionResult, FleetCommand, FleetCommandLog,
-    FleetNetworkAppLite, FleetNodeSnapshot, FleetProcessLite, FleetRole, FleetState,
-    RegisteredNode, ServerRuntime, DEFAULT_FLEET_HTTP_PORT, DEFAULT_FLEET_UDP_PORT,
-    FLEET_BEACON_MAGIC, FLEET_DISCOVER_MAGIC,
+    analyze_node_flags, collect_local_ipv4_broadcasts, constant_time_str_eq,
+    ensure_can_start_server, generate_join_code, is_client_blocked, is_node_stale,
+    show_windows_native_toast, validate_join_code, verify_fleet_signature, FleetActionResult,
+    FleetCommand, FleetCommandLog, FleetNetworkAppLite, FleetNodeAlert, FleetProcessLite,
+    FleetRole, FleetState, PendingJoinDecision, PendingJoinRequest, ServerRuntime,
+    StoredPendingJoin, DEFAULT_FLEET_HTTP_PORT, DEFAULT_FLEET_UDP_PORT, EVENT_FLEET_NODE_ALERT,
+    FLEET_BEACON_MAGIC, FLEET_DISCOVER_MAGIC, PENDING_REQUEST_TTL_SECS,
 };
 use crate::db::DbState;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_owned};
 use crate::monitor::hardware::{detect_primary_lan_ipv4, get_hardware_profile_cached, HardwareProfile};
 use crate::monitor::hidden_command;
 use crate::privilege::is_current_process_elevated;
 use axum::{
-    extract::State,
+    body::Bytes,
+    extract::{Query, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing::{get, post},
@@ -22,21 +25,28 @@ use axum::{
 };
 use chrono::Local;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::net::UdpSocket;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 use std::time::{Duration, Instant};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 #[derive(Clone)]
 struct HubContext {
+    app: AppHandle,
     fleet: FleetState,
     db: DbState,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegisterStatusQuery {
+    request_id: String,
 }
 
 #[derive(Deserialize)]
@@ -52,7 +62,8 @@ struct RegisterRequest {
 #[serde(rename_all = "camelCase")]
 struct RegisterResponse {
     ok: bool,
-    client_token: String,
+    pending_approval: bool,
+    request_id: String,
     server_id: String,
     server_name: String,
 }
@@ -182,14 +193,18 @@ async fn handle_register(
     State(ctx): State<HubContext>,
     Json(req): Json<RegisterRequest>,
 ) -> impl IntoResponse {
-    let hw_json = serde_json::to_string(&req.hardware).unwrap_or_else(|_| "{}".to_string());
     let ip_addr = req
         .hardware
         .local_ipv4
         .clone()
         .unwrap_or_else(|| "LAN".to_string());
+    let now = Local::now().format("%H:%M:%S").to_string();
+    let request_id = format!("req-{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let device_model = format!("{} {}", req.hardware.manufacturer, req.hardware.model)
+        .trim()
+        .to_string();
 
-    let reg_info: (String, String, String) = {
+    let (server_id, server_name) = {
         let Ok(mut guard) = ctx.fleet.inner.lock() else {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -215,63 +230,93 @@ async fn handle_register(
                 .into_response();
         }
 
-        let token = Uuid::new_v4().to_string();
-        let now = Local::now().format("%H:%M:%S").to_string();
-        let snap = FleetNodeSnapshot {
-            node_id: req.client_id.clone(),
-            display_name: req.display_name.clone(),
-            ip_address: ip_addr.clone(),
-            status: "ONLINE".to_string(),
-            last_seen_at: now,
-            seconds_since_seen: 0,
-            health_score: 100,
-            cpu_percent: 0,
-            ram_percent: 0,
-            ram_used_gb: 0.0,
-            ram_total_gb: req.hardware.ram_total_gb,
-            disk_free_gb: req.hardware.storage_drives.first().map(|d| d.free_gb).unwrap_or(0.0),
-            disk_free_percent: 50,
-            download_mbps: 0.0,
-            upload_mbps: 0.0,
-            highest_temp_c: None,
-            uptime_seconds: 0,
-            is_admin: req.hardware.is_admin,
-            hardware: req.hardware.clone(),
-            top_heavy_apps: Vec::new(),
-            top_network_apps: Vec::new(),
-            active_window_title: None,
-            flags: Vec::new(),
-            is_preview: false,
-        };
-        srv.nodes.insert(
-            req.client_id.clone(),
-            RegisteredNode {
-                token: token.clone(),
-                snapshot: snap,
-                last_seen_instant: Instant::now(),
-                pending_commands: VecDeque::new(),
+        let now_unix = chrono::Utc::now().timestamp();
+        srv.blocked_clients
+            .retain(|_, b| b.expires_at_unix.map(|exp| exp > now_unix).unwrap_or(true));
+        if is_client_blocked(&srv.blocked_clients, &req.client_id, &ip_addr, now_unix) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": tr(
+                        "This PC is temporarily blocked or cooling down. Ask the Fleet Admin to unblock.",
+                        "PC ini sedang diblokir sementara atau dalam cooldown. Hubungi Admin Fleet."
+                    )
+                })),
+            )
+                .into_response();
+        }
+
+        // Security: ANY re-registration invalidates previous tokens for that client ID
+        // so disconnected PCs can NEVER silently rejoin without Admin re-approval.
+        if let Some(existing) = srv.nodes.get_mut(&req.client_id) {
+            existing.token.clear();
+            existing.snapshot.status = "OFFLINE".to_string();
+        }
+        srv.pending_requests
+            .retain(|_, r| r.created_at.elapsed().as_secs() < PENDING_REQUEST_TTL_SECS && r.info.client_id != req.client_id);
+
+        srv.pending_requests.insert(
+            request_id.clone(),
+            StoredPendingJoin {
+                info: PendingJoinRequest {
+                    request_id: request_id.clone(),
+                    client_id: req.client_id.clone(),
+                    display_name: req.display_name.clone(),
+                    ip_address: ip_addr.clone(),
+                    device_model: device_model.clone(),
+                    os_name: req.hardware.os_name.clone(),
+                    is_admin: req.hardware.is_admin,
+                    requested_at: now.clone(),
+                },
+                hardware: req.hardware.clone(),
+                created_at: Instant::now(),
+                decision: PendingJoinDecision::Pending,
             },
         );
-        (token, srv.server_id.clone(), srv.server_name.clone())
+        (srv.server_id.clone(), srv.server_name.clone())
     };
 
-    let (client_token, server_id, server_name) = reg_info;
-    let os_summary = format!("{} ({})", req.hardware.os_name, req.hardware.os_build);
-    let _ = ctx.db.upsert_fleet_node(
-        &req.client_id,
-        &req.display_name,
-        &ip_addr,
-        &os_summary,
-        &hw_json,
-        req.hardware.is_admin,
-        "ONLINE",
-        100,
+    let alert_title = tr("Fleet Join Request", "Permintaan Gabung Fleet").to_string();
+    let alert_msg = tr_owned(
+        format!("{} ({ip_addr}) wants to join. Approve or reject in Fleet Monitor.", req.display_name),
+        format!("{} ({ip_addr}) ingin bergabung. Setujui atau tolak di Fleet Monitor.", req.display_name),
     );
+    let _ = ctx.app.emit(
+        EVENT_FLEET_NODE_ALERT,
+        FleetNodeAlert {
+            id: request_id.clone(),
+            kind: "join_request".to_string(),
+            title: alert_title.clone(),
+            message: alert_msg.clone(),
+            node_name: req.display_name.clone(),
+            ip_address: ip_addr,
+            timestamp: now.clone(),
+        },
+    );
+    show_windows_native_toast(alert_title, alert_msg.clone());
+
+    ctx.fleet.push_command_log(
+        Some(&ctx.db),
+        FleetCommandLog {
+            id: request_id.clone(),
+            created_at: now,
+            node_id: req.client_id,
+            node_name: req.display_name,
+            action_type: "join_request".to_string(),
+            target_label: "Join Request".to_string(),
+            reason: device_model,
+            status: "PENDING".to_string(),
+            result_message: alert_msg,
+        },
+    );
+
     (
         StatusCode::OK,
         Json(RegisterResponse {
             ok: true,
-            client_token,
+            pending_approval: true,
+            request_id,
             server_id,
             server_name,
         }),
@@ -279,16 +324,95 @@ async fn handle_register(
         .into_response()
 }
 
+async fn handle_register_status(
+    State(ctx): State<HubContext>,
+    Query(q): Query<RegisterStatusQuery>,
+) -> impl IntoResponse {
+    let Ok(mut guard) = ctx.fleet.inner.lock() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "status": "EXPIRED" })),
+        )
+            .into_response();
+    };
+    let Some(ref mut srv) = guard.server else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "status": "EXPIRED" })),
+        )
+            .into_response();
+    };
+
+    srv.pending_requests
+        .retain(|_, r| r.created_at.elapsed().as_secs() < PENDING_REQUEST_TTL_SECS);
+
+    let Some(entry) = srv.pending_requests.get(&q.request_id) else {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({ "status": "EXPIRED" })),
+        )
+            .into_response();
+    };
+
+    match &entry.decision {
+        PendingJoinDecision::Pending => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "status": "PENDING" })),
+        )
+            .into_response(),
+        PendingJoinDecision::Approved(token) => {
+            let tok = token.clone();
+            let srv_id = srv.server_id.clone();
+            let srv_name = srv.server_name.clone();
+            // Consume once so approval token cannot be replayed.
+            srv.pending_requests.remove(&q.request_id);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "status": "APPROVED",
+                    "clientToken": tok,
+                    "serverId": srv_id,
+                    "serverName": srv_name,
+                })),
+            )
+                .into_response()
+        }
+        PendingJoinDecision::Rejected => {
+            srv.pending_requests.remove(&q.request_id);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "REJECTED" })),
+            )
+                .into_response()
+        }
+    }
+}
+
 async fn handle_heartbeat(
     State(ctx): State<HubContext>,
     headers: HeaderMap,
-    Json(req): Json<HeartbeatRequest>,
+    raw_body: Bytes,
 ) -> impl IntoResponse {
     let token = headers
         .get("x-fleet-token")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .trim();
+    let ts_hdr = headers
+        .get("x-fleet-ts")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim();
+    let sig_hdr = headers
+        .get("x-fleet-sig")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim();
+    let Ok(req) = serde_json::from_slice::<HeartbeatRequest>(&raw_body) else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Invalid JSON" })))
+            .into_response();
+    };
+    let now_unix = chrono::Utc::now().timestamp();
 
     let mut logs_to_persist: Vec<FleetCommandLog> = Vec::new();
     let response_payload: HeartbeatResponse = {
@@ -309,17 +433,27 @@ async fn handle_heartbeat(
             )
                 .into_response();
         };
-        if reg.token != token {
+        if reg.token.is_empty() || !constant_time_str_eq(&reg.token, token) {
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({ "ok": false, "error": "Invalid Fleet token" })),
             )
                 .into_response();
         }
+        if !ts_hdr.is_empty() || !sig_hdr.is_empty() {
+            if !verify_fleet_signature(&reg.token, ts_hdr, sig_hdr, &raw_body, now_unix) {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({ "ok": false, "error": "Invalid payload signature" })),
+                )
+                    .into_response();
+            }
+        }
 
         let now = Local::now().format("%H:%M:%S").to_string();
         let flags = analyze_node_flags(&req.top_heavy_apps, &req.top_network_apps, req.ram_percent, &watchlist);
         reg.last_seen_instant = Instant::now();
+        reg.stale_alerted = false;
         reg.snapshot.status = "ONLINE".to_string();
         reg.snapshot.last_seen_at = now.clone();
         reg.snapshot.seconds_since_seen = 0;
@@ -374,28 +508,109 @@ async fn handle_heartbeat(
 async fn handle_disconnect(
     State(ctx): State<HubContext>,
     headers: HeaderMap,
-    Json(req): Json<DisconnectRequest>,
+    raw_body: Bytes,
 ) -> impl IntoResponse {
     let token = headers
         .get("x-fleet-token")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .trim();
+    let ts_hdr = headers
+        .get("x-fleet-ts")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim();
+    let sig_hdr = headers
+        .get("x-fleet-sig")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim();
+    let Ok(req) = serde_json::from_slice::<DisconnectRequest>(&raw_body) else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false })));
+    };
+    let now_unix = chrono::Utc::now().timestamp();
 
-    if let Ok(mut guard) = ctx.fleet.inner.lock() {
-        if let Some(ref mut srv) = guard.server {
-            if let Some(reg) = srv.nodes.get_mut(&req.node_id) {
-                if reg.token == token {
-                    reg.snapshot.status = "OFFLINE".to_string();
+    let disconnected: Option<(String, String, bool)> = {
+        if let Ok(mut guard) = ctx.fleet.inner.lock() {
+            if let Some(ref mut srv) = guard.server {
+                let mut rotated = false;
+                let info = if let Some(reg) = srv.nodes.get_mut(&req.node_id) {
+                    let sig_ok = (ts_hdr.is_empty() && sig_hdr.is_empty())
+                        || verify_fleet_signature(&reg.token, ts_hdr, sig_hdr, &raw_body, now_unix);
+                    if !token.is_empty() && !reg.token.is_empty() && constant_time_str_eq(&reg.token, token) && sig_ok {
+                        reg.snapshot.status = "OFFLINE".to_string();
+                        reg.token.clear();
+                        reg.stale_alerted = true;
+                        if srv.auto_rotate_join_code {
+                            rotated = true;
+                        }
+                        Some((reg.snapshot.display_name.clone(), reg.snapshot.ip_address.clone()))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if rotated {
+                    srv.join_code = generate_join_code();
                 }
+                info.map(|(n, ip)| (n, ip, rotated))
+            } else {
+                None
             }
+        } else {
+            None
         }
+    };
+
+    if let Some((node_name, ip_address, rotated)) = disconnected {
+        let now = Local::now().format("%H:%M:%S").to_string();
+        let title = tr("Client Disconnected", "Client Keluar dari Fleet").to_string();
+        let message = if rotated {
+            tr_owned(
+                format!("{node_name} ({ip_address}) disconnected. Join Code rotated automatically."),
+                format!("{node_name} ({ip_address}) terputus. Join Code diganti otomatis."),
+            )
+        } else {
+            tr_owned(
+                format!("{node_name} ({ip_address}) disconnected. Reconnecting requires Admin approval."),
+                format!("{node_name} ({ip_address}) terputus. Koneksi ulang wajib disetujui Admin."),
+            )
+        };
+        let _ = ctx.app.emit(
+            EVENT_FLEET_NODE_ALERT,
+            FleetNodeAlert {
+                id: format!("disc-{}", &Uuid::new_v4().simple().to_string()[..8]),
+                kind: "disconnected".to_string(),
+                title: title.clone(),
+                message: message.clone(),
+                node_name: node_name.clone(),
+                ip_address,
+                timestamp: now.clone(),
+            },
+        );
+        show_windows_native_toast(title, message.clone());
+        ctx.fleet.push_command_log(
+            Some(&ctx.db),
+            FleetCommandLog {
+                id: format!("disc-{}", &Uuid::new_v4().simple().to_string()[..8]),
+                created_at: now,
+                node_id: req.node_id,
+                node_name,
+                action_type: "disconnected".to_string(),
+                target_label: "Disconnect".to_string(),
+                reason: String::new(),
+                status: "OFFLINE".to_string(),
+                result_message: message,
+            },
+        );
     }
+
     (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
 }
 
 pub async fn start_server_impl(
-    _app: AppHandle,
+    app: AppHandle,
     fleet: FleetState,
     db: DbState,
     server_name: Option<String>,
@@ -439,19 +654,24 @@ pub async fn start_server_impl(
             server_ip: lan_ip.clone(),
             port,
             join_code,
+            auto_rotate_join_code: true,
             nodes: HashMap::new(),
+            pending_requests: HashMap::new(),
+            blocked_clients: HashMap::new(),
             shutdown_tx: Some(shutdown_tx),
             beacon_stop: Arc::clone(&beacon_stop),
         });
     }
 
     let ctx = HubContext {
+        app: app.clone(),
         fleet: fleet.clone(),
-        db,
+        db: db.clone(),
     };
     let router = Router::new()
         .route("/fleet/info", get(handle_info))
         .route("/fleet/register", post(handle_register))
+        .route("/fleet/register-status", get(handle_register_status))
         .route("/fleet/heartbeat", post(handle_heartbeat))
         .route("/fleet/disconnect", post(handle_disconnect))
         .with_state(ctx);
@@ -513,7 +733,7 @@ pub async fn start_server_impl(
                     }
                 }
 
-                // 2. Periodic multi-NIC directed broadcast beacon every 2s
+                // 2. Periodic multi-NIC directed broadcast beacon + stale-node alert check every 2s
                 if last_broadcast.elapsed() >= Duration::from_secs(2) {
                     last_broadcast = Instant::now();
                     if let Some(bytes) = build_packet() {
@@ -521,6 +741,67 @@ pub async fn start_server_impl(
                             let target = (bcast_ip, DEFAULT_FLEET_UDP_PORT);
                             let _ = sock.send_to(&bytes, target);
                         }
+                    }
+
+                    // Alert Admin once when a previously online Client stops sending heartbeats.
+                    let newly_stale: Vec<(String, String, String)> = fleet_beacon
+                        .inner
+                        .lock()
+                        .ok()
+                        .and_then(|mut g| {
+                            g.server.as_mut().map(|srv| {
+                                let mut list = Vec::new();
+                                for (id, reg) in srv.nodes.iter_mut() {
+                                    let secs = reg.last_seen_instant.elapsed().as_secs();
+                                    if !reg.stale_alerted && is_node_stale(secs) {
+                                        reg.stale_alerted = true;
+                                        reg.snapshot.status = "OFFLINE".to_string();
+                                        list.push((
+                                            id.clone(),
+                                            reg.snapshot.display_name.clone(),
+                                            reg.snapshot.ip_address.clone(),
+                                        ));
+                                    }
+                                }
+                                list
+                            })
+                        })
+                        .unwrap_or_default();
+
+                    for (nid, nname, nip) in newly_stale {
+                        let now = Local::now().format("%H:%M:%S").to_string();
+                        let title = tr("Client Went Offline", "Client Menjadi Offline").to_string();
+                        let message = tr_owned(
+                            format!("{nname} ({nip}) stopped sending heartbeats."),
+                            format!("{nname} ({nip}) berhenti mengirim heartbeat."),
+                        );
+                        let _ = app.emit(
+                            EVENT_FLEET_NODE_ALERT,
+                            FleetNodeAlert {
+                                id: format!("off-{}", &Uuid::new_v4().simple().to_string()[..8]),
+                                kind: "offline".to_string(),
+                                title: title.clone(),
+                                message: message.clone(),
+                                node_name: nname.clone(),
+                                ip_address: nip,
+                                timestamp: now.clone(),
+                            },
+                        );
+                        show_windows_native_toast(title, message.clone());
+                        fleet_beacon.push_command_log(
+                            Some(&db),
+                            FleetCommandLog {
+                                id: format!("off-{}", &Uuid::new_v4().simple().to_string()[..8]),
+                                created_at: now,
+                                node_id: nid,
+                                node_name: nname,
+                                action_type: "offline".to_string(),
+                                target_label: "Timeout".to_string(),
+                                reason: String::new(),
+                                status: "OFFLINE".to_string(),
+                                result_message: message,
+                            },
+                        );
                     }
                 }
             }

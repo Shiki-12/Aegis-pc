@@ -2127,7 +2127,7 @@ class AegisBridgeService {
       return await invoke<AppVersionInfo>("get_app_version_info");
     }
     return {
-      currentVersion: "0.9.0",
+      currentVersion: "0.9.1",
       isInstalledBuild: false,
       uninstallerPath: null,
       autoUpdaterConfigured: false,
@@ -2143,15 +2143,15 @@ class AegisBridgeService {
       return await invoke<AppUpdateCheckResult>("check_and_prepare_update");
     }
     return {
-      currentVersion: "0.9.0",
-      latestVersion: "0.9.0",
+      currentVersion: "0.9.1",
+      latestVersion: "0.9.1",
       updateAvailable: false,
       canAutoInstall: false,
       source: "github_api",
       releaseUrl: null,
       downloadUrl: null,
       notes: null,
-      summary: "Preview Mode: You are viewing v0.9.0.",
+      summary: "Preview Mode: You are viewing v0.9.1.",
       checkedAt: nowTimeStr(),
     };
   }
@@ -2234,11 +2234,15 @@ class AegisBridgeService {
       serverIp: null,
       serverPort: 19430,
       joinCode: null,
+      autoRotateJoinCode: true,
       previewMode: false,
       watchlist: ["torrent", "qbittorrent", "utorrent", "cheatengine", "ngrok"],
       nodes: [],
+      pendingRequests: [],
+      blockedClients: [],
       commandLogs: [],
       clientConnected: false,
+      clientWaitingApproval: false,
       clientServerName: null,
       clientServerUrl: null,
       clientDisplayName: null,
@@ -2304,6 +2308,56 @@ class AegisBridgeService {
       return await invoke<FleetStatusSnapshot>("remove_fleet_node", { nodeId });
     }
     return await this.getFleetStatus();
+  }
+
+  async approveFleetJoinRequest(requestId: string): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("approve_fleet_join_request", { requestId });
+    }
+    return await this.getFleetStatus();
+  }
+
+  async rejectFleetJoinRequest(requestId: string): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("reject_fleet_join_request", { requestId });
+    }
+    return await this.getFleetStatus();
+  }
+
+  async blockFleetClient(
+    key: string,
+    label: string,
+    durationMins?: number,
+  ): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("block_fleet_client", {
+        key,
+        label,
+        durationMins: durationMins ?? null,
+      });
+    }
+    return await this.getFleetStatus();
+  }
+
+  async unblockFleetClient(key: string): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("unblock_fleet_client", { key });
+    }
+    return await this.getFleetStatus();
+  }
+
+  async setFleetAutoRotate(enabled: boolean): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("set_fleet_auto_rotate", { enabled });
+    }
+    return { ...(await this.getFleetStatus()), autoRotateJoinCode: enabled };
+  }
+
+  async exportAuditLogsFile(format: "csv" | "json", limit = 500): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("export_audit_logs_file", { format, limit });
+    }
+    return `Preview Mode: audit-logs.${format}`;
   }
 
   async dispatchFleetCommand(payload: {

@@ -586,16 +586,78 @@ pub async fn get_rollback_sessions(
         .map_err(|e| format!("Task rollback sessions gagal: {e}"))?
 }
 
+pub fn csv_escape(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+pub fn format_audit_logs_csv(logs: &[DbAuditLog]) -> String {
+    let mut out = String::from("id,created_at,actor,tool_name,tier,success,duration_ms,args_sanitized,result_summary\n");
+    for l in logs {
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{}\n",
+            l.id,
+            csv_escape(&l.created_at),
+            csv_escape(&l.actor),
+            csv_escape(&l.tool_name),
+            csv_escape(&l.tier),
+            l.success,
+            l.duration_ms,
+            csv_escape(&l.args_sanitized),
+            csv_escape(&l.result_summary),
+        ));
+    }
+    out
+}
+
 #[tauri::command]
 pub async fn get_audit_logs(
     db: tauri::State<'_, DbState>,
     limit: Option<i64>,
 ) -> Result<Vec<DbAuditLog>, String> {
     let cloned = db.inner().clone();
-    let lim = limit.unwrap_or(80);
+    let lim = limit.unwrap_or(200);
     tokio::task::spawn_blocking(move || cloned.list_audit_logs(lim))
         .await
         .map_err(|e| format!("Task audit logs gagal: {e}"))?
+}
+
+#[tauri::command]
+pub async fn export_audit_logs_file(
+    db: tauri::State<'_, DbState>,
+    format: String,
+    limit: Option<i64>,
+) -> Result<String, String> {
+    let fmt = format.trim().to_ascii_lowercase();
+    if fmt != "csv" && fmt != "json" {
+        return Err("Unsupported export format. Use 'csv' or 'json'.".to_string());
+    }
+    let cloned = db.inner().clone();
+    let lim = limit.unwrap_or(500).clamp(1, 2000);
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
+        let logs = cloned.list_audit_logs(lim)?;
+        let content = if fmt == "csv" {
+            format_audit_logs_csv(&logs)
+        } else {
+            serde_json::to_string_pretty(&logs)
+                .map_err(|e| format!("Failed to serialize audit logs: {e}"))?
+        };
+        let dir = dirs::download_dir()
+            .or_else(|| dirs::config_dir().map(|c| c.join("AegisPC").join("exports")))
+            .ok_or_else(|| "Could not resolve Downloads directory.".to_string())?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Failed to create export folder: {e}"))?;
+        let stamp = Local::now().format("%Y%m%d-%H%M%S");
+        let path = dir.join(format!("aegispc-audit-logs-{stamp}.{fmt}"));
+        std::fs::write(&path, content)
+            .map_err(|e| format!("Failed to write export file: {e}"))?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| format!("Export task failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -663,5 +725,11 @@ mod tests {
         assert_eq!(logs.len(), 1);
         assert!(logs[0].args_sanitized.contains("<USER>"));
         assert!(!logs[0].args_sanitized.contains("Rina"));
+
+        // CSV formatting escapes quotes/commas properly
+        let csv = super::format_audit_logs_csv(&logs);
+        assert!(csv.starts_with("id,created_at,actor,"));
+        assert!(csv.contains("clean_temp_cache"));
+        assert_eq!(super::csv_escape("a, \"b\""), "\"a, \"\"b\"\"\"");
     }
 }

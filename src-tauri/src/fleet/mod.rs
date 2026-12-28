@@ -31,7 +31,11 @@ pub const DEFAULT_FLEET_UDP_PORT: u16 = 19431;
 pub const FLEET_BEACON_MAGIC: &str = "AEGIS_FLEET_V1";
 pub const FLEET_DISCOVER_MAGIC: &str = "AEGIS_FLEET_DISCOVER_V1";
 pub const NODE_STALE_TIMEOUT_SECS: u64 = 10;
+pub const FLEET_HMAC_WINDOW_SECS: i64 = 90;
+pub const REJECT_COOLDOWN_SECS: i64 = 60;
 pub const EVENT_FLEET_ADMIN_NOTICE: &str = "aegis://fleet-admin-notice";
+pub const EVENT_FLEET_NODE_ALERT: &str = "aegis://fleet-node-alert";
+pub const PENDING_REQUEST_TTL_SECS: u64 = 120;
 const MAX_COMMAND_LOGS: usize = 120;
 const MAX_ADMIN_NOTICES: usize = 40;
 
@@ -196,6 +200,113 @@ pub struct FleetAdminNotice {
     pub success: bool,
 }
 
+fn escape_xml(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Fires a guaranteed visible Windows 10/11 Action Center Toast Notification even in
+/// unsigned, portable, dev, or Administrator builds where `tauri-plugin-notification`
+/// can be silently suppressed due to an unregistered AppUserModelID.
+#[cfg(target_os = "windows")]
+pub(crate) fn show_windows_native_toast(title: String, message: String) {
+    std::thread::Builder::new()
+        .name("aegis-fleet-toast".to_string())
+        .spawn(move || {
+            let xml_title = escape_xml(&title);
+            let xml_msg = escape_xml(&message);
+            let script = format!(
+                r#"
+$ErrorActionPreference = 'SilentlyContinue'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$xmlStr = @"
+<toast duration="short">
+  <visual>
+    <binding template="ToastGeneric">
+      <text>{xml_title}</text>
+      <text>{xml_msg}</text>
+    </binding>
+  </visual>
+  <audio src="ms-winsoundevent:Notification.Default" />
+</toast>
+"@
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml($xmlStr)
+$toast = New-Object Windows.UI.Notifications.ToastNotification $xml
+$appId = '{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+"#
+            );
+            let _ = crate::monitor::hidden_command("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    &script,
+                ])
+                .output();
+        })
+        .ok();
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn show_windows_native_toast(_title: String, _message: String) {}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingJoinRequest {
+    pub request_id: String,
+    pub client_id: String,
+    pub display_name: String,
+    pub ip_address: String,
+    pub device_model: String,
+    pub os_name: String,
+    pub is_admin: bool,
+    pub requested_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetNodeAlert {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub message: String,
+    pub node_name: String,
+    pub ip_address: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PendingJoinDecision {
+    Pending,
+    Approved(String),
+    Rejected,
+}
+
+pub(crate) struct StoredPendingJoin {
+    pub info: PendingJoinRequest,
+    pub hardware: HardwareProfile,
+    pub created_at: Instant,
+    pub decision: PendingJoinDecision,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedFleetClient {
+    pub key: String,
+    pub label: String,
+    pub reason: String,
+    pub blocked_at: String,
+    pub expires_at_unix: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FleetStatusSnapshot {
@@ -206,11 +317,15 @@ pub struct FleetStatusSnapshot {
     pub server_ip: Option<String>,
     pub server_port: u16,
     pub join_code: Option<String>,
+    pub auto_rotate_join_code: bool,
     pub preview_mode: bool,
     pub watchlist: Vec<String>,
     pub nodes: Vec<FleetNodeSnapshot>,
+    pub pending_requests: Vec<PendingJoinRequest>,
+    pub blocked_clients: Vec<BlockedFleetClient>,
     pub command_logs: Vec<FleetCommandLog>,
     pub client_connected: bool,
+    pub client_waiting_approval: bool,
     pub client_server_name: Option<String>,
     pub client_server_url: Option<String>,
     pub client_display_name: Option<String>,
@@ -224,6 +339,7 @@ pub(crate) struct RegisteredNode {
     pub token: String,
     pub snapshot: FleetNodeSnapshot,
     pub last_seen_instant: Instant,
+    pub stale_alerted: bool,
     pub pending_commands: VecDeque<FleetCommand>,
 }
 
@@ -233,7 +349,10 @@ pub(crate) struct ServerRuntime {
     pub server_ip: String,
     pub port: u16,
     pub join_code: String,
+    pub auto_rotate_join_code: bool,
     pub nodes: HashMap<String, RegisteredNode>,
+    pub pending_requests: HashMap<String, StoredPendingJoin>,
+    pub blocked_clients: HashMap<String, BlockedFleetClient>,
     pub shutdown_tx: Option<oneshot::Sender<()>>,
     pub beacon_stop: Arc<AtomicBool>,
 }
@@ -248,6 +367,7 @@ pub(crate) struct ClientRuntime {
     pub last_heartbeat_at: Option<String>,
     pub last_error: Option<String>,
     pub connected: bool,
+    pub waiting_approval: bool,
 }
 
 pub(crate) struct FleetInner {
@@ -293,10 +413,64 @@ pub fn normalize_join_code(raw: &str) -> String {
     raw.chars().filter(|c| c.is_ascii_digit()).collect()
 }
 
+pub fn constant_time_str_eq(a: &str, b: &str) -> bool {
+    constant_time_eq::constant_time_eq(a.as_bytes(), b.as_bytes())
+}
+
 pub fn validate_join_code(expected: &str, provided: &str) -> bool {
     let exp = normalize_join_code(expected);
     let got = normalize_join_code(provided);
-    exp.len() == 6 && exp == got
+    exp.len() == 6 && constant_time_str_eq(&exp, &got)
+}
+
+/// Computes lowercase hex HMAC-SHA256 over `"<timestamp_secs>.<body>"` using the per-client session token.
+pub fn sign_fleet_payload(token: &str, timestamp_secs: i64, body: &[u8]) -> String {
+    use ring::hmac;
+    let key = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());
+    let mut ctx = hmac::Context::with_key(&key);
+    ctx.update(timestamp_secs.to_string().as_bytes());
+    ctx.update(b".");
+    ctx.update(body);
+    hex::encode(ctx.sign().as_ref())
+}
+
+/// Verifies both the anti-replay timestamp window (`±90s`) and constant-time HMAC-SHA256 signature.
+pub fn verify_fleet_signature(
+    token: &str,
+    ts_header: &str,
+    sig_header: &str,
+    body: &[u8],
+    now_unix: i64,
+) -> bool {
+    if token.is_empty() || ts_header.is_empty() || sig_header.is_empty() {
+        return false;
+    }
+    let Ok(ts) = ts_header.trim().parse::<i64>() else {
+        return false;
+    };
+    if (now_unix - ts).abs() > FLEET_HMAC_WINDOW_SECS {
+        return false;
+    }
+    let expected = sign_fleet_payload(token, ts, body);
+    constant_time_str_eq(&expected, sig_header.trim().to_ascii_lowercase().as_str())
+}
+
+pub fn is_client_blocked(
+    blocked: &HashMap<String, BlockedFleetClient>,
+    client_id: &str,
+    ip_address: &str,
+    now_unix: i64,
+) -> bool {
+    for key in [client_id, ip_address] {
+        if let Some(entry) = blocked.get(key) {
+            match entry.expires_at_unix {
+                None => return true,
+                Some(exp) if exp > now_unix => return true,
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// Mutual exclusion lock check before starting Fleet Server.
@@ -652,11 +826,15 @@ impl FleetState {
                 server_ip: None,
                 server_port: DEFAULT_FLEET_HTTP_PORT,
                 join_code: None,
+                auto_rotate_join_code: true,
                 preview_mode: false,
                 watchlist: Vec::new(),
                 nodes: Vec::new(),
+                pending_requests: Vec::new(),
+                blocked_clients: Vec::new(),
                 command_logs: Vec::new(),
                 client_connected: false,
+                client_waiting_approval: false,
                 client_server_name: None,
                 client_server_url: None,
                 client_display_name: None,
@@ -668,27 +846,49 @@ impl FleetState {
         };
 
         let mut nodes: Vec<FleetNodeSnapshot> = Vec::new();
-        let (server_running, server_id, server_name, server_ip, server_port, join_code) =
-            if let Some(ref mut srv) = guard.server {
-                for reg in srv.nodes.values_mut() {
-                    let secs = reg.last_seen_instant.elapsed().as_secs();
-                    reg.snapshot.seconds_since_seen = secs;
-                    if is_node_stale(secs) {
-                        reg.snapshot.status = "OFFLINE".to_string();
-                    }
-                    nodes.push(reg.snapshot.clone());
+        let mut pending_requests: Vec<PendingJoinRequest> = Vec::new();
+        let mut blocked_clients: Vec<BlockedFleetClient> = Vec::new();
+        let now_unix = chrono::Utc::now().timestamp();
+        let (
+            server_running,
+            server_id,
+            server_name,
+            server_ip,
+            server_port,
+            join_code,
+            auto_rotate_join_code,
+        ) = if let Some(ref mut srv) = guard.server {
+            srv.pending_requests
+                .retain(|_, r| r.created_at.elapsed().as_secs() < PENDING_REQUEST_TTL_SECS);
+            srv.blocked_clients
+                .retain(|_, b| b.expires_at_unix.map(|exp| exp > now_unix).unwrap_or(true));
+            blocked_clients = srv.blocked_clients.values().cloned().collect();
+            for req in srv.pending_requests.values() {
+                if req.decision == PendingJoinDecision::Pending {
+                    pending_requests.push(req.info.clone());
                 }
-                (
-                    true,
-                    Some(srv.server_id.clone()),
-                    Some(srv.server_name.clone()),
-                    Some(srv.server_ip.clone()),
-                    srv.port,
-                    Some(srv.join_code.clone()),
-                )
-            } else {
-                (false, None, None, None, DEFAULT_FLEET_HTTP_PORT, None)
-            };
+            }
+            pending_requests.sort_by(|a, b| b.requested_at.cmp(&a.requested_at));
+            for reg in srv.nodes.values_mut() {
+                let secs = reg.last_seen_instant.elapsed().as_secs();
+                reg.snapshot.seconds_since_seen = secs;
+                if is_node_stale(secs) {
+                    reg.snapshot.status = "OFFLINE".to_string();
+                }
+                nodes.push(reg.snapshot.clone());
+            }
+            (
+                true,
+                Some(srv.server_id.clone()),
+                Some(srv.server_name.clone()),
+                Some(srv.server_ip.clone()),
+                srv.port,
+                Some(srv.join_code.clone()),
+                srv.auto_rotate_join_code,
+            )
+        } else {
+            (false, None, None, None, DEFAULT_FLEET_HTTP_PORT, None, true)
+        };
 
         if guard.preview_mode {
             for p in &guard.preview_nodes {
@@ -704,10 +904,11 @@ impl FleetState {
                 .then_with(|| a.display_name.cmp(&b.display_name))
         });
 
-        let (cli_conn, cli_srv_name, cli_srv_url, cli_disp, cli_hb, cli_err) =
+        let (cli_conn, cli_wait, cli_srv_name, cli_srv_url, cli_disp, cli_hb, cli_err) =
             if let Some(ref cli) = guard.client {
                 (
                     cli.connected,
+                    cli.waiting_approval,
                     Some(cli.server_name.clone()),
                     Some(cli.server_url.clone()),
                     Some(cli.display_name.clone()),
@@ -715,7 +916,7 @@ impl FleetState {
                     cli.last_error.clone(),
                 )
             } else {
-                (false, None, None, None, None, None)
+                (false, false, None, None, None, None, None)
             };
 
         FleetStatusSnapshot {
@@ -726,11 +927,15 @@ impl FleetState {
             server_ip,
             server_port,
             join_code,
+            auto_rotate_join_code,
             preview_mode: guard.preview_mode,
             watchlist: guard.watchlist.clone(),
             nodes,
+            pending_requests,
+            blocked_clients,
             command_logs: guard.command_logs.iter().cloned().collect(),
             client_connected: cli_conn,
+            client_waiting_approval: cli_wait,
             client_server_name: cli_srv_name,
             client_server_url: cli_srv_url,
             client_display_name: cli_disp,
@@ -1015,6 +1220,230 @@ pub fn dispatch_fleet_bulk_command(
 }
 
 #[tauri::command]
+pub fn approve_fleet_join_request(
+    fleet: State<'_, FleetState>,
+    db: State<'_, DbState>,
+    request_id: String,
+) -> Result<FleetStatusSnapshot, String> {
+    let now = Local::now().format("%H:%M:%S").to_string();
+    let approved_info: (String, String, String, String, bool, String) = {
+        let mut guard = fleet
+            .inner
+            .lock()
+            .map_err(|_| "Fleet state lock error".to_string())?;
+        let Some(ref mut srv) = guard.server else {
+            return Err(tr("Fleet Server is not running.", "Fleet Server belum aktif.").to_string());
+        };
+        let Some(req) = srv.pending_requests.get_mut(&request_id) else {
+            return Err(tr(
+                "Join request not found or expired.",
+                "Permintaan bergabung tidak ditemukan atau kedaluwarsa.",
+            )
+            .to_string());
+        };
+        let token = Uuid::new_v4().to_string();
+        let info = req.info.clone();
+        let hw = req.hardware.clone();
+        let hw_json = serde_json::to_string(&hw).unwrap_or_else(|_| "{}".to_string());
+        let os_summary = format!("{} ({})", hw.os_name, hw.os_build);
+        let snap = FleetNodeSnapshot {
+            node_id: info.client_id.clone(),
+            display_name: info.display_name.clone(),
+            ip_address: info.ip_address.clone(),
+            status: "ONLINE".to_string(),
+            last_seen_at: now.clone(),
+            seconds_since_seen: 0,
+            health_score: 100,
+            cpu_percent: 0,
+            ram_percent: 0,
+            ram_used_gb: 0.0,
+            ram_total_gb: hw.ram_total_gb,
+            disk_free_gb: hw.storage_drives.first().map(|d| d.free_gb).unwrap_or(0.0),
+            disk_free_percent: 50,
+            download_mbps: 0.0,
+            upload_mbps: 0.0,
+            highest_temp_c: None,
+            uptime_seconds: 0,
+            is_admin: info.is_admin,
+            hardware: hw,
+            top_heavy_apps: Vec::new(),
+            top_network_apps: Vec::new(),
+            active_window_title: None,
+            flags: Vec::new(),
+            is_preview: false,
+        };
+        srv.nodes.insert(
+            info.client_id.clone(),
+            RegisteredNode {
+                token: token.clone(),
+                snapshot: snap,
+                last_seen_instant: Instant::now(),
+                stale_alerted: false,
+                pending_commands: VecDeque::new(),
+            },
+        );
+        req.decision = PendingJoinDecision::Approved(token);
+        (
+            info.client_id,
+            info.display_name,
+            info.ip_address,
+            os_summary,
+            info.is_admin,
+            hw_json,
+        )
+    };
+
+    let (client_id, display_name, ip_address, os_summary, is_admin, hw_json) = approved_info;
+    let _ = db.upsert_fleet_node(
+        &client_id,
+        &display_name,
+        &ip_address,
+        &os_summary,
+        &hw_json,
+        is_admin,
+        "ONLINE",
+        100,
+    );
+    fleet.push_command_log(
+        Some(db.inner()),
+        FleetCommandLog {
+            id: format!("join-{}", &request_id[..request_id.len().min(8)]),
+            created_at: now,
+            node_id: client_id,
+            node_name: display_name,
+            action_type: "join_approved".to_string(),
+            target_label: "Join Request".to_string(),
+            reason: String::new(),
+            status: "DONE".to_string(),
+            result_message: tr(
+                "Approved by Admin. Client connected.",
+                "Disetujui oleh Admin. Client terhubung.",
+            )
+            .to_string(),
+        },
+    );
+    Ok(fleet.snapshot())
+}
+
+#[tauri::command]
+pub fn reject_fleet_join_request(
+    fleet: State<'_, FleetState>,
+    db: State<'_, DbState>,
+    request_id: String,
+) -> Result<FleetStatusSnapshot, String> {
+    let now = Local::now().format("%H:%M:%S").to_string();
+    let info = {
+        let mut guard = fleet
+            .inner
+            .lock()
+            .map_err(|_| "Fleet state lock error".to_string())?;
+        let Some(ref mut srv) = guard.server else {
+            return Err(tr("Fleet Server is not running.", "Fleet Server belum aktif.").to_string());
+        };
+        let Some(req) = srv.pending_requests.get_mut(&request_id) else {
+            return Err(tr(
+                "Join request not found or expired.",
+                "Permintaan bergabung tidak ditemukan atau kedaluwarsa.",
+            )
+            .to_string());
+        };
+        req.decision = PendingJoinDecision::Rejected;
+        let info = req.info.clone();
+        // Auto-apply a 60s anti-spam cooldown so rejected clients cannot spam Join Requests.
+        let exp = chrono::Utc::now().timestamp() + REJECT_COOLDOWN_SECS;
+        srv.blocked_clients.insert(
+            info.client_id.clone(),
+            BlockedFleetClient {
+                key: info.client_id.clone(),
+                label: info.display_name.clone(),
+                reason: tr("Rejected (60s cooldown)", "Ditolak (cooldown 60 dtk)").to_string(),
+                blocked_at: now.clone(),
+                expires_at_unix: Some(exp),
+            },
+        );
+        info
+    };
+
+    fleet.push_command_log(
+        Some(db.inner()),
+        FleetCommandLog {
+            id: format!("rej-{}", &request_id[..request_id.len().min(8)]),
+            created_at: now,
+            node_id: info.client_id,
+            node_name: info.display_name,
+            action_type: "join_rejected".to_string(),
+            target_label: "Join Request".to_string(),
+            reason: String::new(),
+            status: "REJECTED".to_string(),
+            result_message: tr(
+                "Connection request rejected by Admin.",
+                "Permintaan koneksi ditolak oleh Admin.",
+            )
+            .to_string(),
+        },
+    );
+    Ok(fleet.snapshot())
+}
+
+#[tauri::command]
+pub fn block_fleet_client(
+    fleet: State<'_, FleetState>,
+    key: String,
+    label: String,
+    duration_mins: Option<i64>,
+) -> FleetStatusSnapshot {
+    let trimmed = key.trim().to_string();
+    if trimmed.is_empty() {
+        return fleet.snapshot();
+    }
+    let now = Local::now().format("%H:%M:%S").to_string();
+    let expires_at_unix = duration_mins
+        .filter(|&m| m > 0)
+        .map(|m| chrono::Utc::now().timestamp() + m.saturating_mul(60));
+    if let Ok(mut guard) = fleet.inner.lock() {
+        if let Some(ref mut srv) = guard.server {
+            srv.blocked_clients.insert(
+                trimmed.clone(),
+                BlockedFleetClient {
+                    key: trimmed.clone(),
+                    label: label.trim().to_string(),
+                    reason: tr("Blocked by Admin", "Diblokir oleh Admin").to_string(),
+                    blocked_at: now,
+                    expires_at_unix,
+                },
+            );
+            srv.pending_requests
+                .retain(|_, r| r.info.client_id != trimmed && r.info.ip_address != trimmed);
+            if let Some(reg) = srv.nodes.get_mut(&trimmed) {
+                reg.token.clear();
+                reg.snapshot.status = "OFFLINE".to_string();
+            }
+        }
+    }
+    fleet.snapshot()
+}
+
+#[tauri::command]
+pub fn unblock_fleet_client(fleet: State<'_, FleetState>, key: String) -> FleetStatusSnapshot {
+    if let Ok(mut guard) = fleet.inner.lock() {
+        if let Some(ref mut srv) = guard.server {
+            srv.blocked_clients.remove(key.trim());
+        }
+    }
+    fleet.snapshot()
+}
+
+#[tauri::command]
+pub fn set_fleet_auto_rotate(fleet: State<'_, FleetState>, enabled: bool) -> FleetStatusSnapshot {
+    if let Ok(mut guard) = fleet.inner.lock() {
+        if let Some(ref mut srv) = guard.server {
+            srv.auto_rotate_join_code = enabled;
+        }
+    }
+    fleet.snapshot()
+}
+
+#[tauri::command]
 pub async fn discover_fleet_servers(
     timeout_ms: Option<u64>,
 ) -> Result<Vec<DiscoveredFleetServer>, String> {
@@ -1224,5 +1653,31 @@ mod tests {
 
         assert!(!is_node_stale(NODE_STALE_TIMEOUT_SECS));
         assert!(is_node_stale(NODE_STALE_TIMEOUT_SECS + 1));
+    }
+
+    #[test]
+    fn verifies_hmac_signature_replay_window_and_blocklist() {
+        let token = "tok-secret-123456";
+        let body = br#"{"nodeId":"pc-1","cpuPercent":22}"#;
+        let now = 1_700_000_000i64;
+        let sig = super::sign_fleet_payload(token, now, body);
+        assert!(super::verify_fleet_signature(token, &now.to_string(), &sig, body, now + 30));
+        assert!(!super::verify_fleet_signature(token, &now.to_string(), &sig, body, now + 180));
+        assert!(!super::verify_fleet_signature(token, &now.to_string(), &sig, br#"tampered"#, now));
+        assert!(!super::verify_fleet_signature("wrong-tok", &now.to_string(), &sig, body, now));
+
+        let mut blocked = std::collections::HashMap::new();
+        blocked.insert(
+            "node-bad".to_string(),
+            super::BlockedFleetClient {
+                key: "node-bad".to_string(),
+                label: "PC-BAD".to_string(),
+                reason: "Cooldown".to_string(),
+                blocked_at: "12:00:00".to_string(),
+                expires_at_unix: Some(now + 60),
+            },
+        );
+        assert!(super::is_client_blocked(&blocked, "node-bad", "10.0.0.5", now + 30));
+        assert!(!super::is_client_blocked(&blocked, "node-bad", "10.0.0.5", now + 90));
     }
 }

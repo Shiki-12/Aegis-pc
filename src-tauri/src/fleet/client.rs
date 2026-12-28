@@ -5,10 +5,10 @@
 
 use super::{
     collect_local_ipv4_broadcasts, collect_local_subnet_24_bases, ensure_can_connect_client,
-    validate_remote_terminate, ClientRuntime, DiscoveredFleetServer, FleetActionResult,
-    FleetAdminNotice, FleetCommand, FleetNetworkAppLite, FleetProcessLite, FleetRole, FleetState,
-    DEFAULT_FLEET_HTTP_PORT, DEFAULT_FLEET_UDP_PORT, EVENT_FLEET_ADMIN_NOTICE, FLEET_BEACON_MAGIC,
-    FLEET_DISCOVER_MAGIC, MAX_ADMIN_NOTICES,
+    show_windows_native_toast, sign_fleet_payload, validate_remote_terminate, ClientRuntime,
+    DiscoveredFleetServer, FleetActionResult, FleetAdminNotice, FleetCommand, FleetNetworkAppLite,
+    FleetProcessLite, FleetRole, FleetState, DEFAULT_FLEET_HTTP_PORT, DEFAULT_FLEET_UDP_PORT,
+    EVENT_FLEET_ADMIN_NOTICE, FLEET_BEACON_MAGIC, FLEET_DISCOVER_MAGIC, MAX_ADMIN_NOTICES,
 };
 use crate::i18n::{tr, tr_owned};
 use crate::monitor::hardware::get_hardware_profile_cached;
@@ -54,9 +54,20 @@ struct RegisterPayload {
 #[serde(rename_all = "camelCase")]
 struct RegisterResp {
     ok: bool,
+    #[serde(default)]
+    pending_approval: bool,
+    request_id: Option<String>,
     client_token: Option<String>,
     server_name: Option<String>,
     error: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegisterStatusResp {
+    status: String,
+    client_token: Option<String>,
+    server_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -188,57 +199,6 @@ pub async fn discover_servers_impl(timeout_ms: u64) -> Result<Vec<DiscoveredFlee
     Ok(found.into_values().collect())
 }
 
-fn escape_xml(raw: &str) -> String {
-    raw.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
-/// Fires a guaranteed visible Windows 10/11 Action Center Toast Notification even in
-/// unsigned, portable, dev, or Administrator builds where `tauri-plugin-notification`
-/// can be silently suppressed due to unregistered AppUserModelID.
-#[cfg(target_os = "windows")]
-fn show_windows_native_toast_fallback(title: String, message: String) {
-    std::thread::Builder::new()
-        .name("aegis-fleet-toast".to_string())
-        .spawn(move || {
-            let xml_title = escape_xml(&title);
-            let xml_msg = escape_xml(&message);
-            let script = format!(
-                r#"
-$ErrorActionPreference = 'SilentlyContinue'
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-$xmlStr = @"
-<toast duration="short">
-  <visual>
-    <binding template="ToastGeneric">
-      <text>{xml_title}</text>
-      <text>{xml_msg}</text>
-    </binding>
-  </visual>
-  <audio src="ms-winsoundevent:Notification.Default" />
-</toast>
-"@
-$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-$xml.LoadXml($xmlStr)
-$toast = New-Object Windows.UI.Notifications.ToastNotification $xml
-$appId = '{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\WindowsPowerShell\v1.0\powershell.exe'
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
-"#
-            );
-            let _ = hidden_command("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
-                .output();
-        })
-        .ok();
-}
-
-#[cfg(not(target_os = "windows"))]
-fn show_windows_native_toast_fallback(_title: String, _message: String) {}
-
 fn push_admin_notice(app: &AppHandle, fleet: &FleetState, notice: FleetAdminNotice) {
     if let Ok(mut guard) = fleet.inner.lock() {
         guard.client_admin_notices.push_front(notice.clone());
@@ -265,14 +225,12 @@ fn push_admin_notice(app: &AppHandle, fleet: &FleetState, notice: FleetAdminNoti
                 .body(&notice.message)
                 .show()
                 .is_err()
+                || notice.action_type == "send_notice"
             {
-                show_windows_native_toast_fallback(notice.title.clone(), notice.message.clone());
-            } else if notice.action_type == "send_notice" {
-                // Guarantee explicit Admin notices pop up even if elevated / AppID toast is muted
-                show_windows_native_toast_fallback(notice.title.clone(), notice.message.clone());
+                show_windows_native_toast(notice.title.clone(), notice.message.clone());
             }
         } else {
-            show_windows_native_toast_fallback(notice.title.clone(), notice.message.clone());
+            show_windows_native_toast(notice.title.clone(), notice.message.clone());
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -654,10 +612,10 @@ pub async fn connect_client_impl(
             .error
             .unwrap_or_else(|| tr("Registration rejected by server.", "Registrasi ditolak server.").to_string()));
     }
-    let token = parsed
-        .client_token
-        .ok_or_else(|| "Missing client token from server".to_string())?;
     let server_name = parsed.server_name.unwrap_or_else(|| "Fleet Server".to_string());
+    let needs_approval = parsed.pending_approval;
+    let request_id = parsed.request_id;
+    let initial_token = parsed.client_token.unwrap_or_default();
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     {
@@ -669,16 +627,96 @@ pub async fn connect_client_impl(
             server_name,
             client_id: client_id.clone(),
             display_name: name,
-            client_token: token.clone(),
+            client_token: initial_token.clone(),
             stop_flag: Arc::clone(&stop_flag),
             last_heartbeat_at: None,
             last_error: None,
-            connected: true,
+            connected: !needs_approval && !initial_token.is_empty(),
+            waiting_approval: needs_approval,
         });
     }
 
-    // Spawn 3-second outbound heartbeat loop
+    // Spawn approval-polling (if required) followed by 3-second outbound heartbeat loop
     tauri::async_runtime::spawn(async move {
+        let mut token = initial_token;
+        if needs_approval {
+            let Some(req_id) = request_id else {
+                if let Ok(mut guard) = fleet.inner.lock() {
+                    guard.client = None;
+                    guard.role = FleetRole::Standalone;
+                }
+                return;
+            };
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let mut approved = false;
+
+            while !stop_flag.load(Ordering::Relaxed) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                if stop_flag.load(Ordering::Relaxed) {
+                    return;
+                }
+                let Ok(resp) = http
+                    .get(format!("{server_url}/fleet/register-status?requestId={req_id}"))
+                    .send()
+                    .await
+                else {
+                    continue;
+                };
+                let Ok(st) = resp.json::<RegisterStatusResp>().await else {
+                    continue;
+                };
+                match st.status.as_str() {
+                    "APPROVED" => {
+                        if let Some(tok) = st.client_token {
+                            token = tok.clone();
+                            if let Ok(mut guard) = fleet.inner.lock() {
+                                if let Some(ref mut cli) = guard.client {
+                                    cli.client_token = tok;
+                                    cli.waiting_approval = false;
+                                    cli.connected = true;
+                                    cli.last_error = None;
+                                    if let Some(sn) = st.server_name {
+                                        cli.server_name = sn;
+                                    }
+                                }
+                            }
+                            approved = true;
+                            break;
+                        }
+                    }
+                    "REJECTED" | "EXPIRED" => {
+                        let msg = if st.status == "REJECTED" {
+                            tr("Connection request was rejected by Admin.", "Permintaan koneksi ditolak oleh Admin.").to_string()
+                        } else {
+                            tr("Approval request expired. Please try connecting again.", "Permintaan persetujuan kedaluwarsa. Silakan hubungkan kembali.").to_string()
+                        };
+                        if let Ok(mut guard) = fleet.inner.lock() {
+                            guard.client = None;
+                            guard.role = FleetRole::Standalone;
+                        }
+                        show_windows_native_toast(
+                            tr("Fleet Connection Denied", "Koneksi Fleet Ditolak").to_string(),
+                            msg,
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+
+            if !approved {
+                if let Ok(mut guard) = fleet.inner.lock() {
+                    guard.client = None;
+                    guard.role = FleetRole::Standalone;
+                }
+                return;
+            }
+        }
+
+        if token.is_empty() {
+            return;
+        }
+
         let mut sys = System::new().ok();
         if let Some(ref mut s) = sys {
             s.refresh_cpu_usage();
@@ -812,10 +850,16 @@ pub async fn connect_client_impl(
                 "actionResults": outgoing_results,
             });
 
+            let raw_body = serde_json::to_vec(&body).unwrap_or_default();
+            let ts = chrono::Utc::now().timestamp();
+            let sig = sign_fleet_payload(&token, ts, &raw_body);
             let send_res = http
                 .post(format!("{server_url}/fleet/heartbeat"))
+                .header("Content-Type", "application/json")
                 .header("X-Fleet-Token", &token)
-                .json(&body)
+                .header("X-Fleet-Ts", ts.to_string())
+                .header("X-Fleet-Sig", sig)
+                .body(raw_body)
                 .send()
                 .await;
 
@@ -893,10 +937,16 @@ pub async fn disconnect_client_impl(fleet: FleetState) {
 
     if let Some((url, id, token)) = maybe_info {
         if let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(2)).build() {
+            let raw_body = serde_json::to_vec(&serde_json::json!({ "nodeId": id })).unwrap_or_default();
+            let ts = chrono::Utc::now().timestamp();
+            let sig = sign_fleet_payload(&token, ts, &raw_body);
             let _ = client
                 .post(format!("{url}/fleet/disconnect"))
+                .header("Content-Type", "application/json")
                 .header("X-Fleet-Token", token)
-                .json(&serde_json::json!({ "nodeId": id }))
+                .header("X-Fleet-Ts", ts.to_string())
+                .header("X-Fleet-Sig", sig)
+                .body(raw_body)
                 .send()
                 .await;
         }

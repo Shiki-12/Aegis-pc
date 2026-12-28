@@ -24,6 +24,11 @@ interface FleetServerDashboardProps {
   onTogglePreview: (enabled: boolean) => void;
   onUpdateWatchlist: (keywords: string[]) => void;
   onRemoveNode: (nodeId: string) => void;
+  onApproveJoin: (requestId: string) => void;
+  onRejectJoin: (requestId: string) => void;
+  onBlockClient: (key: string, label: string) => void;
+  onUnblockClient: (key: string) => void;
+  onToggleAutoRotate: (enabled: boolean) => void;
   onDispatchCommand: (payload: {
     targetNodeId: string;
     actionType: string;
@@ -51,6 +56,11 @@ export function FleetServerDashboard({
   onTogglePreview,
   onUpdateWatchlist,
   onRemoveNode,
+  onApproveJoin,
+  onRejectJoin,
+  onBlockClient,
+  onUnblockClient,
+  onToggleAutoRotate,
   onDispatchCommand,
   onDispatchBulk,
 }: FleetServerDashboardProps) {
@@ -207,6 +217,19 @@ export function FleetServerDashboard({
 
           <button
             type="button"
+            onClick={() => onToggleAutoRotate(!status.autoRotateJoinCode)}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold transition ${
+              status.autoRotateJoinCode
+                ? "bg-emerald-500/20 text-emerald-300"
+                : "bg-white/10 text-zinc-300"
+            }`}
+          >
+            <RefreshCw className="h-3 w-3" />
+            {t.fleet.autoRotateLabel}
+          </button>
+
+          <button
+            type="button"
             onClick={() => onTogglePreview(!status.previewMode)}
             className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
               status.previewMode
@@ -228,6 +251,92 @@ export function FleetServerDashboard({
           </button>
         </div>
       </section>
+
+      {/* Pending Admin Approval Gate Banner */}
+      {status.pendingRequests && status.pendingRequests.length > 0 && (
+        <section className="rounded-[22px] border border-amber-500/40 bg-amber-500/12 p-4">
+          <div className="mb-2.5 flex items-center justify-between gap-2">
+            <div>
+              <h3 className="aegis-text-primary flex items-center gap-2 text-sm font-bold">
+                <ShieldAlert className="h-4 w-4 text-amber-500" />
+                {t.fleet.pendingTitle} ({status.pendingRequests.length})
+              </h3>
+              <p className="aegis-text-muted text-[11px]">{t.fleet.pendingSub}</p>
+            </div>
+          </div>
+          <div className="space-y-2">
+            {status.pendingRequests.map((req) => (
+              <div
+                key={req.requestId}
+                className="aegis-subtle-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="aegis-text-primary font-bold">{req.displayName}</span>
+                    <span className="aegis-text-muted font-mono text-[10.5px]">{req.ipAddress}</span>
+                    <span className="rounded-full bg-zinc-500/15 px-2 py-0.5 text-[10px] font-semibold aegis-text-secondary">
+                      {req.isAdmin ? "Admin" : "Standard"}
+                    </span>
+                  </div>
+                  <p className="aegis-text-muted mt-0.5 truncate text-[10.5px]">
+                    {req.deviceModel} • {req.osName} • {req.requestedAt}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onBlockClient(req.clientId, req.displayName)}
+                    className="aegis-subtle-surface rounded-full px-3 py-1.5 text-[11px] font-semibold text-zinc-500 transition hover:bg-rose-500/15 hover:text-rose-500"
+                  >
+                    {t.fleet.blockBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRejectJoin(req.requestId)}
+                    className="rounded-full border border-rose-500/35 bg-rose-500/12 px-3.5 py-1.5 text-[11px] font-semibold text-rose-500 transition hover:bg-rose-600 hover:text-white"
+                  >
+                    {t.fleet.rejectBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onApproveJoin(req.requestId)}
+                    className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-emerald-700"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    {t.fleet.approveBtn}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Blocked / Cooldown PCs Strip */}
+      {status.blockedClients && status.blockedClients.length > 0 && (
+        <section className="aegis-card flex flex-wrap items-center justify-between gap-2 rounded-[20px] px-4 py-2.5 text-xs">
+          <span className="aegis-text-secondary font-semibold">
+            {t.fleet.blockedTitle} ({status.blockedClients.length}):
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {status.blockedClients.map((b) => (
+              <span
+                key={b.key}
+                className="aegis-subtle-surface inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px]"
+              >
+                <span className="aegis-text-primary font-semibold">{b.label || b.key}</span>
+                <button
+                  type="button"
+                  onClick={() => onUnblockClient(b.key)}
+                  className="font-semibold text-emerald-600 hover:underline"
+                >
+                  {t.fleet.unblockBtn}
+                </button>
+              </span>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Filter & Watchlist Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3">
