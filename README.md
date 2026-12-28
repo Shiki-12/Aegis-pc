@@ -1,6 +1,6 @@
 # AegisPC — Autonomous Windows Self-Healing & Performance Agent
 
-> **Versi:** `v0.9.1` (Signed Production Pre-AI Milestone) | **Platform:** Windows 10/11 (64-bit) | **Runtime:** Tauri v2 (`com.aegispc.app`) | **AI Engine:** Xkiro API (`qwen/qwen3.8-max:free`)  
+> **Versi:** `v0.9.2` (Signed In-App Auto-Update Test Milestone) | **Platform:** Windows 10/11 (64-bit) | **Runtime:** Tauri v2 (`com.aegispc.app`) | **AI Engine:** Xkiro API (`qwen/qwen3.8-max:free`)  
 > **Kompetisi:** Software Development — GDG on Campus IPB University (*Agentic Era: Human-AI Collaboration in the Digital Economy*)
 
 ![AegisPC Desktop Glassmorphism UI](public/demo_view.png)
@@ -25,7 +25,7 @@ Ketika laptop Windows tiba-tiba melambat ekstrem (*RAM/CPU bottleneck*), ruang p
 
 ---
 
-## 3. Daftar Fitur Lengkap (v0.9.1)
+## 3. Daftar Fitur Lengkap (v0.9.2)
 
 ### A. Pemantauan & Pengganti Task Manager Cerdas
 - **Overview Dashboard (`HealthDashboard.tsx`):** Skor Kesehatan PC (`0–100`), metrik `CPU` / `RAM` (klik untuk **Process Inspector**) / `Disk C:`, kurva *Live Telemetry*, cincin *System Hygiene*, widget dual-tab **Paling Berat | Sedot Internet** + tombol **`Focus Boost`** (`EmptyWorkingSet`), 3 pemicu gejala cepat, dan *Recent Sessions*.
@@ -68,7 +68,7 @@ Dibangun dengan `rusqlite` (`bundled`, tanpa DLL eksternal), mode **WAL**, dan `
 - Dukungan **Cloudflare Quick Tunnel** (`cloudflared`) opsional untuk akses jarak jauh.
 - Toggle izin opt-in **Remote Control** (*Matikan App* ber-denylist, *Focus Boost*, *Flush DNS*, *Power Plan*, *Kunci Layar PC*, dan *Deep Audit*) dengan log audit real-time.
 
-### F. Dwibahasa (`EN` / `ID`), Kontrol Sistem & Installer v0.9.1
+### F. Dwibahasa (`EN` / `ID`), Kontrol Sistem & Installer v0.9.2
 - **Full Bilingual i18n (`EN` American English Default & `ID` Natural Tech Indonesian):**
   - Arsitektur i18n *type-safe* di `src/i18n/` (`485` key terverifikasi `node scripts/verify-i18n.mjs`) + backend runtime `src-tauri/src/i18n.rs`.
   - Switch bahasa langsung (**Settings → Language / Bahasa**, modal First-Run `EN | ID`, dan tombol `EN | ID` di Remote Web Dashboard) yang menyinkronkan **Main Window**, **Floating Pill HUD**, **System Tray menu & tooltip**, **Proactive Toast Notifications**, serta **translator Maintenance**.
@@ -111,7 +111,7 @@ Dibangun dengan `rusqlite` (`bundled`, tanpa DLL eksternal), mode **WAL**, dan `
 | **Local Storage** | SQLite (`rusqlite` `bundled`, WAL mode) di `%APPDATA%\AegisPC\aegis.db` & preferensi lintas privilege di `preferences.json` |
 | **Frontend UI** | React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons, QR Code SVG, Custom Responsive SVG Charts |
 | **AI Reasoning** | Xkiro API (`https://api.xkiro.com/v1/chat/completions`, model `qwen/qwen3.8-max:free`) via HTTPS (`reqwest` + `rustls`) |
-| **Packaging** | NSIS (`AegisPC_0.9.1_x64-setup.exe` + `.sig` + `latest.json`) & WiX MSI (`AegisPC_0.9.1_x64_en-US.msi`) |
+| **Packaging** | NSIS (`AegisPC_0.9.2_x64-setup.exe` + `.sig` + `latest.json`) & WiX MSI (`AegisPC_0.9.2_x64_en-US.msi`) |
 
 ---
 
@@ -188,9 +188,9 @@ aegis-pc/
 ## 7. Instalasi & Pengembangan Lokal
 
 ### Untuk Pengguna Akhir (Releases)
-Unduh installer terbaru dari halaman **GitHub Releases** (`v0.9.1`):
-- **`AegisPC_0.9.1_x64-setup.exe`** (*Direkomendasikan* — Signed In-App Auto-Update, tema Dark Aurora, Seamless Next-Next Setup, & Custom Interactive Uninstaller `en-US`)
-- **`AegisPC_0.9.1_x64_en-US.msi`** (Windows Installer standar untuk deployment / organisasi)
+Unduh installer terbaru dari halaman **GitHub Releases** (`v0.9.2`):
+- **`AegisPC_0.9.2_x64-setup.exe`** (*Direkomendasikan* — Signed In-App Auto-Update, tema Dark Aurora, Seamless Next-Next Setup, & Custom Interactive Uninstaller `en-US`)
+- **`AegisPC_0.9.2_x64_en-US.msi`** (Windows Installer standar untuk deployment / organisasi)
 
 ### Untuk Pengembang
 1. **Prasyarat:** Windows 10/11 (64-bit), Node.js LTS, Rust (`stable-x86_64-pc-windows-msvc`), Visual Studio C++ Build Tools, dan Microsoft Edge WebView2 Runtime.

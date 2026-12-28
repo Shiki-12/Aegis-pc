@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   Check,
@@ -57,6 +57,7 @@ interface SettingsViewProps {
   offlineMode: boolean;
   autoCheckUpdates: boolean;
   initialUpdateResult?: AppUpdateCheckResult | null;
+  scrollToUpdatesSignal?: number;
   onToggleAutoCheckUpdates: (enabled: boolean) => void;
   onChangeAppearance: (next: Partial<AppearanceSettings>) => void;
   onChangeDaemonSettings: (next: Partial<DaemonSettings>) => void;
@@ -115,6 +116,7 @@ export function SettingsView({
   offlineMode,
   autoCheckUpdates,
   initialUpdateResult,
+  scrollToUpdatesSignal = 0,
   onToggleAutoCheckUpdates,
   onChangeAppearance,
   onChangeDaemonSettings,
@@ -134,7 +136,7 @@ export function SettingsView({
   const [perfDiagOpen, setPerfDiagOpen] = useState(false);
   const [perfDiag, setPerfDiag] = useState<PerfDiagnosticsSnapshot | null>(null);
   const [versionInfo, setVersionInfo] = useState<AppVersionInfo>({
-    currentVersion: "0.9.1",
+    currentVersion: "0.9.2",
     isInstalledBuild: false,
     uninstallerPath: null,
     autoUpdaterConfigured: false,
@@ -147,10 +149,22 @@ export function SettingsView({
   const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [uninstallErr, setUninstallErr] = useState<string | null>(null);
+  const [highlightUpdates, setHighlightUpdates] = useState(false);
+  const aboutSectionRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     void aegisBridge.getAppVersionInfo().then(setVersionInfo).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (scrollToUpdatesSignal <= 0) return;
+    const id = window.setTimeout(() => {
+      aboutSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightUpdates(true);
+      window.setTimeout(() => setHighlightUpdates(false), 2200);
+    }, 120);
+    return () => window.clearTimeout(id);
+  }, [scrollToUpdatesSignal]);
 
   useEffect(() => {
     if (initialUpdateResult) {
@@ -1049,7 +1063,12 @@ export function SettingsView({
       </section>
 
       {/* 5. About & Updates */}
-      <section className="aegis-card space-y-3.5 rounded-[24px] p-5">
+      <section
+        ref={aboutSectionRef}
+        className={`aegis-card space-y-3.5 rounded-[24px] p-5 transition-all duration-300 ${
+          highlightUpdates ? "ring-2 ring-emerald-500/70" : ""
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Info className="aegis-text-primary h-4 w-4" />
