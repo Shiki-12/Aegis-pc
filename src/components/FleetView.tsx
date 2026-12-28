@@ -86,6 +86,27 @@ export function FleetView({ status, onStatusChange }: FleetViewProps) {
           void aegisBridge.updateFleetWatchlist(kws).then(onStatusChange).catch((e) => setErrMsg(String(e)))
         }
         onRemoveNode={(id) => void aegisBridge.removeFleetNode(id).then(onStatusChange)}
+        onApproveJoin={(reqId) =>
+          void aegisBridge
+            .approveFleetJoinRequest(reqId)
+            .then(onStatusChange)
+            .catch((e) => setErrMsg(String(e)))
+        }
+        onRejectJoin={(reqId) =>
+          void aegisBridge
+            .rejectFleetJoinRequest(reqId)
+            .then(onStatusChange)
+            .catch((e) => setErrMsg(String(e)))
+        }
+        onBlockClient={(key, label) =>
+          void aegisBridge.blockFleetClient(key, label).then(onStatusChange)
+        }
+        onUnblockClient={(key) =>
+          void aegisBridge.unblockFleetClient(key).then(onStatusChange)
+        }
+        onToggleAutoRotate={(enabled) =>
+          void aegisBridge.setFleetAutoRotate(enabled).then(onStatusChange)
+        }
         onDispatchCommand={async (payload) => {
           const next = await aegisBridge.dispatchFleetCommand(payload);
           onStatusChange(next);

@@ -696,6 +696,35 @@ export interface FleetAdminNotice {
   success: boolean;
 }
 
+export interface PendingJoinRequest {
+  requestId: string;
+  clientId: string;
+  displayName: string;
+  ipAddress: string;
+  deviceModel: string;
+  osName: string;
+  isAdmin: boolean;
+  requestedAt: string;
+}
+
+export interface FleetNodeAlert {
+  id: string;
+  kind: "join_request" | "disconnected" | "offline" | string;
+  title: string;
+  message: string;
+  nodeName: string;
+  ipAddress: string;
+  timestamp: string;
+}
+
+export interface BlockedFleetClient {
+  key: string;
+  label: string;
+  reason: string;
+  blockedAt: string;
+  expiresAtUnix?: number | null;
+}
+
 export interface FleetStatusSnapshot {
   role: FleetRole;
   serverRunning: boolean;
@@ -704,11 +733,15 @@ export interface FleetStatusSnapshot {
   serverIp?: string | null;
   serverPort: number;
   joinCode?: string | null;
+  autoRotateJoinCode: boolean;
   previewMode: boolean;
   watchlist: string[];
   nodes: FleetNodeSnapshot[];
+  pendingRequests: PendingJoinRequest[];
+  blockedClients: BlockedFleetClient[];
   commandLogs: FleetCommandLog[];
   clientConnected: boolean;
+  clientWaitingApproval: boolean;
   clientServerName?: string | null;
   clientServerUrl?: string | null;
   clientDisplayName?: string | null;

@@ -1,23 +1,40 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { X } from "lucide-react";
-import { ActionPlanConsole } from "./components/ActionPlanConsole";
 import { AgentActivityPill } from "./components/AgentActivityPill";
 import { CommandPalette } from "./components/CommandPalette";
-import { DetailsView } from "./components/DetailsView";
-import { ExecutionTrace } from "./components/ExecutionTrace";
-import { FleetView } from "./components/FleetView";
 import { AdminActionNoticeToast } from "./components/fleet/AdminActionNoticeToast";
 import { HealthDashboard } from "./components/HealthDashboard";
-import { MaintenanceView } from "./components/MaintenanceView";
 import { OnboardingConsentModal } from "./components/OnboardingConsentModal";
-import { RemoteMonitorView } from "./components/RemoteMonitorView";
-import { RollbackHistory } from "./components/RollbackHistory";
-import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { UpdateBanner } from "./components/UpdateBanner";
+
+const ActionPlanConsole = lazy(() =>
+  import("./components/ActionPlanConsole").then((m) => ({ default: m.ActionPlanConsole })),
+);
+const DetailsView = lazy(() =>
+  import("./components/DetailsView").then((m) => ({ default: m.DetailsView })),
+);
+const ExecutionTrace = lazy(() =>
+  import("./components/ExecutionTrace").then((m) => ({ default: m.ExecutionTrace })),
+);
+const FleetView = lazy(() =>
+  import("./components/FleetView").then((m) => ({ default: m.FleetView })),
+);
+const MaintenanceView = lazy(() =>
+  import("./components/MaintenanceView").then((m) => ({ default: m.MaintenanceView })),
+);
+const RemoteMonitorView = lazy(() =>
+  import("./components/RemoteMonitorView").then((m) => ({ default: m.RemoteMonitorView })),
+);
+const RollbackHistory = lazy(() =>
+  import("./components/RollbackHistory").then((m) => ({ default: m.RollbackHistory })),
+);
+const SettingsView = lazy(() =>
+  import("./components/SettingsView").then((m) => ({ default: m.SettingsView })),
+);
 import { aegisBridge } from "./services/aegisBridge";
 import type {
   ActiveView,
@@ -28,6 +45,7 @@ import type {
   DetailsSubTab,
   DiagnosticTriggerContext,
   FleetAdminNotice,
+  FleetNodeAlert,
   FleetStatusSnapshot,
   MaintenanceSubTab,
   PillConfig,
@@ -77,11 +95,15 @@ const INITIAL_FLEET_STATUS: FleetStatusSnapshot = {
   serverIp: null,
   serverPort: 19430,
   joinCode: null,
+  autoRotateJoinCode: true,
   previewMode: false,
   watchlist: [],
   nodes: [],
+  pendingRequests: [],
+  blockedClients: [],
   commandLogs: [],
   clientConnected: false,
+  clientWaitingApproval: false,
   clientServerName: null,
   clientServerUrl: null,
   clientDisplayName: null,
@@ -201,6 +223,16 @@ function App() {
           await listen<ProactiveAlertPayload>("aegis://proactive-alert", (ev) => {
             if (!ev.payload) return;
             aegisBridge.reportBanner(`${ev.payload.title}: ${ev.payload.message}`);
+          }),
+        );
+        pillUnlisteners.push(
+          await listen<FleetNodeAlert>("aegis://fleet-node-alert", (ev) => {
+            if (!ev.payload) return;
+            aegisBridge.reportBanner(`${ev.payload.title}: ${ev.payload.message}`);
+            void aegisBridge
+              .getFleetStatus()
+              .then((st) => setFleetStatus(st))
+              .catch(() => {});
           }),
         );
         pillUnlisteners.push(
@@ -629,6 +661,13 @@ function App() {
         />
 
         <main className="aegis-scroll min-w-0 flex-1 overflow-y-auto px-1 pt-1 md:px-2">
+          <Suspense
+            fallback={
+              <div className="aegis-card flex min-h-[240px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
+                Loading...
+              </div>
+            }
+          >
           {activeView === "health" && (
             <HealthDashboard
               agentState={snapshot.agentState}
@@ -730,15 +769,18 @@ function App() {
               onToggleOffline={(offline) => aegisBridge.setOfflineMode(offline)}
             />
           )}
+          </Suspense>
         </main>
 
         {traceDrawerOpen && activeView !== "trace" && (
-          <ExecutionTrace
-            events={snapshot.traceEvents}
-            agentState={snapshot.agentState}
-            variant="drawer"
-            onClose={() => setTraceDrawerOpen(false)}
-          />
+          <Suspense fallback={null}>
+            <ExecutionTrace
+              events={snapshot.traceEvents}
+              agentState={snapshot.agentState}
+              variant="drawer"
+              onClose={() => setTraceDrawerOpen(false)}
+            />
+          </Suspense>
         )}
       </div>
 
