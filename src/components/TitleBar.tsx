@@ -58,6 +58,7 @@ export function TitleBar({
     health: t.titleBar.health,
     details: t.titleBar.details,
     maintenance: t.titleBar.maintenance,
+    fleet: t.titleBar.fleet,
     plan: t.titleBar.plan,
     trace: t.titleBar.trace,
     rollback: t.titleBar.rollback,

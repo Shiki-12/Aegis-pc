@@ -2,6 +2,7 @@ pub mod agent;
 pub mod autostart;
 pub mod daemon;
 pub mod db;
+pub mod fleet;
 pub mod hotkeys;
 pub mod i18n;
 pub mod monitor;
@@ -178,11 +179,13 @@ async fn restart_as_admin(
     app: AppHandle,
     shell_state: State<'_, WindowShellState>,
     remote_state: State<'_, RemoteMonitorState>,
+    fleet_state: State<'_, fleet::FleetState>,
 ) -> Result<(), String> {
     launch_elevated_instance()?;
     hotkeys::stop_global_hotkeys();
     destroy_floating_pill(&app);
     remote_state.shutdown_cleanly();
+    fleet_state.shutdown_cleanly();
     shell_state.is_quitting.store(true, Ordering::SeqCst);
     app.exit(0);
     Ok(())
@@ -283,8 +286,11 @@ pub fn run() {
         }
     }
 
-    // 4. Default Always-Admin auto-elevation after TOS consent (with graceful Standard Fallback)
-    if prefs.tos_accepted
+    // 4. Default Always-Admin auto-elevation after TOS consent (release builds only so `tauri dev`
+    // stays attached to its console/Vite parent; users can still elevate manually from Settings or
+    // run the dev terminal as Administrator).
+    if !cfg!(debug_assertions)
+        && prefs.tos_accepted
         && prefs.default_admin
         && !privilege::is_current_process_elevated()
         && !is_handover
@@ -315,6 +321,7 @@ pub fn run() {
         .manage(TelemetryState::default())
         .manage(MonitorState::default())
         .manage(RemoteMonitorState::default())
+        .manage(fleet::FleetState::default())
         .manage(PillWindowState::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -416,7 +423,20 @@ pub fn run() {
             tools::tier2_mutating::execute_rollback_session,
             updater::get_app_version_info,
             updater::check_for_app_update,
-            updater::launch_uninstaller
+            updater::launch_uninstaller,
+            monitor::hardware::get_hardware_profile,
+            fleet::get_fleet_status,
+            fleet::start_fleet_server,
+            fleet::stop_fleet_server,
+            fleet::regenerate_fleet_join_code,
+            fleet::set_fleet_preview_mode,
+            fleet::update_fleet_watchlist,
+            fleet::remove_fleet_node,
+            fleet::dispatch_fleet_command,
+            fleet::dispatch_fleet_bulk_command,
+            fleet::discover_fleet_servers,
+            fleet::connect_fleet_client,
+            fleet::disconnect_fleet_client
         ])
         .build(tauri::generate_context!())
         .expect("error while building AegisPC application");
@@ -436,6 +456,9 @@ pub fn run() {
                 if let Some(remote_state) = app_handle.try_state::<RemoteMonitorState>() {
                     remote_state.shutdown_cleanly();
                 }
+                if let Some(fleet_state) = app_handle.try_state::<fleet::FleetState>() {
+                    fleet_state.shutdown_cleanly();
+                }
             }
         }
         RunEvent::Exit => {
@@ -443,6 +466,9 @@ pub fn run() {
             destroy_floating_pill(app_handle);
             if let Some(remote_state) = app_handle.try_state::<RemoteMonitorState>() {
                 remote_state.shutdown_cleanly();
+            }
+            if let Some(fleet_state) = app_handle.try_state::<fleet::FleetState>() {
+                fleet_state.shutdown_cleanly();
             }
         }
         _ => {}

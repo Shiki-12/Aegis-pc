@@ -4,6 +4,7 @@
 //! - TTL caching for expensive probes (GPU / Thermal / SMART / Startup & Services)
 
 pub mod app_icons;
+pub mod hardware;
 pub mod network;
 pub mod perf;
 pub mod performance;
