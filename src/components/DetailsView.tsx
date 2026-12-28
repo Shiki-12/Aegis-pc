@@ -148,6 +148,41 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
     }
   };
 
+  const handleTerminateGroup = async (processName: string, pids: number[]) => {
+    try {
+      const msg = await aegisBridge.terminateAppGroup(processName, pids);
+      setFeedback({ kind: "ok", message: msg });
+      const [grouped, flat] = await Promise.all([
+        aegisBridge.getGroupedHeavyProcesses(),
+        aegisBridge.getDetailsProcesses(),
+      ]);
+      setGroupedProcesses(grouped);
+      setProcesses(flat);
+    } catch (err) {
+      setFeedback({ kind: "err", message: String(err) });
+    }
+  };
+
+  const handleRestartProcess = async (pid: number, name: string) => {
+    try {
+      const msg = await aegisBridge.restartProcessSafe(pid, name);
+      setFeedback({ kind: "ok", message: msg });
+      window.setTimeout(() => {
+        void Promise.all([
+          aegisBridge.getGroupedHeavyProcesses(),
+          aegisBridge.getDetailsProcesses(),
+        ])
+          .then(([grouped, flat]) => {
+            setGroupedProcesses(grouped);
+            setProcesses(flat);
+          })
+          .catch(() => {});
+      }, 650);
+    } catch (err) {
+      setFeedback({ kind: "err", message: String(err) });
+    }
+  };
+
   const handleToggleStartup = async (id: string, enabled: boolean) => {
     try {
       const msg = await aegisBridge.toggleStartupApp(id, enabled);
@@ -179,7 +214,7 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
             <Activity className="h-4.5 w-4.5" />
             {t.titleBar.details}
           </h2>
-          <p className="aegis-glass-label text-xs">{t.trace.subtitle}</p>
+          <p className="aegis-glass-label text-xs">{t.details.subtitle}</p>
         </div>
 
         <div className="flex items-center gap-2">
@@ -259,7 +294,8 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
           groupedData={groupedProcesses}
           onOpenLocation={(pid) => void handleOpenLocation(pid)}
           onTerminateProcess={(pid, name) => void handleTerminateProcess(pid, name)}
-          onAnalyzeWithAI={onAnalyzeWithAI}
+          onTerminateGroup={(procName, pids) => void handleTerminateGroup(procName, pids)}
+          onRestartProcess={(pid, name) => void handleRestartProcess(pid, name)}
         />
       )}
       {subTab === "network" && (

@@ -1551,7 +1551,21 @@ class AegisBridgeService {
     if (this.state.isTauriRuntime) {
       return await invoke<string>("terminate_process_safe", { pid, name });
     }
-    return `Mode Preview: proses '${name}' (PID ${pid}) disimulasikan dihentikan dengan aman.`;
+    return `Preview Mode: Process '${name}' (PID ${pid}) stopped safely.`;
+  }
+
+  async terminateAppGroup(processName: string, pids: number[]): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("terminate_app_group", { processName, pids });
+    }
+    return `Preview Mode: Stopped group '${processName}' (${pids.length} process(es)).`;
+  }
+
+  async restartProcessSafe(pid: number, name: string): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("restart_process_safe", { pid, name });
+    }
+    return `Preview Mode: Restarted '${name}' cleanly.`;
   }
 
   async toggleStartupApp(id: string, enabled: boolean): Promise<string> {
@@ -2127,7 +2141,7 @@ class AegisBridgeService {
       return await invoke<AppVersionInfo>("get_app_version_info");
     }
     return {
-      currentVersion: "0.9.2",
+      currentVersion: "0.9.3",
       isInstalledBuild: false,
       uninstallerPath: null,
       autoUpdaterConfigured: false,
@@ -2143,15 +2157,15 @@ class AegisBridgeService {
       return await invoke<AppUpdateCheckResult>("check_and_prepare_update");
     }
     return {
-      currentVersion: "0.9.2",
-      latestVersion: "0.9.2",
+      currentVersion: "0.9.3",
+      latestVersion: "0.9.3",
       updateAvailable: false,
       canAutoInstall: false,
       source: "github_api",
       releaseUrl: null,
       downloadUrl: null,
       notes: null,
-      summary: "Preview Mode: You are viewing v0.9.2.",
+      summary: "Preview Mode: You are viewing v0.9.3.",
       checkedAt: nowTimeStr(),
     };
   }

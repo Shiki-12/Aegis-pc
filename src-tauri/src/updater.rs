@@ -451,9 +451,15 @@ pub async fn download_and_install_update(
 
     emit_progress(&app, 100, Some(100), "restarting");
 
+    let wants_admin = crate::privilege::is_current_process_elevated()
+        || crate::preferences::load_preferences().default_admin;
     let app_restart = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(350)).await;
+        if wants_admin && crate::privilege::launch_elevated_instance().is_ok() {
+            app_restart.exit(0);
+            return;
+        }
         app_restart.restart();
     });
 

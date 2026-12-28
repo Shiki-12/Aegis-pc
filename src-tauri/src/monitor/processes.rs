@@ -456,6 +456,168 @@ pub fn terminate_process_safe_impl(pid: u32, name: &str) -> Result<String, Strin
     }
 }
 
+pub fn can_restart_process_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower == "explorer.exe" {
+        return true;
+    }
+    if lower.is_empty() || lower == "aegis-pc.exe" {
+        return false;
+    }
+    !is_protected_process(&lower)
+}
+
+/// Safely terminates all non-protected PIDs belonging to a grouped app.
+pub fn terminate_app_group_impl(process_name: &str, pids: Vec<u32>) -> Result<String, String> {
+    if is_protected_process(process_name) {
+        return Err(crate::i18n::tr_owned(
+            format!("Blocked by Protected Denylist: '{process_name}' is a critical Windows process."),
+            format!("Ditolak oleh Protected Denylist: '{process_name}' adalah Process vital Windows."),
+        ));
+    }
+    let self_pid = std::process::id();
+    let mut sys = System::new().map_err(|e| format!("sysinfo init error: {e}"))?;
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+
+    let targets: Vec<Pid> = if !pids.is_empty() {
+        pids.into_iter().map(Pid::from_u32).collect()
+    } else {
+        let lower = process_name.to_ascii_lowercase();
+        sys.processes()
+            .iter()
+            .filter(|(_, p)| p.name().to_string_lossy().to_ascii_lowercase() == lower)
+            .map(|(p, _)| *p)
+            .collect()
+    };
+
+    let mut closed = 0usize;
+    for target_pid in targets {
+        let u = target_pid.as_u32();
+        if u <= 4 || u == self_pid {
+            continue;
+        }
+        if let Some(proc_info) = sys.process(target_pid) {
+            let actual = proc_info.name().to_string_lossy().into_owned();
+            if is_protected_process(&actual) {
+                continue;
+            }
+            if proc_info.kill() {
+                closed += 1;
+            }
+        }
+    }
+
+    if closed > 0 {
+        Ok(crate::i18n::tr_owned(
+            format!("Closed {closed} process(es) for '{process_name}'."),
+            format!("{closed} Process '{process_name}' berhasil dihentikan."),
+        ))
+    } else {
+        Err(crate::i18n::tr_owned(
+            format!("Could not stop '{process_name}'. Administrator privileges may be required."),
+            format!("Tidak dapat menghentikan '{process_name}'. Mungkin memerlukan hak Administrator."),
+        ))
+    }
+}
+
+/// Safely restarts either Windows Explorer (`explorer.exe`) or any regular user application
+/// by capturing its executable path, closing its active PIDs, and relaunching it cleanly.
+pub fn restart_process_safe_impl(pid: u32, name: &str) -> Result<String, String> {
+    let lower = name.trim().to_ascii_lowercase();
+
+    // Special safe path: Windows Explorer shell restart
+    if lower == "explorer.exe" {
+        let _ = crate::monitor::hidden_command("taskkill")
+            .args(["/F", "/IM", "explorer.exe"])
+            .output();
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        std::process::Command::new("explorer.exe")
+            .spawn()
+            .map_err(|e| format!("Failed to relaunch Windows Explorer: {e}"))?;
+        return Ok(crate::i18n::tr(
+            "Windows Explorer restarted cleanly.",
+            "Windows Explorer berhasil di-restart.",
+        )
+        .to_string());
+    }
+
+    if pid <= 4 {
+        return Err(crate::i18n::tr(
+            "Core Windows system PID cannot be restarted.",
+            "PID inti Windows tidak dapat di-restart.",
+        )
+        .to_string());
+    }
+    if pid == std::process::id() || lower == "aegis-pc.exe" {
+        return Err(crate::i18n::tr(
+            "Use AegisPC Settings or Tray menu to restart AegisPC.",
+            "Gunakan Settings atau menu System Tray untuk me-restart AegisPC.",
+        )
+        .to_string());
+    }
+    if is_protected_process(&lower) {
+        return Err(crate::i18n::tr_owned(
+            format!("'{name}' is protected and cannot be restarted safely."),
+            format!("'{name}' dilindungi dan tidak dapat di-restart dengan aman."),
+        ));
+    }
+
+    let mut sys = System::new().map_err(|e| format!("sysinfo init error: {e}"))?;
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let target_pid = Pid::from_u32(pid);
+    let Some(proc_info) = sys.process(target_pid) else {
+        return Err(crate::i18n::tr_owned(
+            format!("Process '{name}' is no longer running."),
+            format!("Process '{name}' sudah tidak berjalan."),
+        ));
+    };
+
+    let actual_name = proc_info.name().to_string_lossy().into_owned();
+    if !can_restart_process_name(&actual_name) {
+        return Err(crate::i18n::tr_owned(
+            format!("'{actual_name}' cannot be restarted safely."),
+            format!("'{actual_name}' tidak dapat di-restart dengan aman."),
+        ));
+    }
+
+    let Some(exe_path) = proc_info.exe().map(|p| p.to_path_buf()) else {
+        return Err(crate::i18n::tr_owned(
+            format!("Executable path for '{actual_name}' is unavailable."),
+            format!("Lokasi executable untuk '{actual_name}' tidak tersedia."),
+        ));
+    };
+
+    let self_pid = std::process::id();
+    let lower_actual = actual_name.to_ascii_lowercase();
+    let sibling_pids: Vec<Pid> = sys
+        .processes()
+        .iter()
+        .filter(|(p, info)| {
+            let u = p.as_u32();
+            u > 4
+                && u != self_pid
+                && info.name().to_string_lossy().to_ascii_lowercase() == lower_actual
+        })
+        .map(|(p, _)| *p)
+        .collect();
+
+    for sp in sibling_pids {
+        if let Some(p) = sys.process(sp) {
+            let _ = p.kill();
+        }
+    }
+
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    std::process::Command::new(&exe_path)
+        .spawn()
+        .map_err(|e| format!("Failed to relaunch '{actual_name}': {e}"))?;
+
+    Ok(crate::i18n::tr_owned(
+        format!("Restarted '{actual_name}' cleanly."),
+        format!("'{actual_name}' berhasil di-restart."),
+    ))
+}
+
 fn mask_user_path(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if let Some(idx) = lower.find("\\users\\") {
@@ -646,5 +808,10 @@ mod tests {
         assert_eq!(grouped.apps[0].children.len(), 2);
         assert_eq!(grouped.apps[1].app_key, "notepad");
         assert_eq!(grouped.apps[1].severity, "LIGHT");
+
+        assert!(super::can_restart_process_name("explorer.exe"));
+        assert!(super::can_restart_process_name("chrome.exe"));
+        assert!(!super::can_restart_process_name("csrss.exe"));
+        assert!(!super::can_restart_process_name("aegis-pc.exe"));
     }
 }

@@ -58,6 +58,7 @@ interface SettingsViewProps {
   autoCheckUpdates: boolean;
   initialUpdateResult?: AppUpdateCheckResult | null;
   scrollToUpdatesSignal?: number;
+  onOpenUpdateModal?: (res: AppUpdateCheckResult) => void;
   onToggleAutoCheckUpdates: (enabled: boolean) => void;
   onChangeAppearance: (next: Partial<AppearanceSettings>) => void;
   onChangeDaemonSettings: (next: Partial<DaemonSettings>) => void;
@@ -117,6 +118,7 @@ export function SettingsView({
   autoCheckUpdates,
   initialUpdateResult,
   scrollToUpdatesSignal = 0,
+  onOpenUpdateModal,
   onToggleAutoCheckUpdates,
   onChangeAppearance,
   onChangeDaemonSettings,
@@ -136,7 +138,7 @@ export function SettingsView({
   const [perfDiagOpen, setPerfDiagOpen] = useState(false);
   const [perfDiag, setPerfDiag] = useState<PerfDiagnosticsSnapshot | null>(null);
   const [versionInfo, setVersionInfo] = useState<AppVersionInfo>({
-    currentVersion: "0.9.2",
+    currentVersion: "0.9.3",
     isInstalledBuild: false,
     uninstallerPath: null,
     autoUpdaterConfigured: false,
@@ -1168,7 +1170,13 @@ export function SettingsView({
                 <button
                   type="button"
                   disabled={updateInstalling}
-                  onClick={handleInstallUpdate}
+                  onClick={() => {
+                    if (onOpenUpdateModal) {
+                      onOpenUpdateModal(updateResult);
+                    } else {
+                      handleInstallUpdate();
+                    }
+                  }}
                   className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#141416] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50"
                 >
                   <Download className="h-3.5 w-3.5" />

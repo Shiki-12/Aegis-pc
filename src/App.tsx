@@ -10,6 +10,7 @@ import { OnboardingConsentModal } from "./components/OnboardingConsentModal";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { UpdateModal } from "./components/UpdateModal";
 
 const ActionPlanConsole = lazy(() =>
   import("./components/ActionPlanConsole").then((m) => ({ default: m.ActionPlanConsole })),
@@ -130,8 +131,8 @@ function App() {
   const [appPrefs, setAppPrefs] = useState<AppPreferences | null>(null);
   const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(true);
   const [bannerUpdate, setBannerUpdate] = useState<AppUpdateCheckResult | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState<boolean>(false);
   const [settingsUpdateSeed, setSettingsUpdateSeed] = useState<AppUpdateCheckResult | null>(null);
-  const [settingsScrollToUpdates, setSettingsScrollToUpdates] = useState<number>(0);
   const [pillOpen, setPillOpen] = useState<boolean>(false);
   const [pillConfig, setPillConfig] = useState<PillConfig>(() =>
     aegisBridge.getStoredPillConfig(),
@@ -354,7 +355,13 @@ function App() {
       void aegisBridge
         .checkAndPrepareUpdate()
         .then((res) => {
-          if (!cancelled && res.updateAvailable) {
+          const skipped = window.localStorage.getItem("aegis_skipped_update_version");
+          if (
+            !cancelled &&
+            res.updateAvailable &&
+            res.latestVersion &&
+            res.latestVersion !== skipped
+          ) {
             setBannerUpdate(res);
             setSettingsUpdateSeed(res);
           }
@@ -636,9 +643,8 @@ function App() {
         onDismiss={() => setBannerUpdate(null)}
         onUpdateNow={() => {
           setSettingsUpdateSeed(bannerUpdate);
-          setSettingsScrollToUpdates((n) => n + 1);
+          setUpdateModalOpen(true);
           setBannerUpdate(null);
-          setActiveView("settings");
         }}
       />
 
@@ -757,7 +763,10 @@ function App() {
               offlineMode={snapshot.offlineMode}
               autoCheckUpdates={autoCheckUpdates}
               initialUpdateResult={settingsUpdateSeed}
-              scrollToUpdatesSignal={settingsScrollToUpdates}
+              onOpenUpdateModal={(res) => {
+                setSettingsUpdateSeed(res);
+                setUpdateModalOpen(true);
+              }}
               onToggleAutoCheckUpdates={handleToggleAutoCheckUpdates}
               onChangeAppearance={(next) => void aegisBridge.setAppearance(next)}
               onChangeDaemonSettings={(next) => void aegisBridge.updateDaemonSettings(next)}
@@ -808,6 +817,18 @@ function App() {
         notice={adminNotice}
         onDismiss={() => setAdminNotice(null)}
         onOpenFleet={() => setActiveView("fleet")}
+      />
+
+      <UpdateModal
+        open={updateModalOpen}
+        update={settingsUpdateSeed}
+        preferAdminRestart={snapshot.privilege.isAdmin || (appPrefs?.defaultAdmin ?? true)}
+        onClose={() => setUpdateModalOpen(false)}
+        onSkipVersion={(ver) => {
+          window.localStorage.setItem("aegis_skipped_update_version", ver);
+          setUpdateModalOpen(false);
+          setBannerUpdate(null);
+        }}
       />
 
       <CommandPalette

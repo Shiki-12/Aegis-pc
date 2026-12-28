@@ -385,6 +385,8 @@ pub fn run() {
             monitor::get_details_startup_services,
             monitor::open_process_location,
             monitor::terminate_process_safe,
+            monitor::terminate_app_group,
+            monitor::restart_process_safe,
             monitor::toggle_startup_app,
             monitor::control_windows_service,
             monitor::get_grouped_heavy_processes,
