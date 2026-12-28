@@ -131,6 +131,7 @@ function App() {
   const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(true);
   const [bannerUpdate, setBannerUpdate] = useState<AppUpdateCheckResult | null>(null);
   const [settingsUpdateSeed, setSettingsUpdateSeed] = useState<AppUpdateCheckResult | null>(null);
+  const [settingsScrollToUpdates, setSettingsScrollToUpdates] = useState<number>(0);
   const [pillOpen, setPillOpen] = useState<boolean>(false);
   const [pillConfig, setPillConfig] = useState<PillConfig>(() =>
     aegisBridge.getStoredPillConfig(),
@@ -635,6 +636,7 @@ function App() {
         onDismiss={() => setBannerUpdate(null)}
         onUpdateNow={() => {
           setSettingsUpdateSeed(bannerUpdate);
+          setSettingsScrollToUpdates((n) => n + 1);
           setBannerUpdate(null);
           setActiveView("settings");
         }}
@@ -755,6 +757,7 @@ function App() {
               offlineMode={snapshot.offlineMode}
               autoCheckUpdates={autoCheckUpdates}
               initialUpdateResult={settingsUpdateSeed}
+              scrollToUpdatesSignal={settingsScrollToUpdates}
               onToggleAutoCheckUpdates={handleToggleAutoCheckUpdates}
               onChangeAppearance={(next) => void aegisBridge.setAppearance(next)}
               onChangeDaemonSettings={(next) => void aegisBridge.updateDaemonSettings(next)}

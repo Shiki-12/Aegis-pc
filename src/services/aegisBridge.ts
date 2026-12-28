@@ -2127,7 +2127,7 @@ class AegisBridgeService {
       return await invoke<AppVersionInfo>("get_app_version_info");
     }
     return {
-      currentVersion: "0.9.1",
+      currentVersion: "0.9.2",
       isInstalledBuild: false,
       uninstallerPath: null,
       autoUpdaterConfigured: false,
@@ -2143,15 +2143,15 @@ class AegisBridgeService {
       return await invoke<AppUpdateCheckResult>("check_and_prepare_update");
     }
     return {
-      currentVersion: "0.9.1",
-      latestVersion: "0.9.1",
+      currentVersion: "0.9.2",
+      latestVersion: "0.9.2",
       updateAvailable: false,
       canAutoInstall: false,
       source: "github_api",
       releaseUrl: null,
       downloadUrl: null,
       notes: null,
-      summary: "Preview Mode: You are viewing v0.9.1.",
+      summary: "Preview Mode: You are viewing v0.9.2.",
       checkedAt: nowTimeStr(),
     };
   }
