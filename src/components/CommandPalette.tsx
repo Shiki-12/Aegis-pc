@@ -10,6 +10,7 @@ import {
   PictureInPicture2,
   Play,
   Search,
+  Server,
   Settings,
   Smartphone,
   Sun,
@@ -116,6 +117,14 @@ export function CommandPalette({
         keywords: "maintenance cleaner cache temp crash event log driver winget power plan",
         icon: Wrench,
         action: () => onNavigate("maintenance"),
+      },
+      {
+        id: "nav-fleet",
+        label: t.commandPalette.openFleet,
+        section: t.commandPalette.secNav,
+        keywords: "fleet multi pc lan server client hub lab admin watchlist",
+        icon: Server,
+        action: () => onNavigate("fleet"),
       },
       {
         id: "nav-details-processes",

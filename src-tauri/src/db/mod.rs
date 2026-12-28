@@ -152,6 +152,30 @@ fn apply_pragmas_and_migrations(conn: &Connection) -> rusqlite::Result<()> {
             status TEXT NOT NULL DEFAULT 'PENDING',
             FOREIGN KEY (plan_id) REFERENCES action_plans(id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS fleet_nodes (
+            node_id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            ip_address TEXT NOT NULL,
+            os_summary TEXT NOT NULL,
+            hardware_json TEXT NOT NULL DEFAULT '{}',
+            is_admin INTEGER NOT NULL DEFAULT 0,
+            last_seen_at TEXT NOT NULL,
+            last_status TEXT NOT NULL,
+            last_health_score INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS fleet_command_logs (
+            id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            node_name TEXT NOT NULL,
+            action_type TEXT NOT NULL,
+            target_label TEXT NOT NULL,
+            reason TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL,
+            result_message TEXT NOT NULL DEFAULT ''
+        );
         ",
     )
 }
@@ -461,6 +485,92 @@ impl DbState {
             .map_err(|e| format!("Membaca audit_logs gagal: {e}"))?;
 
         Ok(rows.flatten().collect())
+    }
+
+    pub fn upsert_fleet_node(
+        &self,
+        node_id: &str,
+        display_name: &str,
+        ip_address: &str,
+        os_summary: &str,
+        hardware_json: &str,
+        is_admin: bool,
+        last_status: &str,
+        last_health_score: u8,
+    ) -> Result<(), String> {
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Ok(());
+        };
+        conn.execute(
+            "INSERT INTO fleet_nodes (
+                node_id, display_name, ip_address, os_summary, hardware_json,
+                is_admin, last_seen_at, last_status, last_health_score
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            ON CONFLICT(node_id) DO UPDATE SET
+                display_name = excluded.display_name,
+                ip_address = excluded.ip_address,
+                os_summary = excluded.os_summary,
+                hardware_json = excluded.hardware_json,
+                is_admin = excluded.is_admin,
+                last_seen_at = excluded.last_seen_at,
+                last_status = excluded.last_status,
+                last_health_score = excluded.last_health_score",
+            params![
+                node_id,
+                display_name,
+                ip_address,
+                os_summary,
+                hardware_json,
+                i32::from(is_admin),
+                now,
+                last_status,
+                i64::from(last_health_score),
+            ],
+        )
+        .map_err(|e| format!("Failed to upsert fleet_node: {e}"))?;
+        Ok(())
+    }
+
+    pub fn insert_fleet_command_log(
+        &self,
+        id: &str,
+        node_id: &str,
+        node_name: &str,
+        action_type: &str,
+        target_label: &str,
+        reason: &str,
+        status: &str,
+        result_message: &str,
+    ) -> Result<(), String> {
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Ok(());
+        };
+        conn.execute(
+            "INSERT INTO fleet_command_logs (
+                id, created_at, node_id, node_name, action_type,
+                target_label, reason, status, result_message
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            ON CONFLICT(id) DO UPDATE SET
+                status = excluded.status,
+                result_message = excluded.result_message",
+            params![
+                id,
+                now,
+                node_id,
+                node_name,
+                action_type,
+                target_label,
+                sanitize_user_path(reason),
+                status,
+                sanitize_user_path(result_message),
+            ],
+        )
+        .map_err(|e| format!("Failed to insert fleet_command_log: {e}"))?;
+        Ok(())
     }
 }
 

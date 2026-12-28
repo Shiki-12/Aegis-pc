@@ -20,6 +20,7 @@ export type ActiveView =
   | "health"
   | "details"
   | "maintenance"
+  | "fleet"
   | "plan"
   | "trace"
   | "rollback"
@@ -543,6 +544,145 @@ export interface AppUpdateCheckResult {
   downloadUrl?: string | null;
   summary: string;
   checkedAt: string;
+}
+
+export interface StorageDriveProfile {
+  mount: string;
+  model: string;
+  kind: string;
+  totalGb: number;
+  freeGb: number;
+}
+
+export interface HardwareProfile {
+  computerName: string;
+  osName: string;
+  osBuild: string;
+  manufacturer: string;
+  model: string;
+  cpuModel: string;
+  cpuPhysicalCores: number;
+  cpuLogicalCores: number;
+  cpuBaseMhz: number;
+  ramTotalGb: number;
+  ramType: string;
+  ramSpeedMhz?: number | null;
+  ramSummary: string;
+  gpuName: string;
+  gpuVramGb?: number | null;
+  storageDrives: StorageDriveProfile[];
+  localIpv4?: string | null;
+  isAdmin: boolean;
+}
+
+export type FleetRole = "standalone" | "server" | "client";
+
+export interface FleetProcessLite {
+  processName: string;
+  friendlyName: string;
+  pids: number[];
+  processCount: number;
+  totalRamMb: number;
+  totalCpuPercent: number;
+  isProtected: boolean;
+}
+
+export interface FleetNetworkAppLite {
+  friendlyName: string;
+  processName: string;
+  downloadMbps: number;
+  uploadMbps: number;
+  sessionTotalMb: number;
+  pids: number[];
+  isProtected: boolean;
+}
+
+export interface FleetFlag {
+  kind: "GAME" | "SUSPICIOUS" | "CUSTOM" | "BANDWIDTH_HOG" | "HIGH_LOAD" | string;
+  appName: string;
+  processName: string;
+  detail: string;
+  pids: number[];
+}
+
+export interface FleetCommandLog {
+  id: string;
+  createdAt: string;
+  nodeId: string;
+  nodeName: string;
+  actionType: string;
+  targetLabel: string;
+  reason: string;
+  status: string;
+  resultMessage: string;
+}
+
+export interface FleetNodeSnapshot {
+  nodeId: string;
+  displayName: string;
+  ipAddress: string;
+  status: "ONLINE" | "OFFLINE" | string;
+  lastSeenAt: string;
+  secondsSinceSeen: number;
+  healthScore: number;
+  cpuPercent: number;
+  ramPercent: number;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  diskFreeGb: number;
+  diskFreePercent: number;
+  downloadMbps: number;
+  uploadMbps: number;
+  highestTempC?: number | null;
+  uptimeSeconds: number;
+  isAdmin: boolean;
+  hardware: HardwareProfile;
+  topHeavyApps: FleetProcessLite[];
+  topNetworkApps: FleetNetworkAppLite[];
+  activeWindowTitle?: string | null;
+  flags: FleetFlag[];
+  isPreview: boolean;
+}
+
+export interface DiscoveredFleetServer {
+  serverId: string;
+  serverName: string;
+  ip: string;
+  port: number;
+  nodeCount: number;
+}
+
+export interface FleetAdminNotice {
+  id: string;
+  timestamp: string;
+  actionType: string;
+  title: string;
+  message: string;
+  adminName: string;
+  reason: string;
+  success: boolean;
+}
+
+export interface FleetStatusSnapshot {
+  role: FleetRole;
+  serverRunning: boolean;
+  serverId?: string | null;
+  serverName?: string | null;
+  serverIp?: string | null;
+  serverPort: number;
+  joinCode?: string | null;
+  previewMode: boolean;
+  watchlist: string[];
+  nodes: FleetNodeSnapshot[];
+  commandLogs: FleetCommandLog[];
+  clientConnected: boolean;
+  clientServerName?: string | null;
+  clientServerUrl?: string | null;
+  clientDisplayName?: string | null;
+  clientLastHeartbeatAt?: string | null;
+  clientError?: string | null;
+  clientAdminNotices: FleetAdminNotice[];
+  localHardware?: HardwareProfile | null;
 }
 
 export interface TelemetryPoint {

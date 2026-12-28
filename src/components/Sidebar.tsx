@@ -6,6 +6,7 @@ import {
   Cpu,
   History,
   ListChecks,
+  Server,
   Settings,
   ShieldCheck,
   Smartphone,
@@ -48,6 +49,7 @@ export function Sidebar({ activeView, agentState, onSelectView }: SidebarProps) 
     { id: "health", label: t.nav.overview, icon: Activity },
     { id: "details", label: t.nav.details, icon: Cpu },
     { id: "maintenance", label: t.nav.maintenance, icon: Wrench },
+    { id: "fleet", label: t.nav.fleet, icon: Server },
     {
       id: "plan",
       label: t.nav.actionPlan,

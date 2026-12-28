@@ -7,6 +7,8 @@ import { AgentActivityPill } from "./components/AgentActivityPill";
 import { CommandPalette } from "./components/CommandPalette";
 import { DetailsView } from "./components/DetailsView";
 import { ExecutionTrace } from "./components/ExecutionTrace";
+import { FleetView } from "./components/FleetView";
+import { AdminActionNoticeToast } from "./components/fleet/AdminActionNoticeToast";
 import { HealthDashboard } from "./components/HealthDashboard";
 import { MaintenanceView } from "./components/MaintenanceView";
 import { OnboardingConsentModal } from "./components/OnboardingConsentModal";
@@ -22,6 +24,8 @@ import type {
   AutoStartStatus,
   DetailsSubTab,
   DiagnosticTriggerContext,
+  FleetAdminNotice,
+  FleetStatusSnapshot,
   MaintenanceSubTab,
   PillConfig,
   ProactiveAlertPayload,
@@ -62,6 +66,28 @@ const INITIAL_REMOTE_STATUS: RemoteMonitorStatus = {
   recentActions: [],
 };
 
+const INITIAL_FLEET_STATUS: FleetStatusSnapshot = {
+  role: "standalone",
+  serverRunning: false,
+  serverId: null,
+  serverName: null,
+  serverIp: null,
+  serverPort: 19430,
+  joinCode: null,
+  previewMode: false,
+  watchlist: [],
+  nodes: [],
+  commandLogs: [],
+  clientConnected: false,
+  clientServerName: null,
+  clientServerUrl: null,
+  clientDisplayName: null,
+  clientLastHeartbeatAt: null,
+  clientError: null,
+  clientAdminNotices: [],
+  localHardware: null,
+};
+
 function App() {
   const [snapshot, setSnapshot] = useState<AegisStoreSnapshot>(() => aegisBridge.getSnapshot());
   const [activeView, setActiveView] = useState<ActiveView>("health");
@@ -69,6 +95,8 @@ function App() {
   const [maintenanceSubTab, setMaintenanceSubTab] = useState<MaintenanceSubTab>("cleaner");
   const [dbRollbackSessions, setDbRollbackSessions] = useState<RollbackSession[]>([]);
   const [remoteStatus, setRemoteStatus] = useState<RemoteMonitorStatus>(INITIAL_REMOTE_STATUS);
+  const [fleetStatus, setFleetStatus] = useState<FleetStatusSnapshot>(INITIAL_FLEET_STATUS);
+  const [adminNotice, setAdminNotice] = useState<FleetAdminNotice | null>(null);
   const [autostartStatus, setAutostartStatus] =
     useState<AutoStartStatus>(INITIAL_AUTOSTART_STATUS);
   const [onboardingOpen, setOnboardingOpen] = useState<boolean>(false);
@@ -99,6 +127,11 @@ function App() {
     void aegisBridge
       .getRemoteMonitorStatus()
       .then((st) => setRemoteStatus(st))
+      .catch(() => {});
+
+    void aegisBridge
+      .getFleetStatus()
+      .then((st) => setFleetStatus(st))
       .catch(() => {});
 
     void aegisBridge.getPillStatus().then(setPillOpen);
@@ -164,6 +197,16 @@ function App() {
           }),
         );
         pillUnlisteners.push(
+          await listen<FleetAdminNotice>("aegis://fleet-admin-notice", (ev) => {
+            if (!ev.payload) return;
+            setAdminNotice(ev.payload);
+            setFleetStatus((prev) => ({
+              ...prev,
+              clientAdminNotices: [ev.payload, ...prev.clientAdminNotices].slice(0, 30),
+            }));
+          }),
+        );
+        pillUnlisteners.push(
           await listen<{ tab: string; subTab?: string | null }>(
             "aegis://navigate-tab",
             (ev) => {
@@ -195,6 +238,7 @@ function App() {
                 setActiveView("maintenance");
               } else if (
                 tab === "health" ||
+                tab === "fleet" ||
                 tab === "plan" ||
                 tab === "trace" ||
                 tab === "rollback" ||
@@ -286,6 +330,31 @@ function App() {
       window.clearInterval(timer);
     };
   }, [activeView, remoteStatus.running]);
+
+  // Zero-idle-overhead poll ONLY while Fleet role is active or user is viewing Fleet tab
+  useEffect(() => {
+    if (fleetStatus.role === "standalone" && activeView !== "fleet") return;
+    let cancelled = false;
+    let inFlight = false;
+    const poll = () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      void aegisBridge
+        .getFleetStatus()
+        .then((st) => {
+          if (!cancelled) setFleetStatus(st);
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    const timer = window.setInterval(poll, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeView, fleetStatus.role]);
 
   const loadDbRollbacks = () => {
     if (!snapshot.isTauriRuntime) return;
@@ -536,6 +605,10 @@ function App() {
             />
           )}
 
+          {activeView === "fleet" && (
+            <FleetView status={fleetStatus} onStatusChange={setFleetStatus} />
+          )}
+
           {activeView === "plan" && (
             <ActionPlanConsole
               agentState={snapshot.agentState}
@@ -627,6 +700,12 @@ function App() {
         open={tosViewOnlyOpen}
         viewOnly
         onClose={() => setTosViewOnlyOpen(false)}
+      />
+
+      <AdminActionNoticeToast
+        notice={adminNotice}
+        onDismiss={() => setAdminNotice(null)}
+        onOpenFleet={() => setActiveView("fleet")}
       />
 
       <CommandPalette

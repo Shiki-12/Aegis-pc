@@ -1,6 +1,6 @@
 # AegisPC — Autonomous Windows Self-Healing & Performance Agent
 
-> **Versi:** `v0.4.0` (Frontend & Non-AI Core Milestone) | **Platform:** Windows 10/11 (64-bit) | **Runtime:** Tauri v2 (`com.aegispc.app`) | **AI Engine:** Xkiro API (`qwen/qwen3.8-max:free`)  
+> **Versi:** `v0.7.0` (Fleet Monitor & Full Monitoring Milestone) | **Platform:** Windows 10/11 (64-bit) | **Runtime:** Tauri v2 (`com.aegispc.app`) | **AI Engine:** Xkiro API (`qwen/qwen3.8-max:free`)  
 > **Kompetisi:** Software Development — GDG on Campus IPB University (*Agentic Era: Human-AI Collaboration in the Digital Economy*)
 
 ![AegisPC Desktop Glassmorphism UI](public/demo_view.png)
@@ -25,7 +25,7 @@ Ketika laptop Windows tiba-tiba melambat ekstrem (*RAM/CPU bottleneck*), ruang p
 
 ---
 
-## 3. Daftar Fitur Lengkap (v0.4.0)
+## 3. Daftar Fitur Lengkap (v0.7.0)
 
 ### A. Pemantauan & Pengganti Task Manager Cerdas
 - **Overview Dashboard (`HealthDashboard.tsx`):** Skor Kesehatan PC (`0–100`), metrik `CPU` / `RAM` (klik untuk **Process Inspector**) / `Disk C:`, kurva *Live Telemetry*, cincin *System Hygiene*, widget dual-tab **Paling Berat | Sedot Internet** + tombol **`Focus Boost`** (`EmptyWorkingSet`), 3 pemicu gejala cepat, dan *Recent Sessions*.
@@ -53,16 +53,24 @@ Dibangun dengan `rusqlite` (`bundled`, tanpa DLL eksternal), mode **WAL**, dan `
 - `rollback_sessions` — Riwayat permanen pembersihan, update `winget`, perubahan Power Plan (beserta snapshot GUID), dan Restore Point.
 - `audit_logs` — Log *append-only* seluruh eksekusi tool Tier-1/Tier-2 dengan path pengguna tersanitasi.
 - `action_plans` & `plan_items` — Skema terstruktur siap pakai untuk alur eksekusi AI Core.
+- `fleet_nodes` & `fleet_command_logs` — Registrasi PC LAN Fleet Monitor serta riwayat perintah Admin.
 
-### D. Remote Phone Monitoring & Safe Remote Control (`RemoteMonitorView.tsx`)
+### D. Fleet Monitor — Multi-PC LAN Monitoring & Admin Control (`FleetView.tsx`)
+- **Exclusive Role Lock (`Standalone` | `Server` | `Client`):** 1 binary `.exe` yang sama dapat menjadi Hub Server atau Client (ditegakkan di Rust & UI; 0 overhead jaringan saat `Standalone`).
+- **Client-Push + UDP LAN Discovery:** Hanya **1 PC Server** membuka TCP `19430` (auto-fallback `19430–19439`) dan mengirim UDP Beacon `19431` tanpa menyiarkan **Join Code 6-digit**. PC Client cukup melakukan koneksi keluar (tanpa perlu buka firewall masuk).
+- **Hardware Specs Profiler (`hardware.rs`):** Membaca & meng-cache profil hardware lengkap per PC (model/vendor, OS/build, CPU, RAM type/speed, GPU, storage drives, IPv4 LAN, status Admin).
+- **Watchlist, Flagging & Safe Remote Control:** Penandaan otomatis `GAME`, `SUSPICIOUS`, custom keyword, `BANDWIDTH_HOG`, dan `HIGH_LOAD`, plus tindakan Admin (*End App* ber-denylist, *Focus Boost*, *Flush DNS*, *Clean Temp*, *Power Plan*, *Lock PC*, & *Send Notice*) dengan **notifikasi ganda** di Client (Windows Toast + in-app glass toast).
+- **12-PC Preview Mode:** Simulasi langsung `PC-STUDIO-01` s.d. `PC-STUDIO-12` untuk uji tampilan & demo tanpa butuh 12 perangkat fisik.
+
+### E. Remote Phone Monitoring & Safe Remote Control (`RemoteMonitorView.tsx`)
 - Server HTTP + SSE `axum` lokal (**OFF secara default**, 0 overhead saat mati) dengan UI web responsif 12-kolom (`mobile_ui.html`) untuk HP, Tablet, dan Laptop.
 - Pairing via **QR Code SVG offline** dan **6-digit PIN** + sesi **HttpOnly cookie** (query `?token=` otomatis dibersihkan dari address bar lewat redirect `302`).
 - Dukungan **Cloudflare Quick Tunnel** (`cloudflared`) opsional untuk akses jarak jauh.
 - Toggle izin opt-in **Remote Control** (*Matikan App* ber-denylist, *Focus Boost*, *Flush DNS*, *Power Plan*, *Kunci Layar PC*, dan *Deep Audit*) dengan log audit real-time.
 
-### E. Dwibahasa (`EN` / `ID`), Kontrol Sistem & Installer v0.4.0
+### F. Dwibahasa (`EN` / `ID`), Kontrol Sistem & Installer v0.7.0
 - **Full Bilingual i18n (`EN` American English Default & `ID` Natural Tech Indonesian):**
-  - Arsitektur i18n *type-safe* di `src/i18n/` (`337` key terverifikasi `node scripts/verify-i18n.mjs`) + backend runtime `src-tauri/src/i18n.rs`.
+  - Arsitektur i18n *type-safe* di `src/i18n/` (`426` key terverifikasi `node scripts/verify-i18n.mjs`) + backend runtime `src-tauri/src/i18n.rs`.
   - Switch bahasa langsung (**Settings → Language / Bahasa**, modal First-Run `EN | ID`, dan tombol `EN | ID` di Remote Web Dashboard) yang menyinkronkan **Main Window**, **Floating Pill HUD**, **System Tray menu & tooltip**, **Proactive Toast Notifications**, serta **translator Maintenance**.
   - Installer NSIS, Custom Interactive Uninstaller, *Terms of Service*, dan *Privacy Policy* (`src-tauri/LICENSE-TOS.txt` & `src-tauri/nsis/hooks.nsh`) seluruhnya **100% American English (`en-US`)**.
 - **First-Run TOS & Privacy Gate + Default Always-Admin Fallback:** Modal persetujuan 1 kali (`preferences.json` lintas sesi Standard/Admin) dengan opsi auto-elevasi Administrator dan fallback aman ke Standard Mode bila UAC ditolak.
@@ -103,7 +111,7 @@ Dibangun dengan `rusqlite` (`bundled`, tanpa DLL eksternal), mode **WAL**, dan `
 | **Local Storage** | SQLite (`rusqlite` `bundled`, WAL mode) di `%APPDATA%\AegisPC\aegis.db` & preferensi lintas privilege di `preferences.json` |
 | **Frontend UI** | React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons, QR Code SVG, Custom Responsive SVG Charts |
 | **AI Reasoning** | Xkiro API (`https://api.xkiro.com/v1/chat/completions`, model `qwen/qwen3.8-max:free`) via HTTPS (`reqwest` + `rustls`) |
-| **Packaging** | NSIS (`AegisPC_0.4.0_x64-setup.exe`, custom `hooks.nsh` + 24-bit Aurora BMP) & WiX MSI (`AegisPC_0.4.0_x64_en-US.msi`) |
+| **Packaging** | NSIS (`AegisPC_0.7.0_x64-setup.exe`, custom `hooks.nsh` + 24-bit Aurora BMP) & WiX MSI (`AegisPC_0.7.0_x64_en-US.msi`) |
 
 ---
 
@@ -180,9 +188,9 @@ aegis-pc/
 ## 7. Instalasi & Pengembangan Lokal
 
 ### Untuk Pengguna Akhir (Releases)
-Unduh installer terbaru dari halaman **GitHub Releases** (`v0.4.0`):
-- **`AegisPC_0.4.0_x64-setup.exe`** (*Direkomendasikan* — tema Dark Aurora, Smart Update, & Custom Interactive Uninstaller `en-US`)
-- **`AegisPC_0.4.0_x64_en-US.msi`** (Windows Installer standar untuk deployment / organisasi)
+Unduh installer terbaru dari halaman **GitHub Releases** (`v0.7.0`):
+- **`AegisPC_0.7.0_x64-setup.exe`** (*Direkomendasikan* — tema Dark Aurora, Smart Update, & Custom Interactive Uninstaller `en-US`)
+- **`AegisPC_0.7.0_x64_en-US.msi`** (Windows Installer standar untuk deployment / organisasi)
 
 ### Untuk Pengembang
 1. **Prasyarat:** Windows 10/11 (64-bit), Node.js LTS, Rust (`stable-x86_64-pc-windows-msvc`), Visual Studio C++ Build Tools, dan Microsoft Edge WebView2 Runtime.
@@ -222,7 +230,7 @@ Unduh installer terbaru dari halaman **GitHub Releases** (`v0.4.0`):
 ## 9. Roadmap, Dokumentasi & Lisensi
 
 - **Minggu 1 (15 – 21 Des 2026):** Fondasi Tauri v2 Glassmorphism Shell, *real telemetry daemon*, System Tray lifecycle, & UI inti. *(Selesai)*
-- **Minggu 2 (22 – 28 Des 2026):** *System Monitor*, *Floating Pill HUD*, *Remote Monitor/Control*, **SQLite (`aegis.db`)**, **5 Fitur Maintenance Non-AI**, **Proactive Alerts**, **Full Bilingual i18n (`EN`/`ID`)**, dan **Installer v0.4.0 (NSIS Aurora + MSI)** — *Frontend & Non-AI Core locked*. *(Selesai)*
+- **Minggu 2 (22 – 28 Des 2026):** *System Monitor*, *Floating Pill HUD*, *Remote Monitor/Control*, **Fleet Monitor (Multi-PC LAN)**, **SQLite (`aegis.db`)**, **5 Fitur Maintenance Non-AI**, **Proactive Alerts**, **Full Bilingual i18n (`EN`/`ID`)**, dan **Installer v0.7.0 (NSIS Aurora + MSI)**. *(Selesai)*
 - **Minggu 3 & Submit (29 Des 2026 – 6 Jan 2027):** Integrasi akhir **Xkiro AI Tool Calling (`qwen/qwen3.8-max:free`)**, bugfix & *end-to-end testing* di perangkat bersih, Video Demo, Poster, dan Proposal Teknis.
 - **Dokumentasi:** [docs/PRD.md](docs/PRD.md) | [docs/architecture.md](docs/architecture.md) | [docs/database-schema.md](docs/database-schema.md)
 - **Lisensi:** MIT License — rincian TOS & Kebijakan Privasi tersedia di [src-tauri/LICENSE-TOS.txt](src-tauri/LICENSE-TOS.txt). Disiapkan untuk kompetisi Software Development GDG on Campus IPB University.

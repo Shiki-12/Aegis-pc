@@ -14,6 +14,29 @@ fn default_language() -> String {
     "en".to_string()
 }
 
+fn default_fleet_watchlist() -> Vec<String> {
+    vec![
+        "valorant".to_string(),
+        "riotclient".to_string(),
+        "steam".to_string(),
+        "roblox".to_string(),
+        "minecraft".to_string(),
+        "genshin".to_string(),
+        "dota2".to_string(),
+        "cs2".to_string(),
+        "epicgames".to_string(),
+        "gta".to_string(),
+        "pubg".to_string(),
+        "fortnite".to_string(),
+        "leagueclient".to_string(),
+        "bluestacks".to_string(),
+        "ldplayer".to_string(),
+        "qbittorrent".to_string(),
+        "utorrent".to_string(),
+        "cheatengine".to_string(),
+    ]
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppPreferences {
@@ -24,6 +47,8 @@ pub struct AppPreferences {
     pub start_minimized: bool,
     #[serde(default = "default_language")]
     pub language: String,
+    #[serde(default = "default_fleet_watchlist")]
+    pub fleet_watchlist: Vec<String>,
 }
 
 impl Default for AppPreferences {
@@ -35,6 +60,7 @@ impl Default for AppPreferences {
             auto_start_requested: true,
             start_minimized: true,
             language: default_language(),
+            fleet_watchlist: default_fleet_watchlist(),
         }
     }
 }
@@ -167,6 +193,7 @@ mod tests {
             auto_start_requested: true,
             start_minimized: true,
             language: "id".to_string(),
+            fleet_watchlist: vec!["roblox".to_string(), "steam".to_string()],
         };
         save_preferences_to_path(&file, &custom).expect("should write preferences.json");
         let loaded = load_preferences_from_path(&file);

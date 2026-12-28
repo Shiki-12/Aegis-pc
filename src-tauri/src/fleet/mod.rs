@@ -1,0 +1,1096 @@
+//! AegisPC Fleet Monitor (`src-tauri/src/fleet/`)
+//! Single-binary Server-Client LAN monitoring & safe Admin control engine.
+//! - Exclusive role lock: `Standalone` | `Server` | `Client`
+//! - Client-push HTTP heartbeat (no inbound firewall ports needed on client PCs)
+//! - UDP LAN Auto-Discovery Beacon (port 19431, never broadcasts Join Code)
+//! - Server Watchlist rule engine (GAME / SUSPICIOUS / CUSTOM / BANDWIDTH_HOG)
+//! - Client enforces Protected Process Denylist + dual notification (Windows Toast + UI event)
+
+pub mod client;
+pub mod server;
+
+use crate::db::DbState;
+use crate::i18n::{tr, tr_owned};
+use crate::monitor::hardware::{get_hardware_profile_cached, HardwareProfile, StorageDriveProfile};
+use crate::preferences::{load_preferences, save_preferences};
+use crate::tools::denylist::is_protected_process;
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::time::Instant;
+use tauri::{AppHandle, State};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+pub const DEFAULT_FLEET_HTTP_PORT: u16 = 19430;
+pub const DEFAULT_FLEET_UDP_PORT: u16 = 19431;
+pub const FLEET_BEACON_MAGIC: &str = "AEGIS_FLEET_V1";
+pub const NODE_STALE_TIMEOUT_SECS: u64 = 10;
+pub const EVENT_FLEET_ADMIN_NOTICE: &str = "aegis://fleet-admin-notice";
+const MAX_COMMAND_LOGS: usize = 120;
+const MAX_ADMIN_NOTICES: usize = 40;
+
+pub const GAME_KEYWORDS: &[&str] = &[
+    "valorant",
+    "riotclient",
+    "steam",
+    "roblox",
+    "minecraft",
+    "genshin",
+    "dota2",
+    "cs2",
+    "epicgames",
+    "gta",
+    "pubg",
+    "fortnite",
+    "leagueclient",
+    "bluestacks",
+    "ldplayer",
+];
+
+pub const SUSPICIOUS_KEYWORDS: &[&str] = &[
+    "torrent",
+    "qbittorrent",
+    "utorrent",
+    "cheatengine",
+    "ngrok",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FleetRole {
+    Standalone,
+    Server,
+    Client,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetProcessLite {
+    pub process_name: String,
+    pub friendly_name: String,
+    pub pids: Vec<u32>,
+    pub process_count: usize,
+    pub total_ram_mb: f64,
+    pub total_cpu_percent: f32,
+    pub is_protected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetNetworkAppLite {
+    pub friendly_name: String,
+    pub process_name: String,
+    pub download_mbps: f64,
+    pub upload_mbps: f64,
+    pub session_total_mb: f64,
+    pub pids: Vec<u32>,
+    pub is_protected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetFlag {
+    pub kind: String, // "GAME" | "SUSPICIOUS" | "CUSTOM" | "BANDWIDTH_HOG" | "HIGH_LOAD"
+    pub app_name: String,
+    pub process_name: String,
+    pub detail: String,
+    pub pids: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetCommand {
+    pub id: String,
+    pub action_type: String, // terminate_app | focus_boost | flush_dns | clean_temp_safe | set_power_profile | lock_pc | send_notice
+    pub target_node_id: String,
+    pub process_name: Option<String>,
+    pub friendly_name: Option<String>,
+    pub pids: Vec<u32>,
+    pub reason: String,
+    pub admin_name: String,
+    pub title: Option<String>,
+    pub message: Option<String>,
+    pub power_mode: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetActionResult {
+    pub command_id: String,
+    pub action_type: String,
+    pub success: bool,
+    pub message: String,
+    pub target_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetCommandLog {
+    pub id: String,
+    pub created_at: String,
+    pub node_id: String,
+    pub node_name: String,
+    pub action_type: String,
+    pub target_label: String,
+    pub reason: String,
+    pub status: String, // "QUEUED" | "DONE" | "FAILED" | "REJECTED"
+    pub result_message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetNodeSnapshot {
+    pub node_id: String,
+    pub display_name: String,
+    pub ip_address: String,
+    pub status: String, // "ONLINE" | "OFFLINE"
+    pub last_seen_at: String,
+    pub seconds_since_seen: u64,
+    pub health_score: u8,
+    pub cpu_percent: u8,
+    pub ram_percent: u8,
+    pub ram_used_gb: f64,
+    pub ram_total_gb: f64,
+    pub disk_free_gb: f64,
+    pub disk_free_percent: u8,
+    pub download_mbps: f64,
+    pub upload_mbps: f64,
+    pub highest_temp_c: Option<f32>,
+    pub uptime_seconds: u64,
+    pub is_admin: bool,
+    pub hardware: HardwareProfile,
+    pub top_heavy_apps: Vec<FleetProcessLite>,
+    pub top_network_apps: Vec<FleetNetworkAppLite>,
+    pub active_window_title: Option<String>,
+    pub flags: Vec<FleetFlag>,
+    pub is_preview: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredFleetServer {
+    pub server_id: String,
+    pub server_name: String,
+    pub ip: String,
+    pub port: u16,
+    pub node_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetAdminNotice {
+    pub id: String,
+    pub timestamp: String,
+    pub action_type: String,
+    pub title: String,
+    pub message: String,
+    pub admin_name: String,
+    pub reason: String,
+    pub success: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetStatusSnapshot {
+    pub role: FleetRole,
+    pub server_running: bool,
+    pub server_id: Option<String>,
+    pub server_name: Option<String>,
+    pub server_ip: Option<String>,
+    pub server_port: u16,
+    pub join_code: Option<String>,
+    pub preview_mode: bool,
+    pub watchlist: Vec<String>,
+    pub nodes: Vec<FleetNodeSnapshot>,
+    pub command_logs: Vec<FleetCommandLog>,
+    pub client_connected: bool,
+    pub client_server_name: Option<String>,
+    pub client_server_url: Option<String>,
+    pub client_display_name: Option<String>,
+    pub client_last_heartbeat_at: Option<String>,
+    pub client_error: Option<String>,
+    pub client_admin_notices: Vec<FleetAdminNotice>,
+    pub local_hardware: Option<HardwareProfile>,
+}
+
+pub(crate) struct RegisteredNode {
+    pub token: String,
+    pub snapshot: FleetNodeSnapshot,
+    pub last_seen_instant: Instant,
+    pub pending_commands: VecDeque<FleetCommand>,
+}
+
+pub(crate) struct ServerRuntime {
+    pub server_id: String,
+    pub server_name: String,
+    pub server_ip: String,
+    pub port: u16,
+    pub join_code: String,
+    pub nodes: HashMap<String, RegisteredNode>,
+    pub shutdown_tx: Option<oneshot::Sender<()>>,
+    pub beacon_stop: Arc<AtomicBool>,
+}
+
+pub(crate) struct ClientRuntime {
+    pub server_url: String,
+    pub server_name: String,
+    pub client_id: String,
+    pub display_name: String,
+    pub client_token: String,
+    pub stop_flag: Arc<AtomicBool>,
+    pub last_heartbeat_at: Option<String>,
+    pub last_error: Option<String>,
+    pub connected: bool,
+}
+
+pub(crate) struct FleetInner {
+    pub role: FleetRole,
+    pub server: Option<ServerRuntime>,
+    pub client: Option<ClientRuntime>,
+    pub preview_mode: bool,
+    pub preview_nodes: Vec<FleetNodeSnapshot>,
+    pub watchlist: Vec<String>,
+    pub command_logs: VecDeque<FleetCommandLog>,
+    pub client_admin_notices: VecDeque<FleetAdminNotice>,
+}
+
+#[derive(Clone)]
+pub struct FleetState {
+    pub(crate) inner: Arc<Mutex<FleetInner>>,
+}
+
+impl Default for FleetState {
+    fn default() -> Self {
+        let prefs = load_preferences();
+        Self {
+            inner: Arc::new(Mutex::new(FleetInner {
+                role: FleetRole::Standalone,
+                server: None,
+                client: None,
+                preview_mode: false,
+                preview_nodes: Vec::new(),
+                watchlist: prefs.fleet_watchlist,
+                command_logs: VecDeque::with_capacity(MAX_COMMAND_LOGS),
+                client_admin_notices: VecDeque::with_capacity(MAX_ADMIN_NOTICES),
+            })),
+        }
+    }
+}
+
+pub fn generate_join_code() -> String {
+    let n = (Uuid::new_v4().as_u128() % 900_000) + 100_000;
+    format!("{n:06}")
+}
+
+pub fn normalize_join_code(raw: &str) -> String {
+    raw.chars().filter(|c| c.is_ascii_digit()).collect()
+}
+
+pub fn validate_join_code(expected: &str, provided: &str) -> bool {
+    let exp = normalize_join_code(expected);
+    let got = normalize_join_code(provided);
+    exp.len() == 6 && exp == got
+}
+
+/// Mutual exclusion lock check before starting Fleet Server.
+pub fn ensure_can_start_server(role: FleetRole) -> Result<(), String> {
+    if role == FleetRole::Client {
+        return Err(tr(
+            "Disconnect from Fleet Server first before starting Server mode.",
+            "Putuskan koneksi dari Fleet Server terlebih dahulu sebelum memulai mode Server.",
+        )
+        .to_string());
+    }
+    Ok(())
+}
+
+/// Mutual exclusion lock check before connecting as Fleet Client.
+pub fn ensure_can_connect_client(role: FleetRole) -> Result<(), String> {
+    if role == FleetRole::Server {
+        return Err(tr(
+            "Stop Fleet Server first before connecting as Client.",
+            "Hentikan Fleet Server terlebih dahulu sebelum terhubung sebagai Client.",
+        )
+        .to_string());
+    }
+    Ok(())
+}
+
+pub fn is_node_stale(elapsed_secs: u64) -> bool {
+    elapsed_secs > NODE_STALE_TIMEOUT_SECS
+}
+
+/// Rule-based non-AI watchdog flagging games, suspicious/custom keywords, bandwidth hogs, and high load.
+pub fn analyze_node_flags(
+    heavy_apps: &[FleetProcessLite],
+    net_apps: &[FleetNetworkAppLite],
+    ram_percent: u8,
+    watchlist: &[String],
+) -> Vec<FleetFlag> {
+    let mut flags: Vec<FleetFlag> = Vec::new();
+    let mut seen_keys = std::collections::HashSet::new();
+
+    for app in heavy_apps {
+        let haystack = format!(
+            "{} {}",
+            app.process_name.to_ascii_lowercase(),
+            app.friendly_name.to_ascii_lowercase()
+        );
+
+        let is_game = GAME_KEYWORDS.iter().any(|kw| haystack.contains(kw));
+        let is_susp = SUSPICIOUS_KEYWORDS.iter().any(|kw| haystack.contains(kw));
+        let custom_match = watchlist
+            .iter()
+            .map(|w| w.trim().to_ascii_lowercase())
+            .find(|w| !w.is_empty() && haystack.contains(w));
+
+        if is_game {
+            let key = format!("GAME:{}", app.process_name.to_ascii_lowercase());
+            if seen_keys.insert(key) {
+                flags.push(FleetFlag {
+                    kind: "GAME".to_string(),
+                    app_name: app.friendly_name.clone(),
+                    process_name: app.process_name.clone(),
+                    detail: format!("Game • {:.0} MB", app.total_ram_mb),
+                    pids: app.pids.clone(),
+                });
+            }
+        } else if is_susp || custom_match.is_some() {
+            let kind = if is_susp { "SUSPICIOUS" } else { "CUSTOM" };
+            let key = format!("{kind}:{}", app.process_name.to_ascii_lowercase());
+            if seen_keys.insert(key) {
+                flags.push(FleetFlag {
+                    kind: kind.to_string(),
+                    app_name: app.friendly_name.clone(),
+                    process_name: app.process_name.clone(),
+                    detail: format!("{:.0} MB • {:.0}% CPU", app.total_ram_mb, app.total_cpu_percent),
+                    pids: app.pids.clone(),
+                });
+            }
+        } else if app.total_cpu_percent >= 65.0 && !app.is_protected {
+            let key = format!("CPU:{}", app.process_name.to_ascii_lowercase());
+            if seen_keys.insert(key) {
+                flags.push(FleetFlag {
+                    kind: "HIGH_LOAD".to_string(),
+                    app_name: app.friendly_name.clone(),
+                    process_name: app.process_name.clone(),
+                    detail: format!("CPU {:.0}%", app.total_cpu_percent),
+                    pids: app.pids.clone(),
+                });
+            }
+        }
+    }
+
+    for net in net_apps {
+        let total = net.download_mbps + net.upload_mbps;
+        if total >= 15.0 {
+            let key = format!("NET:{}", net.process_name.to_ascii_lowercase());
+            if seen_keys.insert(key) {
+                flags.push(FleetFlag {
+                    kind: "BANDWIDTH_HOG".to_string(),
+                    app_name: net.friendly_name.clone(),
+                    process_name: net.process_name.clone(),
+                    detail: format!("↓ {:.1} Mbps", net.download_mbps),
+                    pids: net.pids.clone(),
+                });
+            }
+        }
+    }
+
+    if ram_percent >= 88 {
+        flags.push(FleetFlag {
+            kind: "HIGH_LOAD".to_string(),
+            app_name: "RAM".to_string(),
+            process_name: String::new(),
+            detail: format!("RAM {ram_percent}%"),
+            pids: Vec::new(),
+        });
+    }
+
+    flags
+}
+
+/// Validates a remote terminate command strictly on the Client side.
+pub fn validate_remote_terminate(
+    process_name: &str,
+    pids: &[u32],
+    self_pid: u32,
+) -> Result<(), String> {
+    if is_protected_process(process_name) {
+        return Err(tr(
+            "Protected Windows system process cannot be terminated remotely.",
+            "Process vital Windows dilindungi dan tidak dapat dihentikan dari jarak jauh.",
+        )
+        .to_string());
+    }
+    if pids.iter().any(|&p| p <= 4 || p == self_pid) && pids.len() == 1 {
+        return Err(tr(
+            "System or AegisPC process PID is protected.",
+            "PID sistem atau AegisPC dilindungi.",
+        )
+        .to_string());
+    }
+    Ok(())
+}
+
+/// Generates 12 realistic virtual studio/lab nodes for testing & judge preview.
+pub fn build_preview_nodes(watchlist: &[String]) -> Vec<FleetNodeSnapshot> {
+    let specs: Vec<(&str, &str, &str, u8, u8, f64, f64, f64, &str, &str, f64, f64)> = vec![
+        ("PC-STUDIO-01", "192.168.10.11", "i7-13700K • 32 GB • RTX 4070", 28, 54, 17.3, 32.0, 210.0, "Adobe Premiere Pro", "Adobe Premiere Pro.exe", 4.2, 0.8),
+        ("PC-STUDIO-02", "192.168.10.12", "i5-12400 • 16 GB • RTX 3060", 42, 68, 10.9, 16.0, 118.0, "Figma Desktop", "Figma.exe", 2.1, 0.4),
+        ("PC-STUDIO-03", "192.168.10.13", "Ryzen 5 5600 • 16 GB • RX 6600", 63, 74, 11.8, 16.0, 94.0, "Roblox", "RobloxPlayerBeta.exe", 6.8, 1.1),
+        ("PC-STUDIO-04", "192.168.10.14", "i5-12400 • 16 GB • RTX 3060", 35, 91, 14.6, 16.0, 62.0, "Google Chrome", "chrome.exe", 3.4, 0.5),
+        ("PC-STUDIO-05", "192.168.10.15", "i3-12100 • 8 GB • Intel UHD 730", 19, 49, 3.9, 8.0, 88.0, "Visual Studio Code", "Code.exe", 1.2, 0.3),
+        ("PC-STUDIO-06", "192.168.10.16", "Ryzen 7 5800X • 32 GB • RTX 3070", 51, 61, 19.5, 32.0, 340.0, "Blender", "blender.exe", 0.9, 0.2),
+        ("PC-STUDIO-07", "192.168.10.17", "i5-11400 • 16 GB • GTX 1660", 24, 52, 8.3, 16.0, 144.0, "Steam", "steam.exe", 38.4, 1.8),
+        ("PC-STUDIO-08", "192.168.10.18", "i3-10100 • 8 GB • Intel UHD 630", 14, 45, 3.6, 8.0, 75.0, "Microsoft Edge", "msedge.exe", 1.7, 0.4),
+        ("PC-STUDIO-09", "192.168.10.19", "i5-13400 • 16 GB • RTX 3050", 31, 58, 9.3, 16.0, 160.0, "Discord", "Discord.exe", 2.9, 1.4),
+        ("PC-STUDIO-10", "192.168.10.20", "Ryzen 5 4600G • 16 GB • Radeon", 22, 41, 6.6, 16.0, 130.0, "Obsidian", "Obsidian.exe", 0.5, 0.1),
+        ("PC-STUDIO-11", "192.168.10.21", "i5-12400 • 16 GB • RTX 3060", 72, 79, 12.6, 16.0, 48.0, "qBittorrent", "qbittorrent.exe", 19.2, 8.4),
+        ("PC-STUDIO-12", "192.168.10.22", "i3-12100 • 8 GB • Intel UHD 730", 0, 0, 0.0, 8.0, 102.0, "explorer.exe", "explorer.exe", 0.0, 0.0),
+    ];
+
+    let now_str = Local::now().format("%H:%M:%S").to_string();
+    specs
+        .into_iter()
+        .enumerate()
+        .map(
+            |(idx, (name, ip, short_spec, cpu, ram_pct, ram_used, ram_total, disk_free, top_name, top_proc, dl, ul))| {
+                let offline = idx == 11;
+                let parts: Vec<&str> = short_spec.split(" • ").collect();
+                let cpu_model = parts.first().copied().unwrap_or("Intel Core").to_string();
+                let gpu_name = parts.get(2).copied().unwrap_or("Integrated GPU").to_string();
+                let heavy = if offline {
+                    Vec::new()
+                } else {
+                    vec![
+                        FleetProcessLite {
+                            process_name: top_proc.to_string(),
+                            friendly_name: top_name.to_string(),
+                            pids: vec![4100 + idx as u32 * 10, 4101 + idx as u32 * 10],
+                            process_count: if top_proc == "chrome.exe" { 18 } else { 2 },
+                            total_ram_mb: if top_proc == "chrome.exe" { 3120.0 } else { 1420.0 + idx as f64 * 90.0 },
+                            total_cpu_percent: cpu as f32 * 0.65,
+                            is_protected: is_protected_process(top_proc),
+                        },
+                        FleetProcessLite {
+                            process_name: "explorer.exe".to_string(),
+                            friendly_name: "Windows Explorer".to_string(),
+                            pids: vec![1200],
+                            process_count: 1,
+                            total_ram_mb: 168.0,
+                            total_cpu_percent: 1.5,
+                            is_protected: true,
+                        },
+                    ]
+                };
+                let net_apps = if offline {
+                    Vec::new()
+                } else {
+                    vec![FleetNetworkAppLite {
+                        friendly_name: top_name.to_string(),
+                        process_name: top_proc.to_string(),
+                        download_mbps: dl,
+                        upload_mbps: ul,
+                        session_total_mb: (dl * 42.5).round(),
+                        pids: vec![4100 + idx as u32 * 10],
+                        is_protected: is_protected_process(top_proc),
+                    }]
+                };
+                let flags = if offline {
+                    Vec::new()
+                } else {
+                    analyze_node_flags(&heavy, &net_apps, ram_pct, watchlist)
+                };
+                let health = if offline {
+                    0
+                } else {
+                    (100i32 - (ram_pct as i32 / 3) - (cpu as i32 / 4) - (flags.len() as i32 * 8))
+                        .clamp(28, 98) as u8
+                };
+
+                FleetNodeSnapshot {
+                    node_id: format!("preview-node-{:02}", idx + 1),
+                    display_name: name.to_string(),
+                    ip_address: ip.to_string(),
+                    status: if offline { "OFFLINE" } else { "ONLINE" }.to_string(),
+                    last_seen_at: now_str.clone(),
+                    seconds_since_seen: if offline { 185 } else { 1 },
+                    health_score: health,
+                    cpu_percent: cpu,
+                    ram_percent: ram_pct,
+                    ram_used_gb: ram_used,
+                    ram_total_gb: ram_total,
+                    disk_free_gb: disk_free,
+                    disk_free_percent: ((disk_free / 512.0) * 100.0).clamp(5.0, 95.0) as u8,
+                    download_mbps: dl,
+                    upload_mbps: ul,
+                    highest_temp_c: if offline { None } else { Some(54.0 + (cpu as f32 * 0.32)) },
+                    uptime_seconds: if offline { 0 } else { 12_400 + idx as u64 * 1800 },
+                    is_admin: idx % 3 != 1,
+                    hardware: HardwareProfile {
+                        computer_name: name.to_string(),
+                        os_name: "Windows 11 Pro".to_string(),
+                        os_build: "22631".to_string(),
+                        manufacturer: if idx % 2 == 0 { "ASUS" } else { "Lenovo" }.to_string(),
+                        model: if idx % 2 == 0 { "VivoBook Pro" } else { "ThinkCentre M70q" }.to_string(),
+                        cpu_model,
+                        cpu_physical_cores: if ram_total >= 32.0 { 8 } else if ram_total >= 16.0 { 6 } else { 4 },
+                        cpu_logical_cores: if ram_total >= 32.0 { 16 } else if ram_total >= 16.0 { 12 } else { 8 },
+                        cpu_base_mhz: 2600,
+                        ram_total_gb: ram_total,
+                        ram_type: if ram_total >= 32.0 { "DDR5" } else { "DDR4" }.to_string(),
+                        ram_speed_mhz: Some(if ram_total >= 32.0 { 4800 } else { 3200 }),
+                        ram_summary: format!("{:.0} GB {}", ram_total, if ram_total >= 32.0 { "DDR5 4800 MHz" } else { "DDR4 3200 MHz" }),
+                        gpu_name,
+                        gpu_vram_gb: if short_spec.contains("RTX") || short_spec.contains("RX") { Some(8.0) } else { None },
+                        storage_drives: vec![StorageDriveProfile {
+                            mount: "C:".to_string(),
+                            model: "NVMe SSD 512GB".to_string(),
+                            kind: "NVMe".to_string(),
+                            total_gb: 512.0,
+                            free_gb: disk_free,
+                        }],
+                        local_ipv4: Some(ip.to_string()),
+                        is_admin: idx % 3 != 1,
+                    },
+                    top_heavy_apps: heavy,
+                    top_network_apps: net_apps,
+                    active_window_title: if offline { None } else { Some(top_name.to_string()) },
+                    flags,
+                    is_preview: true,
+                }
+            },
+        )
+        .collect()
+}
+
+impl FleetState {
+    pub fn shutdown_cleanly(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(mut srv) = guard.server.take() {
+                srv.beacon_stop.store(true, Ordering::SeqCst);
+                if let Some(tx) = srv.shutdown_tx.take() {
+                    let _ = tx.send(());
+                }
+            }
+            if let Some(cli) = guard.client.take() {
+                cli.stop_flag.store(true, Ordering::SeqCst);
+            }
+            guard.role = FleetRole::Standalone;
+        }
+    }
+
+    pub fn push_command_log(&self, db: Option<&DbState>, entry: FleetCommandLog) {
+        if let Some(db_state) = db {
+            let _ = db_state.insert_fleet_command_log(
+                &entry.id,
+                &entry.node_id,
+                &entry.node_name,
+                &entry.action_type,
+                &entry.target_label,
+                &entry.reason,
+                &entry.status,
+                &entry.result_message,
+            );
+        }
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(existing) = guard.command_logs.iter_mut().find(|l| l.id == entry.id) {
+                existing.status = entry.status;
+                existing.result_message = entry.result_message;
+                return;
+            }
+            guard.command_logs.push_front(entry);
+            while guard.command_logs.len() > MAX_COMMAND_LOGS {
+                guard.command_logs.pop_back();
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> FleetStatusSnapshot {
+        let Ok(mut guard) = self.inner.lock() else {
+            return FleetStatusSnapshot {
+                role: FleetRole::Standalone,
+                server_running: false,
+                server_id: None,
+                server_name: None,
+                server_ip: None,
+                server_port: DEFAULT_FLEET_HTTP_PORT,
+                join_code: None,
+                preview_mode: false,
+                watchlist: Vec::new(),
+                nodes: Vec::new(),
+                command_logs: Vec::new(),
+                client_connected: false,
+                client_server_name: None,
+                client_server_url: None,
+                client_display_name: None,
+                client_last_heartbeat_at: None,
+                client_error: None,
+                client_admin_notices: Vec::new(),
+                local_hardware: None,
+            };
+        };
+
+        let mut nodes: Vec<FleetNodeSnapshot> = Vec::new();
+        let (server_running, server_id, server_name, server_ip, server_port, join_code) =
+            if let Some(ref mut srv) = guard.server {
+                for reg in srv.nodes.values_mut() {
+                    let secs = reg.last_seen_instant.elapsed().as_secs();
+                    reg.snapshot.seconds_since_seen = secs;
+                    if is_node_stale(secs) {
+                        reg.snapshot.status = "OFFLINE".to_string();
+                    }
+                    nodes.push(reg.snapshot.clone());
+                }
+                (
+                    true,
+                    Some(srv.server_id.clone()),
+                    Some(srv.server_name.clone()),
+                    Some(srv.server_ip.clone()),
+                    srv.port,
+                    Some(srv.join_code.clone()),
+                )
+            } else {
+                (false, None, None, None, DEFAULT_FLEET_HTTP_PORT, None)
+            };
+
+        if guard.preview_mode {
+            for p in &guard.preview_nodes {
+                nodes.push(p.clone());
+            }
+        }
+
+        nodes.sort_by(|a, b| {
+            let a_on = a.status == "ONLINE";
+            let b_on = b.status == "ONLINE";
+            b_on.cmp(&a_on)
+                .then_with(|| b.flags.len().cmp(&a.flags.len()))
+                .then_with(|| a.display_name.cmp(&b.display_name))
+        });
+
+        let (cli_conn, cli_srv_name, cli_srv_url, cli_disp, cli_hb, cli_err) =
+            if let Some(ref cli) = guard.client {
+                (
+                    cli.connected,
+                    Some(cli.server_name.clone()),
+                    Some(cli.server_url.clone()),
+                    Some(cli.display_name.clone()),
+                    cli.last_heartbeat_at.clone(),
+                    cli.last_error.clone(),
+                )
+            } else {
+                (false, None, None, None, None, None)
+            };
+
+        FleetStatusSnapshot {
+            role: guard.role,
+            server_running,
+            server_id,
+            server_name,
+            server_ip,
+            server_port,
+            join_code,
+            preview_mode: guard.preview_mode,
+            watchlist: guard.watchlist.clone(),
+            nodes,
+            command_logs: guard.command_logs.iter().cloned().collect(),
+            client_connected: cli_conn,
+            client_server_name: cli_srv_name,
+            client_server_url: cli_srv_url,
+            client_display_name: cli_disp,
+            client_last_heartbeat_at: cli_hb,
+            client_error: cli_err,
+            client_admin_notices: guard.client_admin_notices.iter().cloned().collect(),
+            local_hardware: Some(get_hardware_profile_cached()),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tauri Commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn get_fleet_status(fleet: State<'_, FleetState>) -> FleetStatusSnapshot {
+    fleet.snapshot()
+}
+
+#[tauri::command]
+pub async fn start_fleet_server(
+    app: AppHandle,
+    fleet: State<'_, FleetState>,
+    db: State<'_, DbState>,
+    server_name: Option<String>,
+    port: Option<u16>,
+) -> Result<FleetStatusSnapshot, String> {
+    server::start_server_impl(
+        app,
+        fleet.inner().clone(),
+        db.inner().clone(),
+        server_name,
+        port,
+    )
+    .await?;
+    Ok(fleet.snapshot())
+}
+
+#[tauri::command]
+pub fn stop_fleet_server(fleet: State<'_, FleetState>) -> FleetStatusSnapshot {
+    if let Ok(mut guard) = fleet.inner.lock() {
+        if let Some(mut srv) = guard.server.take() {
+            srv.beacon_stop.store(true, Ordering::SeqCst);
+            if let Some(tx) = srv.shutdown_tx.take() {
+                let _ = tx.send(());
+            }
+        }
+        guard.preview_mode = false;
+        guard.preview_nodes.clear();
+        if guard.role == FleetRole::Server {
+            guard.role = FleetRole::Standalone;
+        }
+    }
+    fleet.snapshot()
+}
+
+#[tauri::command]
+pub fn regenerate_fleet_join_code(fleet: State<'_, FleetState>) -> FleetStatusSnapshot {
+    if let Ok(mut guard) = fleet.inner.lock() {
+        if let Some(ref mut srv) = guard.server {
+            srv.join_code = generate_join_code();
+        }
+    }
+    fleet.snapshot()
+}
+
+#[tauri::command]
+pub fn set_fleet_preview_mode(
+    fleet: State<'_, FleetState>,
+    enabled: bool,
+) -> FleetStatusSnapshot {
+    if let Ok(mut guard) = fleet.inner.lock() {
+        guard.preview_mode = enabled;
+        if enabled {
+            let wl = guard.watchlist.clone();
+            guard.preview_nodes = build_preview_nodes(&wl);
+        } else {
+            guard.preview_nodes.clear();
+        }
+    }
+    fleet.snapshot()
+}
+
+#[tauri::command]
+pub fn update_fleet_watchlist(
+    fleet: State<'_, FleetState>,
+    keywords: Vec<String>,
+) -> Result<FleetStatusSnapshot, String> {
+    let cleaned: Vec<String> = keywords
+        .into_iter()
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty() && k.len() <= 48)
+        .collect();
+
+    let mut prefs = load_preferences();
+    prefs.fleet_watchlist = cleaned.clone();
+    let _ = save_preferences(&prefs);
+
+    if let Ok(mut guard) = fleet.inner.lock() {
+        guard.watchlist = cleaned.clone();
+        if let Some(ref mut srv) = guard.server {
+            for reg in srv.nodes.values_mut() {
+                reg.snapshot.flags = analyze_node_flags(
+                    &reg.snapshot.top_heavy_apps,
+                    &reg.snapshot.top_network_apps,
+                    reg.snapshot.ram_percent,
+                    &cleaned,
+                );
+            }
+        }
+        if guard.preview_mode {
+            for p in &mut guard.preview_nodes {
+                if p.status == "ONLINE" {
+                    p.flags = analyze_node_flags(
+                        &p.top_heavy_apps,
+                        &p.top_network_apps,
+                        p.ram_percent,
+                        &cleaned,
+                    );
+                }
+            }
+        }
+    }
+    Ok(fleet.snapshot())
+}
+
+#[tauri::command]
+pub fn remove_fleet_node(fleet: State<'_, FleetState>, node_id: String) -> FleetStatusSnapshot {
+    if let Ok(mut guard) = fleet.inner.lock() {
+        if let Some(ref mut srv) = guard.server {
+            srv.nodes.remove(&node_id);
+        }
+        guard.preview_nodes.retain(|n| n.node_id != node_id);
+    }
+    fleet.snapshot()
+}
+
+#[tauri::command]
+pub fn dispatch_fleet_command(
+    fleet: State<'_, FleetState>,
+    db: State<'_, DbState>,
+    target_node_id: String,
+    action_type: String,
+    process_name: Option<String>,
+    friendly_name: Option<String>,
+    pids: Option<Vec<u32>>,
+    reason: Option<String>,
+    title: Option<String>,
+    message: Option<String>,
+    power_mode: Option<String>,
+) -> Result<FleetStatusSnapshot, String> {
+    let reason_text = reason
+        .unwrap_or_else(|| tr("Admin maintenance action", "Tindakan perawatan Admin").to_string());
+    let cmd_id = format!("fcmd-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let now = Local::now().format("%H:%M:%S").to_string();
+
+    let mut preview_handled = false;
+    let mut queued_name = String::new();
+    let target_label = friendly_name
+        .clone()
+        .or_else(|| process_name.clone())
+        .or_else(|| title.clone())
+        .unwrap_or_else(|| action_type.clone());
+
+    if let Ok(mut guard) = fleet.inner.lock() {
+        let admin_name = guard
+            .server
+            .as_ref()
+            .map(|s| s.server_name.clone())
+            .unwrap_or_else(|| "Admin".to_string());
+
+        // Handle virtual 12-PC preview node immediately for realistic demo
+        if let Some(pnode) = guard.preview_nodes.iter_mut().find(|n| n.node_id == target_node_id) {
+            queued_name = pnode.display_name.clone();
+            if action_type == "terminate_app" {
+                let proc_n = process_name.clone().unwrap_or_default();
+                if is_protected_process(&proc_n) {
+                    return Err(tr(
+                        "Protected Windows system process cannot be terminated.",
+                        "Process vital Windows dilindungi dan tidak dapat dihentikan.",
+                    )
+                    .to_string());
+                }
+                pnode.top_heavy_apps.retain(|a| a.process_name != proc_n);
+                pnode.top_network_apps.retain(|a| a.process_name != proc_n);
+                pnode.flags.retain(|f| f.process_name != proc_n);
+            } else if action_type == "focus_boost" {
+                pnode.ram_percent = pnode.ram_percent.saturating_sub(14).max(24);
+            }
+            preview_handled = true;
+        } else if let Some(ref mut srv) = guard.server {
+            if let Some(node) = srv.nodes.get_mut(&target_node_id) {
+                queued_name = node.snapshot.display_name.clone();
+                let cmd = FleetCommand {
+                    id: cmd_id.clone(),
+                    action_type: action_type.clone(),
+                    target_node_id: target_node_id.clone(),
+                    process_name: process_name.clone(),
+                    friendly_name: friendly_name.clone(),
+                    pids: pids.unwrap_or_default(),
+                    reason: reason_text.clone(),
+                    admin_name,
+                    title,
+                    message,
+                    power_mode,
+                    created_at: now.clone(),
+                };
+                node.pending_commands.push_back(cmd);
+            } else {
+                return Err(tr("Target PC not found in Fleet.", "PC target tidak ditemukan di Fleet.").to_string());
+            }
+        } else {
+            return Err(tr("Fleet Server is not running.", "Fleet Server belum aktif.").to_string());
+        }
+    }
+
+    let status = if preview_handled { "DONE" } else { "QUEUED" };
+    let msg = if preview_handled {
+        tr_owned(
+            format!("[Preview] {action_type} simulated on {queued_name}."),
+            format!("[Preview] {action_type} disimulasikan di {queued_name}."),
+        )
+    } else {
+        tr(
+            "Queued for delivery on next Client heartbeat (<= 3s).",
+            "Diantrekan untuk dikirim pada heartbeat Client berikutnya (<= 3 dtk).",
+        )
+        .to_string()
+    };
+
+    fleet.push_command_log(
+        Some(db.inner()),
+        FleetCommandLog {
+            id: cmd_id,
+            created_at: now,
+            node_id: target_node_id,
+            node_name: queued_name,
+            action_type,
+            target_label,
+            reason: reason_text,
+            status: status.to_string(),
+            result_message: msg,
+        },
+    );
+    Ok(fleet.snapshot())
+}
+
+#[tauri::command]
+pub fn dispatch_fleet_bulk_command(
+    fleet: State<'_, FleetState>,
+    db: State<'_, DbState>,
+    action_type: String,
+    reason: Option<String>,
+    title: Option<String>,
+    message: Option<String>,
+) -> Result<FleetStatusSnapshot, String> {
+    let ids: Vec<String> = fleet
+        .snapshot()
+        .nodes
+        .into_iter()
+        .filter(|n| n.status == "ONLINE")
+        .map(|n| n.node_id)
+        .collect();
+
+    for id in ids {
+        let _ = dispatch_fleet_command(
+            fleet.clone(),
+            db.clone(),
+            id,
+            action_type.clone(),
+            None,
+            None,
+            None,
+            reason.clone(),
+            title.clone(),
+            message.clone(),
+            None,
+        );
+    }
+    Ok(fleet.snapshot())
+}
+
+#[tauri::command]
+pub async fn discover_fleet_servers(
+    timeout_ms: Option<u64>,
+) -> Result<Vec<DiscoveredFleetServer>, String> {
+    client::discover_servers_impl(timeout_ms.unwrap_or(2400)).await
+}
+
+#[tauri::command]
+pub async fn connect_fleet_client(
+    app: AppHandle,
+    fleet: State<'_, FleetState>,
+    server_url: String,
+    join_code: String,
+    display_name: Option<String>,
+) -> Result<FleetStatusSnapshot, String> {
+    client::connect_client_impl(
+        app,
+        fleet.inner().clone(),
+        server_url,
+        join_code,
+        display_name,
+    )
+    .await?;
+    Ok(fleet.snapshot())
+}
+
+#[tauri::command]
+pub async fn disconnect_fleet_client(
+    fleet: State<'_, FleetState>,
+) -> Result<FleetStatusSnapshot, String> {
+    client::disconnect_client_impl(fleet.inner().clone()).await;
+    Ok(fleet.snapshot())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        analyze_node_flags, ensure_can_connect_client, ensure_can_start_server, is_node_stale,
+        validate_join_code, validate_remote_terminate, FleetProcessLite, FleetRole,
+        NODE_STALE_TIMEOUT_SECS,
+    };
+
+    #[test]
+    fn enforces_mutual_exclusion_role_lock() {
+        assert!(ensure_can_start_server(FleetRole::Standalone).is_ok());
+        assert!(ensure_can_start_server(FleetRole::Client).is_err());
+
+        assert!(ensure_can_connect_client(FleetRole::Standalone).is_ok());
+        assert!(ensure_can_connect_client(FleetRole::Server).is_err());
+    }
+
+    #[test]
+    fn detects_games_and_custom_watchlist_flags() {
+        let apps = vec![
+            FleetProcessLite {
+                process_name: "RobloxPlayerBeta.exe".to_string(),
+                friendly_name: "Roblox".to_string(),
+                pids: vec![2001],
+                process_count: 1,
+                total_ram_mb: 1200.0,
+                total_cpu_percent: 25.0,
+                is_protected: false,
+            },
+            FleetProcessLite {
+                process_name: "VALORANT-Win64-Shipping.exe".to_string(),
+                friendly_name: "VALORANT".to_string(),
+                pids: vec![3001],
+                process_count: 1,
+                total_ram_mb: 2400.0,
+                total_cpu_percent: 50.0,
+                is_protected: false,
+            },
+            FleetProcessLite {
+                process_name: "customtool.exe".to_string(),
+                friendly_name: "Custom Tool".to_string(),
+                pids: vec![4001],
+                process_count: 1,
+                total_ram_mb: 220.0,
+                total_cpu_percent: 12.0,
+                is_protected: false,
+            },
+        ];
+
+        let flags = analyze_node_flags(&apps, &[], 55, &["customtool".to_string()]);
+        assert!(flags.iter().any(|f| f.kind == "GAME" && f.app_name == "Roblox"));
+        assert!(flags.iter().any(|f| f.kind == "GAME" && f.app_name == "VALORANT"));
+        assert!(flags.iter().any(|f| f.kind == "CUSTOM" && f.app_name == "Custom Tool"));
+    }
+
+    #[test]
+    fn blocks_remote_terminate_of_protected_windows_processes() {
+        assert!(validate_remote_terminate("explorer.exe", &[1200], 9999).is_err());
+        assert!(validate_remote_terminate("SVCHOST.EXE", &[888], 9999).is_err());
+        assert!(validate_remote_terminate("unknown.exe", &[4], 9999).is_err());
+        assert!(validate_remote_terminate("aegis-pc.exe", &[9999], 9999).is_err());
+        assert!(validate_remote_terminate("RobloxPlayerBeta.exe", &[4200], 9999).is_ok());
+    }
+
+    #[test]
+    fn validates_join_codes_and_stale_timeout() {
+        assert!(validate_join_code("482915", "482-915"));
+        assert!(validate_join_code("482915", " 482 915 "));
+        assert!(!validate_join_code("482915", "482914"));
+        assert!(!validate_join_code("48291", "48291"));
+
+        assert!(!is_node_stale(NODE_STALE_TIMEOUT_SECS));
+        assert!(is_node_stale(NODE_STALE_TIMEOUT_SECS + 1));
+    }
+}

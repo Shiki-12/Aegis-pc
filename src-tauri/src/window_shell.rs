@@ -609,6 +609,9 @@ pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
                     if let Some(remote) = app.try_state::<crate::remote::RemoteMonitorState>() {
                         remote.shutdown_cleanly();
                     }
+                    if let Some(fleet) = app.try_state::<crate::fleet::FleetState>() {
+                        fleet.shutdown_cleanly();
+                    }
                     if let Some(state) = app.try_state::<WindowShellState>() {
                         state.is_quitting.store(true, Ordering::SeqCst);
                     }
@@ -632,6 +635,9 @@ pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
                 crate::pill_window::destroy_floating_pill(app);
                 if let Some(remote) = app.try_state::<crate::remote::RemoteMonitorState>() {
                     remote.shutdown_cleanly();
+                }
+                if let Some(fleet) = app.try_state::<crate::fleet::FleetState>() {
+                    fleet.shutdown_cleanly();
                 }
                 if let Some(state) = app.try_state::<WindowShellState>() {
                     state.is_quitting.store(true, Ordering::SeqCst);

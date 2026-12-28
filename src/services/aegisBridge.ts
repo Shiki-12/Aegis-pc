@@ -18,9 +18,12 @@ import type {
   DbAuditLog,
   DbRollbackSession,
   DiagnosticTriggerContext,
+  DiscoveredFleetServer,
   DriverHealthReport,
+  FleetStatusSnapshot,
   GlassTheme,
   GroupedProcessesSnapshot,
+  HardwareProfile,
   HygieneBreakdown,
   NetworkSnapshot,
   PerfDiagnosticsSnapshot,
@@ -2122,7 +2125,7 @@ class AegisBridgeService {
       return await invoke<AppVersionInfo>("get_app_version_info");
     }
     return {
-      currentVersion: "0.4.0",
+      currentVersion: "0.7.0",
       isInstalledBuild: false,
       uninstallerPath: null,
     };
@@ -2133,12 +2136,12 @@ class AegisBridgeService {
       return await invoke<AppUpdateCheckResult>("check_for_app_update");
     }
     return {
-      currentVersion: "0.4.0",
-      latestVersion: "0.4.0",
+      currentVersion: "0.7.0",
+      latestVersion: "0.7.0",
       updateAvailable: false,
       releaseUrl: null,
       downloadUrl: null,
-      summary: "Preview Mode: You are viewing v0.4.0.",
+      summary: "Preview Mode: You are viewing v0.7.0.",
       checkedAt: nowTimeStr(),
     };
   }
@@ -2147,6 +2150,201 @@ class AegisBridgeService {
     if (this.state.isTauriRuntime) {
       await invoke("launch_uninstaller");
     }
+  }
+
+  async getHardwareProfile(): Promise<HardwareProfile> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<HardwareProfile>("get_hardware_profile");
+    }
+    return {
+      computerName: "PREVIEW-PC",
+      osName: "Windows 11 Pro",
+      osBuild: "22631",
+      manufacturer: "Preview",
+      model: "Workstation",
+      cpuModel: "Virtual CPU (Browser Preview)",
+      cpuPhysicalCores: 6,
+      cpuLogicalCores: 12,
+      cpuBaseMhz: 3200,
+      ramTotalGb: 16,
+      ramType: "DDR4",
+      ramSpeedMhz: 3200,
+      ramSummary: "16 GB DDR4 3200 MHz",
+      gpuName: "Integrated Graphics",
+      gpuVramGb: null,
+      storageDrives: [
+        { mount: "C:", model: "NVMe Preview SSD", kind: "SSD", totalGb: 512, freeGb: 184 },
+      ],
+      localIpv4: "192.168.1.10",
+      isAdmin: false,
+    };
+  }
+
+  async getFleetStatus(): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("get_fleet_status");
+    }
+    return {
+      role: "standalone",
+      serverRunning: false,
+      serverId: null,
+      serverName: null,
+      serverIp: null,
+      serverPort: 19430,
+      joinCode: null,
+      previewMode: false,
+      watchlist: ["torrent", "qbittorrent", "utorrent", "cheatengine", "ngrok"],
+      nodes: [],
+      commandLogs: [],
+      clientConnected: false,
+      clientServerName: null,
+      clientServerUrl: null,
+      clientDisplayName: null,
+      clientLastHeartbeatAt: null,
+      clientError: null,
+      clientAdminNotices: [],
+      localHardware: null,
+    };
+  }
+
+  async startFleetServer(serverName?: string): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("start_fleet_server", {
+        serverName: serverName ?? null,
+        port: null,
+      });
+    }
+    return {
+      ...(await this.getFleetStatus()),
+      role: "server",
+      serverRunning: true,
+      serverId: "preview-hub",
+      serverName: serverName || "Preview Fleet Hub",
+      serverIp: "192.168.1.10",
+      serverPort: 19430,
+      joinCode: "482910",
+    };
+  }
+
+  async stopFleetServer(): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("stop_fleet_server");
+    }
+    return await this.getFleetStatus();
+  }
+
+  async regenerateFleetJoinCode(): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("regenerate_fleet_join_code");
+    }
+    return {
+      ...(await this.startFleetServer()),
+      joinCode: String(Math.floor(100000 + Math.random() * 900000)),
+    };
+  }
+
+  async setFleetPreviewMode(enabled: boolean): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("set_fleet_preview_mode", { enabled });
+    }
+    return { ...(await this.startFleetServer()), previewMode: enabled };
+  }
+
+  async updateFleetWatchlist(keywords: string[]): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("update_fleet_watchlist", { keywords });
+    }
+    return { ...(await this.getFleetStatus()), watchlist: keywords };
+  }
+
+  async removeFleetNode(nodeId: string): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("remove_fleet_node", { nodeId });
+    }
+    return await this.getFleetStatus();
+  }
+
+  async dispatchFleetCommand(payload: {
+    targetNodeId: string;
+    actionType: string;
+    processName?: string;
+    friendlyName?: string;
+    pids?: number[];
+    reason?: string;
+    title?: string;
+    message?: string;
+    powerMode?: string;
+  }): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("dispatch_fleet_command", {
+        targetNodeId: payload.targetNodeId,
+        actionType: payload.actionType,
+        processName: payload.processName ?? null,
+        friendlyName: payload.friendlyName ?? null,
+        pids: payload.pids ?? null,
+        reason: payload.reason ?? null,
+        title: payload.title ?? null,
+        message: payload.message ?? null,
+        powerMode: payload.powerMode ?? null,
+      });
+    }
+    return await this.getFleetStatus();
+  }
+
+  async dispatchFleetBulkCommand(payload: {
+    actionType: string;
+    reason?: string;
+    title?: string;
+    message?: string;
+  }): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("dispatch_fleet_bulk_command", {
+        actionType: payload.actionType,
+        reason: payload.reason ?? null,
+        title: payload.title ?? null,
+        message: payload.message ?? null,
+      });
+    }
+    return await this.getFleetStatus();
+  }
+
+  async discoverFleetServers(timeoutMs?: number): Promise<DiscoveredFleetServer[]> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<DiscoveredFleetServer[]>("discover_fleet_servers", {
+        timeoutMs: timeoutMs ?? null,
+      });
+    }
+    return [];
+  }
+
+  async connectFleetClient(
+    serverUrl: string,
+    joinCode: string,
+    displayName?: string,
+  ): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("connect_fleet_client", {
+        serverUrl,
+        joinCode,
+        displayName: displayName ?? null,
+      });
+    }
+    return {
+      ...(await this.getFleetStatus()),
+      role: "client",
+      clientConnected: true,
+      clientServerName: "Preview Hub",
+      clientServerUrl: serverUrl,
+      clientDisplayName: displayName || "PREVIEW-PC",
+      clientLastHeartbeatAt: nowTimeStr(),
+    };
+  }
+
+  async disconnectFleetClient(): Promise<FleetStatusSnapshot> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<FleetStatusSnapshot>("disconnect_fleet_client");
+    }
+    return await this.getFleetStatus();
   }
 }
 
