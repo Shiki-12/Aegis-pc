@@ -1,14 +1,27 @@
-//! Lightweight on-demand GitHub Releases version checker & uninstaller launcher.
-//! Zero startup network traffic — runs strictly when user clicks "Cek Pembaruan" in Settings.
+//! Hybrid in-app auto-updater powered by `tauri-plugin-updater` + `tauri-plugin-process`
+//! with graceful fallback to GitHub Releases API when signing keys or `latest.json` are absent.
 
+use crate::fleet::FleetState;
 use crate::i18n::{tr, tr_owned};
+use crate::remote::RemoteMonitorState;
+use crate::window_shell::WindowShellState;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 use std::time::Duration;
+use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/shiki-12/aegis-pc/releases/latest";
+pub const EVENT_UPDATE_PROGRESS: &str = "aegis://update-progress";
+
+#[derive(Default)]
+pub struct PendingUpdateState {
+    pub pending: Mutex<Option<Update>>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,6 +29,7 @@ pub struct AppVersionInfo {
     pub current_version: String,
     pub is_installed_build: bool,
     pub uninstaller_path: Option<String>,
+    pub auto_updater_configured: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -24,10 +38,22 @@ pub struct AppUpdateCheckResult {
     pub current_version: String,
     pub latest_version: Option<String>,
     pub update_available: bool,
+    pub can_auto_install: bool,
+    pub source: String,
     pub release_url: Option<String>,
     pub download_url: Option<String>,
+    pub notes: Option<String>,
     pub summary: String,
     pub checked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateProgress {
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: u8,
+    pub phase: String,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +94,32 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
     }
 }
 
+pub fn is_updater_pubkey_string_configured(raw: Option<&str>) -> bool {
+    raw.map(|s| {
+        let trimmed = s.trim();
+        !trimmed.is_empty() && !trimmed.contains("REPLACE_WITH") && trimmed.len() >= 16
+    })
+    .unwrap_or(false)
+}
+
+pub fn calc_download_percent(downloaded: u64, total: Option<u64>) -> u8 {
+    match total {
+        Some(t) if t > 0 => ((downloaded.saturating_mul(100)) / t).min(100) as u8,
+        _ => 0,
+    }
+}
+
+fn is_updater_configured(app: &AppHandle) -> bool {
+    let pubkey = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|v| v.get("pubkey"))
+        .and_then(|v| v.as_str());
+    is_updater_pubkey_string_configured(pubkey)
+}
+
 fn find_sibling_uninstaller() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
@@ -75,26 +127,40 @@ fn find_sibling_uninstaller() -> Option<PathBuf> {
     candidate.exists().then_some(candidate)
 }
 
+fn emit_progress(app: &AppHandle, downloaded_bytes: u64, total_bytes: Option<u64>, phase: &str) {
+    let percent = if phase == "verifying" || phase == "installing" || phase == "restarting" {
+        100
+    } else {
+        calc_download_percent(downloaded_bytes, total_bytes)
+    };
+    let _ = app.emit(
+        EVENT_UPDATE_PROGRESS,
+        AppUpdateProgress {
+            downloaded_bytes,
+            total_bytes,
+            percent,
+            phase: phase.to_string(),
+        },
+    );
+}
+
 #[tauri::command]
-pub fn get_app_version_info() -> AppVersionInfo {
+pub fn get_app_version_info(app: AppHandle) -> AppVersionInfo {
     let uninstaller = find_sibling_uninstaller();
     AppVersionInfo {
         current_version: env!("CARGO_PKG_VERSION").to_string(),
         is_installed_build: uninstaller.is_some(),
         uninstaller_path: uninstaller.map(|p| p.to_string_lossy().into_owned()),
+        auto_updater_configured: is_updater_configured(&app),
     }
 }
 
-#[tauri::command]
-pub async fn check_for_app_update() -> Result<AppUpdateCheckResult, String> {
-    let current = env!("CARGO_PKG_VERSION").to_string();
-    let checked_at = Local::now().format("%H:%M:%S").to_string();
-
+async fn check_via_github_api(current: String, checked_at: String) -> Result<AppUpdateCheckResult, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .user_agent(format!("AegisPC/{current}"))
         .build()
-        .map_err(|e| format!("Gagal menyiapkan HTTP client: {e}"))?;
+        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
 
     let resp = match client.get(GITHUB_LATEST_RELEASE_URL).send().await {
         Ok(r) => r,
@@ -103,8 +169,11 @@ pub async fn check_for_app_update() -> Result<AppUpdateCheckResult, String> {
                 current_version: current,
                 latest_version: None,
                 update_available: false,
+                can_auto_install: false,
+                source: "none".to_string(),
                 release_url: None,
                 download_url: None,
+                notes: None,
                 summary: tr(
                     "Unable to reach GitHub Releases. Please check your internet connection.",
                     "Tidak dapat terhubung ke GitHub Releases. Periksa koneksi internet Anda.",
@@ -120,8 +189,11 @@ pub async fn check_for_app_update() -> Result<AppUpdateCheckResult, String> {
             current_version: current,
             latest_version: None,
             update_available: false,
+            can_auto_install: false,
+            source: "github_api".to_string(),
             release_url: Some("https://github.com/shiki-12/aegis-pc/releases".to_string()),
             download_url: None,
+            notes: None,
             summary: tr(
                 "No public release has been published on GitHub Releases yet.",
                 "Belum ada rilis publik yang diterbitkan di GitHub Releases.",
@@ -136,8 +208,11 @@ pub async fn check_for_app_update() -> Result<AppUpdateCheckResult, String> {
             current_version: current,
             latest_version: None,
             update_available: false,
+            can_auto_install: false,
+            source: "github_api".to_string(),
             release_url: None,
             download_url: None,
+            notes: None,
             summary: tr_owned(
                 format!("GitHub returned status {}. Please try again later.", resp.status()),
                 format!("GitHub mengembalikan status {}. Coba lagi beberapa saat.", resp.status()),
@@ -149,7 +224,7 @@ pub async fn check_for_app_update() -> Result<AppUpdateCheckResult, String> {
     let release: GitHubRelease = resp
         .json()
         .await
-        .map_err(|e| format!("Gagal membaca metadata rilis: {e}"))?;
+        .map_err(|e| format!("Failed to parse release metadata: {e}"))?;
 
     let tag = release.tag_name.unwrap_or_default();
     let clean_latest = tag.trim().trim_start_matches(['v', 'V']).to_string();
@@ -167,6 +242,12 @@ pub async fn check_for_app_update() -> Result<AppUpdateCheckResult, String> {
         })
         .and_then(|a| a.browser_download_url);
 
+    let notes = release
+        .body
+        .as_deref()
+        .map(|b| b.trim().chars().take(600).collect::<String>())
+        .filter(|s| !s.is_empty());
+
     let short_note = release
         .body
         .as_deref()
@@ -174,14 +255,12 @@ pub async fn check_for_app_update() -> Result<AppUpdateCheckResult, String> {
         .map(|l| l.trim().trim_start_matches('#').trim().chars().take(120).collect::<String>());
 
     let summary = if update_available {
-        short_note
-            .or(release.name)
-            .unwrap_or_else(|| {
-                tr_owned(
-                    format!("Version {tag} is ready to download."),
-                    format!("Versi terbaru {tag} siap diunduh."),
-                )
-            })
+        short_note.or(release.name).unwrap_or_else(|| {
+            tr_owned(
+                format!("Version {tag} is ready to download."),
+                format!("Versi terbaru {tag} siap diunduh."),
+            )
+        })
     } else {
         tr_owned(
             format!("You are up to date (v{current})."),
@@ -193,11 +272,192 @@ pub async fn check_for_app_update() -> Result<AppUpdateCheckResult, String> {
         current_version: current,
         latest_version: (!clean_latest.is_empty()).then_some(clean_latest),
         update_available,
+        can_auto_install: false,
+        source: "github_api".to_string(),
         release_url: release.html_url,
         download_url: exe_download,
+        notes,
         summary,
         checked_at,
     })
+}
+
+/// Checks `latest.json` via official `tauri-plugin-updater` first; gracefully falls back to
+/// GitHub Releases REST API when signing keys are unset (dev builds) or `latest.json` is absent.
+#[tauri::command]
+pub async fn check_and_prepare_update(
+    app: AppHandle,
+    pending_state: State<'_, PendingUpdateState>,
+) -> Result<AppUpdateCheckResult, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let checked_at = Local::now().format("%H:%M:%S").to_string();
+
+    if is_updater_configured(&app) {
+        if let Ok(updater) = app.updater() {
+            match updater.check().await {
+                Ok(Some(update)) => {
+                    let latest = update.version.trim().trim_start_matches(['v', 'V']).to_string();
+                    let notes = update
+                        .body
+                        .as_deref()
+                        .map(|b| b.trim().chars().take(600).collect::<String>())
+                        .filter(|s| !s.is_empty());
+                    let summary = notes
+                        .as_deref()
+                        .and_then(|b| b.lines().find(|l| !l.trim().is_empty()))
+                        .map(|l| l.trim().trim_start_matches('#').trim().chars().take(120).collect::<String>())
+                        .unwrap_or_else(|| {
+                            tr_owned(
+                                format!("Signed update v{latest} is ready to install."),
+                                format!("Update terverifikasi v{latest} siap dipasang."),
+                            )
+                        });
+                    if let Ok(mut guard) = pending_state.pending.lock() {
+                        *guard = Some(update);
+                    }
+                    return Ok(AppUpdateCheckResult {
+                        current_version: current,
+                        latest_version: Some(latest),
+                        update_available: true,
+                        can_auto_install: true,
+                        source: "updater_plugin".to_string(),
+                        release_url: Some("https://github.com/shiki-12/aegis-pc/releases/latest".to_string()),
+                        download_url: None,
+                        notes,
+                        summary,
+                        checked_at,
+                    });
+                }
+                Ok(None) => {
+                    if let Ok(mut guard) = pending_state.pending.lock() {
+                        *guard = None;
+                    }
+                    return Ok(AppUpdateCheckResult {
+                        current_version: current.clone(),
+                        latest_version: Some(current.clone()),
+                        update_available: false,
+                        can_auto_install: false,
+                        source: "updater_plugin".to_string(),
+                        release_url: Some("https://github.com/shiki-12/aegis-pc/releases".to_string()),
+                        download_url: None,
+                        notes: None,
+                        summary: tr_owned(
+                            format!("You are up to date (v{current})."),
+                            format!("Anda sudah menggunakan versi terbaru (v{current})."),
+                        ),
+                        checked_at,
+                    });
+                }
+                Err(_) => {
+                    // Fall back silently to GitHub Releases API (e.g., `latest.json` not uploaded yet)
+                }
+            }
+        }
+    }
+
+    check_via_github_api(current, checked_at).await
+}
+
+#[tauri::command]
+pub async fn check_for_app_update(
+    app: AppHandle,
+    pending_state: State<'_, PendingUpdateState>,
+) -> Result<AppUpdateCheckResult, String> {
+    check_and_prepare_update(app, pending_state).await
+}
+
+/// Downloads the signed updater package with throttled progress events, shuts down active
+/// subsystems cleanly to prevent locked ports/files, installs passively, and restarts AegisPC.
+#[tauri::command]
+pub async fn download_and_install_update(
+    app: AppHandle,
+    pending_state: State<'_, PendingUpdateState>,
+    shell_state: State<'_, WindowShellState>,
+    remote_state: State<'_, RemoteMonitorState>,
+    fleet_state: State<'_, FleetState>,
+) -> Result<(), String> {
+    if !is_updater_configured(&app) {
+        return Err(tr(
+            "In-app auto-update signing key is not configured in this build.",
+            "Public key auto-update belum dikonfigurasi pada build ini.",
+        )
+        .to_string());
+    }
+
+    let cached_update = pending_state
+        .pending
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take());
+
+    let update = match cached_update {
+        Some(u) => u,
+        None => app
+            .updater()
+            .map_err(|e| format!("Updater init failed: {e}"))?
+            .check()
+            .await
+            .map_err(|e| format!("Update check failed: {e}"))?
+            .ok_or_else(|| {
+                tr(
+                    "No newer update is currently available.",
+                    "Tidak ada Update baru yang tersedia saat ini.",
+                )
+                .to_string()
+            })?,
+    };
+
+    emit_progress(&app, 0, None, "downloading");
+
+    let app_for_chunk = app.clone();
+    let app_for_finish = app.clone();
+    let downloaded_acc = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let last_emit_bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let dl_chunk = downloaded_acc.clone();
+    let dl_finish = downloaded_acc.clone();
+    let last_clone = last_emit_bytes.clone();
+
+    let bytes = update
+        .download(
+            move |chunk_len, content_len| {
+                let total_dl = dl_chunk.fetch_add(chunk_len as u64, Ordering::Relaxed) + chunk_len as u64;
+                let prev = last_clone.load(Ordering::Relaxed);
+                let reached_end = content_len.map(|t| total_dl >= t).unwrap_or(false);
+                if reached_end || total_dl.saturating_sub(prev) >= 64 * 1024 {
+                    last_clone.store(total_dl, Ordering::Relaxed);
+                    emit_progress(&app_for_chunk, total_dl, content_len, "downloading");
+                }
+            },
+            move || {
+                emit_progress(&app_for_finish, dl_finish.load(Ordering::Relaxed), None, "verifying");
+            },
+        )
+        .await
+        .map_err(|e| format!("Download failed: {e}"))?;
+
+    emit_progress(&app, bytes.len() as u64, Some(bytes.len() as u64), "installing");
+
+    // Cleanly stop active subsystems so no ports or handles block the passive installer.
+    crate::hotkeys::stop_global_hotkeys();
+    crate::pill_window::destroy_floating_pill(&app);
+    remote_state.shutdown_cleanly();
+    fleet_state.shutdown_cleanly();
+    shell_state.is_quitting.store(true, Ordering::SeqCst);
+
+    if let Err(err) = update.install(bytes) {
+        shell_state.is_quitting.store(false, Ordering::SeqCst);
+        return Err(format!("Install failed: {err}"));
+    }
+
+    emit_progress(&app, 100, Some(100), "restarting");
+
+    let app_restart = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        app_restart.restart();
+    });
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -217,7 +477,7 @@ pub async fn launch_uninstaller() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer_version;
+    use super::{calc_download_percent, is_newer_version, is_updater_pubkey_string_configured};
 
     #[test]
     fn compares_semver_release_tags_accurately() {
@@ -228,5 +488,20 @@ mod tests {
         assert!(!is_newer_version("0.3.0", "0.2.9"));
         assert!(!is_newer_version("0.3.0", "invalid"));
         assert!(is_newer_version("0.3.0", "v0.3.1-beta.1"));
+    }
+
+    #[test]
+    fn validates_pubkey_and_download_percent() {
+        assert!(!is_updater_pubkey_string_configured(None));
+        assert!(!is_updater_pubkey_string_configured(Some("")));
+        assert!(!is_updater_pubkey_string_configured(Some("REPLACE_WITH_PUBKEY")));
+        assert!(is_updater_pubkey_string_configured(Some(
+            "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk="
+        )));
+
+        assert_eq!(calc_download_percent(0, None), 0);
+        assert_eq!(calc_download_percent(50, Some(0)), 0);
+        assert_eq!(calc_download_percent(50, Some(200)), 25);
+        assert_eq!(calc_download_percent(300, Some(200)), 100);
     }
 }

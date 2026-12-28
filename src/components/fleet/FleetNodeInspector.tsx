@@ -6,9 +6,11 @@ import {
   HardDrive,
   Lock,
   MessageSquare,
+  Network,
   RefreshCw,
   ShieldAlert,
   Trash2,
+  Wifi,
   X,
   Zap,
 } from "lucide-react";
@@ -442,7 +444,8 @@ export function FleetNodeInspector({
                 <div>
                   <p className="aegis-text-muted text-[10px]">{t.fleet.osLabel}</p>
                   <p className="aegis-text-primary font-semibold">
-                    {node.hardware.osName} ({node.hardware.osBuild})
+                    {node.hardware.osName} ({node.hardware.osBuild}
+                    {node.hardware.architecture ? ` • ${node.hardware.architecture}` : ""})
                   </p>
                 </div>
                 <div className="sm:col-span-2">
@@ -457,7 +460,12 @@ export function FleetNodeInspector({
                 </div>
                 <div>
                   <p className="aegis-text-muted text-[10px]">{t.fleet.memoryLabel}</p>
-                  <p className="aegis-text-primary font-semibold">{node.hardware.ramSummary}</p>
+                  <p className="aegis-text-primary font-semibold">
+                    {node.hardware.ramSummary}
+                    {node.hardware.ramSlotsUsed
+                      ? ` • ${node.hardware.ramSlotsUsed} ${t.fleet.slotsSuffix}`
+                      : ""}
+                  </p>
                 </div>
                 <div>
                   <p className="aegis-text-muted text-[10px]">{t.fleet.gpuLabel}</p>
@@ -466,10 +474,96 @@ export function FleetNodeInspector({
                     {node.hardware.gpuVramGb ? ` (${node.hardware.gpuVramGb} GB)` : ""}
                   </p>
                 </div>
+                {node.hardware.motherboard && (
+                  <div>
+                    <p className="aegis-text-muted text-[10px]">{t.fleet.motherboardLabel}</p>
+                    <p className="aegis-text-primary truncate font-semibold">
+                      {node.hardware.motherboard}
+                    </p>
+                  </div>
+                )}
+                {node.hardware.biosVersion && (
+                  <div>
+                    <p className="aegis-text-muted text-[10px]">{t.fleet.biosLabel}</p>
+                    <p className="aegis-text-primary font-mono font-semibold">
+                      {node.hardware.biosVersion}
+                    </p>
+                  </div>
+                )}
                 <div>
                   <p className="aegis-text-muted text-[10px]">{t.fleet.ipLabel}</p>
                   <p className="aegis-text-primary font-mono font-semibold">{node.ipAddress}</p>
                 </div>
+                <div>
+                  <p className="aegis-text-muted text-[10px]">{t.fleet.gatewayLabel}</p>
+                  <p className="aegis-text-primary font-mono font-semibold">
+                    {node.hardware.defaultGateway || "—"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="aegis-subtle-surface rounded-2xl p-3.5">
+                <p className="aegis-text-primary mb-2 flex items-center gap-1.5 font-bold">
+                  <Network className="h-3.5 w-3.5" />
+                  {t.fleet.adaptersTitle}
+                </p>
+                {!node.hardware.networkAdapters || node.hardware.networkAdapters.length === 0 ? (
+                  <p className="aegis-text-muted text-[11px]">{t.fleet.noAdapters}</p>
+                ) : (
+                  <div className="space-y-2">
+                    {node.hardware.networkAdapters.map((ad, idx) => (
+                      <div
+                        key={`${ad.name}-${ad.macAddress ?? idx}`}
+                        className="rounded-xl border border-zinc-500/15 bg-zinc-500/5 px-3 py-2 text-[11px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="aegis-text-primary inline-flex min-w-0 items-center gap-1.5 font-semibold">
+                            {ad.kind === "Wi-Fi" ? (
+                              <Wifi className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                            ) : (
+                              <Network className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                            )}
+                            <span className="truncate">{ad.name}</span>
+                            <span className="aegis-text-muted shrink-0 rounded-full bg-zinc-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold">
+                              {ad.kind}
+                            </span>
+                          </span>
+                          {ad.linkSpeedMbps && (
+                            <span className="shrink-0 font-mono text-[10px] font-semibold text-emerald-500 tabular-nums">
+                              {ad.linkSpeedMbps >= 1000
+                                ? `${(ad.linkSpeedMbps / 1000).toFixed(ad.linkSpeedMbps % 1000 === 0 ? 0 : 1)} Gbps`
+                                : `${ad.linkSpeedMbps} Mbps`}
+                            </span>
+                          )}
+                        </div>
+                        {ad.description && ad.description !== ad.name && (
+                          <p className="aegis-text-muted mt-0.5 truncate text-[10px]">
+                            {ad.description}
+                          </p>
+                        )}
+                        <div className="aegis-text-secondary mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px]">
+                          {ad.ipv4 && <span>IP: {ad.ipv4}</span>}
+                          {ad.subnetMask && (
+                            <span>
+                              {t.fleet.subnetLabel}: {ad.subnetMask}
+                            </span>
+                          )}
+                          {ad.macAddress && (
+                            <span>
+                              {t.fleet.macLabel}: {ad.macAddress}
+                            </span>
+                          )}
+                          {ad.gateway && <span>GW: {ad.gateway}</span>}
+                          {ad.dnsServers && ad.dnsServers.length > 0 && (
+                            <span>
+                              {t.fleet.dnsLabel}: {ad.dnsServers.slice(0, 2).join(", ")}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="aegis-subtle-surface rounded-2xl p-3.5">
@@ -477,20 +571,33 @@ export function FleetNodeInspector({
                   <HardDrive className="h-3.5 w-3.5" />
                   {t.fleet.storageTitle}
                 </p>
-                <div className="space-y-1.5">
-                  {node.hardware.storageDrives.map((d) => (
-                    <div
-                      key={`${d.mount}-${d.model}`}
-                      className="flex items-center justify-between gap-2 text-[11px]"
-                    >
-                      <span className="aegis-text-primary truncate font-medium">
-                        {d.mount} {d.model} ({d.kind})
-                      </span>
-                      <span className="aegis-text-muted shrink-0 tabular-nums">
-                        {d.freeGb.toFixed(0)} / {d.totalGb.toFixed(0)} GB
-                      </span>
-                    </div>
-                  ))}
+                <div className="space-y-2">
+                  {node.hardware.storageDrives.map((d) => {
+                    const usedPct =
+                      d.totalGb > 0
+                        ? Math.min(100, Math.max(2, Math.round(((d.totalGb - d.freeGb) / d.totalGb) * 100)))
+                        : 0;
+                    return (
+                      <div key={`${d.mount}-${d.model}`} className="space-y-1 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="aegis-text-primary truncate font-medium">
+                            {d.mount} {d.model} ({d.kind})
+                          </span>
+                          <span className="aegis-text-muted shrink-0 tabular-nums">
+                            {d.freeGb.toFixed(0)} / {d.totalGb.toFixed(0)} GB
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-500/18">
+                          <div
+                            className={`h-full rounded-full ${
+                              usedPct >= 90 ? "bg-rose-500" : usedPct >= 75 ? "bg-amber-500" : "bg-emerald-500"
+                            }`}
+                            style={{ width: `${usedPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>

@@ -322,9 +322,12 @@ pub fn run() {
         .manage(MonitorState::default())
         .manage(RemoteMonitorState::default())
         .manage(fleet::FleetState::default())
+        .manage(updater::PendingUpdateState::default())
         .manage(PillWindowState::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(move |app| {
             let handle = app.handle();
             init_system_tray(handle)?;
@@ -423,6 +426,8 @@ pub fn run() {
             tools::tier2_mutating::execute_rollback_session,
             updater::get_app_version_info,
             updater::check_for_app_update,
+            updater::check_and_prepare_update,
+            updater::download_and_install_update,
             updater::launch_uninstaller,
             monitor::hardware::get_hardware_profile,
             fleet::get_fleet_status,

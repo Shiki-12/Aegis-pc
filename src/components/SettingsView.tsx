@@ -22,12 +22,14 @@ import {
   Trash2,
   WifiOff,
 } from "lucide-react";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import type {
   AppearanceSettings,
   AppUpdateCheckResult,
+  AppUpdateProgress,
   AppVersionInfo,
   AutoStartStatus,
   DaemonSettings,
@@ -53,6 +55,9 @@ interface SettingsViewProps {
   pillConfig: PillConfig;
   simulationMode: boolean;
   offlineMode: boolean;
+  autoCheckUpdates: boolean;
+  initialUpdateResult?: AppUpdateCheckResult | null;
+  onToggleAutoCheckUpdates: (enabled: boolean) => void;
   onChangeAppearance: (next: Partial<AppearanceSettings>) => void;
   onChangeDaemonSettings: (next: Partial<DaemonSettings>) => void;
   onChangeAutostart: (enabled: boolean, runAsAdmin: boolean, startMinimized: boolean) => void;
@@ -108,6 +113,9 @@ export function SettingsView({
   pillConfig,
   simulationMode,
   offlineMode,
+  autoCheckUpdates,
+  initialUpdateResult,
+  onToggleAutoCheckUpdates,
   onChangeAppearance,
   onChangeDaemonSettings,
   onChangeAutostart,
@@ -126,36 +134,85 @@ export function SettingsView({
   const [perfDiagOpen, setPerfDiagOpen] = useState(false);
   const [perfDiag, setPerfDiag] = useState<PerfDiagnosticsSnapshot | null>(null);
   const [versionInfo, setVersionInfo] = useState<AppVersionInfo>({
-    currentVersion: "0.4.0",
+    currentVersion: "0.7.0",
     isInstalledBuild: false,
     uninstallerPath: null,
+    autoUpdaterConfigured: false,
   });
   const [updateChecking, setUpdateChecking] = useState(false);
-  const [updateResult, setUpdateResult] = useState<AppUpdateCheckResult | null>(null);
+  const [updateResult, setUpdateResult] = useState<AppUpdateCheckResult | null>(
+    initialUpdateResult ?? null,
+  );
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [uninstallErr, setUninstallErr] = useState<string | null>(null);
 
   useEffect(() => {
     void aegisBridge.getAppVersionInfo().then(setVersionInfo).catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (initialUpdateResult) {
+      setUpdateResult(initialUpdateResult);
+    }
+  }, [initialUpdateResult]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    let unlisten: UnlistenFn | null = null;
+    void listen<AppUpdateProgress>("aegis://update-progress", (ev) => {
+      if (ev.payload) {
+        setUpdateProgress(ev.payload);
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
   const handleCheckUpdate = () => {
     setUpdateChecking(true);
+    setUpdateError(null);
     setUninstallErr(null);
     void aegisBridge
-      .checkForAppUpdate()
+      .checkAndPrepareUpdate()
       .then(setUpdateResult)
       .catch((err) => {
         setUpdateResult({
           currentVersion: versionInfo.currentVersion,
           latestVersion: null,
           updateAvailable: false,
+          canAutoInstall: false,
+          source: "none",
           releaseUrl: null,
           downloadUrl: null,
+          notes: null,
           summary: err instanceof Error ? err.message : String(err),
-          checkedAt: new Date().toLocaleTimeString("id-ID", { hour12: false }),
+          checkedAt: new Date().toLocaleTimeString("en-GB", { hour12: false }),
         });
       })
       .finally(() => setUpdateChecking(false));
+  };
+
+  const handleInstallUpdate = () => {
+    setUpdateInstalling(true);
+    setUpdateError(null);
+    setUpdateProgress({
+      downloadedBytes: 0,
+      totalBytes: null,
+      percent: 0,
+      phase: "downloading",
+    });
+    void aegisBridge
+      .downloadAndInstallUpdate()
+      .catch((err) => {
+        setUpdateError(err instanceof Error ? err.message : String(err));
+        setUpdateInstalling(false);
+        setUpdateProgress(null);
+      });
   };
 
   const handleOpenUpdateUrl = (url: string) => {
@@ -991,15 +1048,22 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* 5. Tentang & Pembaruan AegisPC */}
+      {/* 5. About & Updates */}
       <section className="aegis-card space-y-3.5 rounded-[24px] p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Info className="aegis-text-primary h-4 w-4" />
             <div>
-              <h3 className="aegis-text-primary text-sm font-semibold">
-                {t.settings.aboutTitle}
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="aegis-text-primary text-sm font-semibold">
+                  {t.settings.aboutTitle}
+                </h3>
+                {versionInfo.autoUpdaterConfigured && (
+                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-600">
+                    {t.settings.signedUpdateBadge}
+                  </span>
+                )}
+              </div>
               <p className="aegis-text-muted text-[11px] tabular-nums">
                 {t.settings.installedVersion}{" "}
                 <strong className="aegis-text-primary">v{versionInfo.currentVersion}</strong>
@@ -1011,7 +1075,7 @@ export function SettingsView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={updateChecking}
+              disabled={updateChecking || updateInstalling}
               onClick={handleCheckUpdate}
               className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
             >
@@ -1022,8 +1086,9 @@ export function SettingsView({
             {versionInfo.isInstalledBuild && (
               <button
                 type="button"
+                disabled={updateInstalling}
                 onClick={handleLaunchUninstaller}
-                className="aegis-subtle-surface inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-rose-500 transition hover:bg-rose-500/12"
+                className="aegis-subtle-surface inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-rose-500 transition hover:bg-rose-500/12 disabled:opacity-50"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 {t.settings.uninstallBtn}
@@ -1032,41 +1097,137 @@ export function SettingsView({
           </div>
         </div>
 
+        <div className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
+          <div>
+            <p className="aegis-text-primary text-xs font-semibold">
+              {t.settings.autoCheckUpdatesTitle}
+            </p>
+            <p className="aegis-text-muted text-[11px]">{t.settings.autoCheckUpdatesSub}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onToggleAutoCheckUpdates(!autoCheckUpdates)}
+            className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-semibold transition ${
+              autoCheckUpdates
+                ? "bg-[#141416] text-white"
+                : "aegis-subtle-surface aegis-text-secondary"
+            }`}
+          >
+            {autoCheckUpdates ? t.common.enabled : t.common.disabled}
+          </button>
+        </div>
+
         {updateResult && (
           <div
-            className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-xs ${
+            className={`space-y-2.5 rounded-2xl border px-4 py-3 text-xs ${
               updateResult.updateAvailable
                 ? "border-emerald-500/35 bg-emerald-500/12"
                 : "border-zinc-500/20 bg-zinc-500/8"
             }`}
           >
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                {updateResult.updateAvailable && updateResult.latestVersion && (
-                  <span className="rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-bold text-white tabular-nums">
-                    {t.settings.updateAvailable} → v{updateResult.latestVersion}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  {updateResult.updateAvailable && updateResult.latestVersion && (
+                    <span className="rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                      {t.settings.updateAvailable} → v{updateResult.latestVersion}
+                    </span>
+                  )}
+                  <span className="aegis-text-muted text-[10.5px] tabular-nums">
+                    {t.settings.checkedAt} {updateResult.checkedAt}
                   </span>
+                </div>
+                <p className="aegis-text-primary mt-1 text-xs">{updateResult.summary}</p>
+                {updateResult.updateAvailable && !updateResult.canAutoInstall && (
+                  <p className="aegis-text-muted mt-0.5 text-[10.5px]">
+                    {t.settings.fallbackDownloadNote}
+                  </p>
                 )}
-                <span className="aegis-text-muted text-[10.5px] tabular-nums">
-                  {t.settings.checkedAt} {updateResult.checkedAt}
-                </span>
               </div>
-              <p className="aegis-text-primary mt-1 text-xs">{updateResult.summary}</p>
+
+              {updateResult.updateAvailable && updateResult.canAutoInstall && (
+                <button
+                  type="button"
+                  disabled={updateInstalling}
+                  onClick={handleInstallUpdate}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#141416] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {t.settings.installAndRestart}
+                </button>
+              )}
+
+              {updateResult.updateAvailable &&
+                !updateResult.canAutoInstall &&
+                (updateResult.downloadUrl || updateResult.releaseUrl) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleOpenUpdateUrl((updateResult.downloadUrl || updateResult.releaseUrl)!)
+                    }
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#141416] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {t.settings.downloadUpdate}
+                  </button>
+                )}
             </div>
 
-            {updateResult.updateAvailable && (updateResult.downloadUrl || updateResult.releaseUrl) && (
-              <button
-                type="button"
-                onClick={() =>
-                  handleOpenUpdateUrl((updateResult.downloadUrl || updateResult.releaseUrl)!)
-                }
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#141416] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
-              >
-                <Download className="h-3.5 w-3.5" />
-                {t.settings.downloadUpdate}
-              </button>
+            {updateProgress && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between text-[11px] tabular-nums">
+                  <span className="aegis-text-primary font-medium">
+                    {updateProgress.phase === "verifying"
+                      ? t.settings.verifyingUpdate
+                      : updateProgress.phase === "installing"
+                        ? t.settings.installingUpdate
+                        : updateProgress.phase === "restarting"
+                          ? t.settings.restartingUpdate
+                          : t.settings.downloadingUpdate}
+                  </span>
+                  <span className="aegis-text-secondary font-mono">
+                    {updateProgress.phase === "downloading" && updateProgress.totalBytes
+                      ? `${(updateProgress.downloadedBytes / 1_048_576).toFixed(1)} MB / ${(updateProgress.totalBytes / 1_048_576).toFixed(1)} MB • ${updateProgress.percent}%`
+                      : `${updateProgress.percent}%`}
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-500/20">
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all duration-200"
+                    style={{ width: `${Math.min(100, Math.max(4, updateProgress.percent))}%` }}
+                  />
+                </div>
+                {updateProgress.phase === "restarting" && (
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void aegisBridge.restartApp()}
+                      className="rounded-full bg-[#141416] px-3.5 py-1 text-[11px] font-semibold text-white"
+                    >
+                      {t.settings.restartToApply}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {updateResult.notes && updateResult.updateAvailable && (
+              <details className="pt-1">
+                <summary className="aegis-text-secondary cursor-pointer text-[11px] font-semibold">
+                  {t.settings.releaseNotesLabel}
+                </summary>
+                <pre className="aegis-subtle-surface aegis-text-secondary mt-1.5 max-h-32 overflow-y-auto whitespace-pre-wrap rounded-xl p-2.5 font-sans text-[11px]">
+                  {updateResult.notes}
+                </pre>
+              </details>
             )}
           </div>
+        )}
+
+        {updateError && (
+          <p className="text-xs text-rose-500">
+            {t.settings.updateFailedPrefix} {updateError}
+          </p>
         )}
 
         {uninstallErr && (

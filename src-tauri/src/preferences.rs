@@ -14,6 +14,10 @@ fn default_language() -> String {
     "en".to_string()
 }
 
+fn default_auto_check_updates() -> bool {
+    true
+}
+
 fn default_fleet_watchlist() -> Vec<String> {
     vec![
         "valorant".to_string(),
@@ -49,6 +53,8 @@ pub struct AppPreferences {
     pub language: String,
     #[serde(default = "default_fleet_watchlist")]
     pub fleet_watchlist: Vec<String>,
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for AppPreferences {
@@ -61,6 +67,7 @@ impl Default for AppPreferences {
             start_minimized: true,
             language: default_language(),
             fleet_watchlist: default_fleet_watchlist(),
+            auto_check_updates: default_auto_check_updates(),
         }
     }
 }
@@ -194,6 +201,7 @@ mod tests {
             start_minimized: true,
             language: "id".to_string(),
             fleet_watchlist: vec!["roblox".to_string(), "steam".to_string()],
+            auto_check_updates: false,
         };
         save_preferences_to_path(&file, &custom).expect("should write preferences.json");
         let loaded = load_preferences_from_path(&file);

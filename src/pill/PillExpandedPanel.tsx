@@ -3,19 +3,25 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpRight,
+  Bell,
+  Check,
   ChevronUp,
+  Copy,
   Cpu,
   Gauge,
   HardDrive,
   LayoutGrid,
+  Server,
   SlidersHorizontal,
   Sparkles,
   Thermometer,
   Wifi,
   Zap,
 } from "lucide-react";
+import { useState } from "react";
 import type {
   AppNetworkLeaderboard,
+  FleetStatusSnapshot,
   GroupedProcessesSnapshot,
   PillConfig,
 } from "../types/agent";
@@ -23,7 +29,7 @@ import { useI18n } from "../i18n/I18nContext";
 import { PillAppIcon } from "./PillAppIcon";
 import { PillCustomizePopover } from "./PillCustomizePopover";
 
-export type PillTab = "system" | "network" | "apps";
+export type PillTab = "system" | "network" | "apps" | "fleet";
 
 interface PillExpandedPanelProps {
   isDark: boolean;
@@ -44,6 +50,7 @@ interface PillExpandedPanelProps {
   networkData: AppNetworkLeaderboard | null;
   activeAdapterName: string | null;
   groupedApps: GroupedProcessesSnapshot | null;
+  fleetStatus: FleetStatusSnapshot | null;
   trimBusy: boolean;
   trimToast: string | null;
   activePowerMode?: string;
@@ -54,6 +61,7 @@ interface PillExpandedPanelProps {
   onCollapse: () => void;
   onFocusBoost: () => void;
   onOpenMainTab: (tab: string, subTab?: string) => void;
+  onDismissNotice: () => void;
 }
 
 export function PillExpandedPanel({
@@ -75,6 +83,7 @@ export function PillExpandedPanel({
   networkData,
   activeAdapterName,
   groupedApps,
+  fleetStatus,
   trimBusy,
   trimToast,
   activePowerMode = "balanced",
@@ -85,8 +94,13 @@ export function PillExpandedPanel({
   onCollapse,
   onFocusBoost,
   onOpenMainTab,
+  onDismissNotice,
 }: PillExpandedPanelProps) {
   const { t } = useI18n();
+  const [copiedCode, setCopiedCode] = useState(false);
+  const showFleetTab =
+    fleetStatus !== null &&
+    (fleetStatus.role !== "standalone" || fleetStatus.clientAdminNotices.length > 0);
   const pillSurface = isDark ? "aegis-pill-dark" : "aegis-pill-light";
   const tileCls = isDark
     ? "bg-white/[0.06] border border-white/[0.1]"
@@ -175,12 +189,19 @@ export function PillExpandedPanel({
 
       {/* Segmented Tab Switcher */}
       {!customizing && (
-        <div className={`mb-2.5 grid shrink-0 grid-cols-3 gap-1 rounded-full p-1 ${segWrapCls}`}>
+        <div
+          className={`mb-2.5 grid shrink-0 gap-1 rounded-full p-1 ${segWrapCls} ${
+            showFleetTab ? "grid-cols-4" : "grid-cols-3"
+          }`}
+        >
           {(
             [
               { id: "system", label: t.pill.tabSystem, icon: Activity },
               { id: "network", label: t.pill.tabNetwork, icon: Wifi },
               { id: "apps", label: t.pill.tabApps, icon: LayoutGrid },
+              ...(showFleetTab
+                ? [{ id: "fleet" as const, label: t.pill.tabFleet, icon: Server }]
+                : []),
             ] as const
           ).map((tabItem) => {
             const Icon = tabItem.icon;
@@ -405,7 +426,7 @@ export function PillExpandedPanel({
               {t.pill.viewNetDetails}
             </button>
           </div>
-        ) : (
+        ) : activeTab === "apps" ? (
           <div className="flex h-full flex-col justify-between gap-2">
             <div className="space-y-1.5">
               {topApps.length === 0 ? (
@@ -471,7 +492,152 @@ export function PillExpandedPanel({
               {t.pill.manageProcesses}
             </button>
           </div>
-        )}
+        ) : activeTab === "fleet" && fleetStatus ? (
+          <div className="flex h-full flex-col justify-between gap-2">
+            {fleetStatus.role === "server" ? (
+              <div className="space-y-2">
+                <div className="grid grid-cols-3 gap-1.5">
+                  <div className={`rounded-2xl p-2 text-center ${tileCls}`}>
+                    <p className={`text-[9.5px] font-semibold ${mutedCls}`}>{t.pill.fleetOnline}</p>
+                    <p className="mt-0.5 text-sm font-bold text-emerald-400 tabular-nums">
+                      {fleetStatus.nodes.filter((n) => n.status === "ONLINE").length}/
+                      {fleetStatus.nodes.length}
+                    </p>
+                  </div>
+                  <div className={`rounded-2xl p-2 text-center ${tileCls}`}>
+                    <p className={`text-[9.5px] font-semibold ${mutedCls}`}>{t.pill.fleetFlagged}</p>
+                    <p className="mt-0.5 text-sm font-bold text-amber-400 tabular-nums">
+                      {fleetStatus.nodes.filter((n) => n.flags.length > 0).length}
+                    </p>
+                  </div>
+                  <div className={`rounded-2xl p-2 text-center ${tileCls}`}>
+                    <p className={`text-[9.5px] font-semibold ${mutedCls}`}>{t.pill.fleetHighLoad}</p>
+                    <p className="mt-0.5 text-sm font-bold text-rose-400 tabular-nums">
+                      {
+                        fleetStatus.nodes.filter(
+                          (n) => n.status === "ONLINE" && (n.ramPercent >= 85 || n.cpuPercent >= 85),
+                        ).length
+                      }
+                    </p>
+                  </div>
+                </div>
+
+                {fleetStatus.joinCode && (
+                  <div className={`flex items-center justify-between rounded-2xl px-3 py-2 ${tileCls}`}>
+                    <div className="min-w-0">
+                      <p className={`text-[9.5px] ${mutedCls}`}>
+                        {fleetStatus.serverIp}:{fleetStatus.serverPort}
+                      </p>
+                      <p className="font-mono text-xs font-bold tracking-wider">
+                        {t.pill.fleetJoinCode}: {fleetStatus.joinCode}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (fleetStatus.joinCode) {
+                          void navigator.clipboard.writeText(fleetStatus.joinCode);
+                          setCopiedCode(true);
+                          window.setTimeout(() => setCopiedCode(false), 1600);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold ${iconBtnCls}`}
+                    >
+                      {copiedCode ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      {copiedCode ? t.pill.fleetCopied : "Copy"}
+                    </button>
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  {fleetStatus.nodes.filter((n) => n.flags.length > 0 || n.ramPercent >= 85 || n.cpuPercent >= 85).length === 0 ? (
+                    <p className={`py-3 text-center text-[11px] ${mutedCls}`}>{t.pill.fleetAllHealthy}</p>
+                  ) : (
+                    fleetStatus.nodes
+                      .filter((n) => n.flags.length > 0 || n.ramPercent >= 85 || n.cpuPercent >= 85)
+                      .slice(0, 3)
+                      .map((n) => (
+                        <div
+                          key={n.nodeId}
+                          className={`flex items-center justify-between rounded-xl px-2.5 py-1.5 text-[10.5px] ${tileCls}`}
+                        >
+                          <span className="truncate font-semibold">{n.displayName}</span>
+                          <span className="shrink-0 font-mono text-[10px] tabular-nums text-amber-400">
+                            CPU {n.cpuPercent}% • RAM {n.ramPercent}%
+                          </span>
+                        </div>
+                      ))
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className={`flex items-center justify-between rounded-2xl px-3 py-2 ${tileCls}`}>
+                  <div className="min-w-0">
+                    <p className={`text-[9.5px] font-semibold ${mutedCls}`}>
+                      {t.pill.fleetManagedBy}
+                    </p>
+                    <p className="truncate text-xs font-bold">
+                      {fleetStatus.clientServerName || "Fleet Hub"}
+                    </p>
+                  </div>
+                  <span className="shrink-0 font-mono text-[10px] text-emerald-400">
+                    {fleetStatus.clientLastHeartbeatAt || "LIVE"}
+                  </span>
+                </div>
+
+                {fleetStatus.clientAdminNotices.length === 0 ? (
+                  <p className={`py-6 text-center text-[11px] ${mutedCls}`}>
+                    {t.pill.fleetNoNotices}
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {fleetStatus.clientAdminNotices.slice(0, 3).map((notice) => (
+                      <div
+                        key={notice.id}
+                        className="rounded-xl border border-amber-400/35 bg-amber-400/12 px-2.5 py-2 text-[10.5px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1 font-bold text-amber-400">
+                            <Bell className="h-3 w-3" />
+                            {notice.title}
+                          </span>
+                          <span className={`font-mono text-[9px] ${mutedCls}`}>
+                            {notice.timestamp}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 line-clamp-2 text-[10px] opacity-90">
+                          {notice.message}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2">
+              {fleetStatus.role === "client" && fleetStatus.clientAdminNotices.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={onDismissNotice}
+                  className={`text-[10.5px] font-semibold hover:underline ${mutedCls}`}
+                >
+                  {t.pill.fleetClearNotice}
+                </button>
+              ) : (
+                <span />
+              )}
+              <button
+                type="button"
+                onClick={() => onOpenMainTab("fleet")}
+                className={`text-[10.5px] font-semibold hover:underline ${mutedCls}`}
+              >
+                {fleetStatus.role === "server" ? t.pill.fleetOpenHub : t.pill.fleetOpenView} →
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );
