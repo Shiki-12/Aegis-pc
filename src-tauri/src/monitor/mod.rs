@@ -19,8 +19,9 @@ use network::{
 use performance::{collect_performance, probe_gpus_blocking, GpuDeviceInfo, PerformanceSnapshot};
 use processes::{
     collect_processes, group_heavy_processes, open_process_location_impl,
-    read_physical_memory_bytes, run_safe_ram_trim_impl, terminate_process_safe_impl,
-    GroupedProcessesSnapshot, ProcessesSnapshot, RamTrimResult,
+    read_physical_memory_bytes, restart_process_safe_impl, run_safe_ram_trim_impl,
+    terminate_app_group_impl, terminate_process_safe_impl, GroupedProcessesSnapshot,
+    ProcessesSnapshot, RamTrimResult,
 };
 use startup_services::{
     collect_startup_and_services, control_windows_service_impl, toggle_startup_app_impl,
@@ -466,6 +467,23 @@ pub async fn terminate_process_safe(pid: u32, name: String) -> Result<String, St
     tokio::task::spawn_blocking(move || terminate_process_safe_impl(pid, &name))
         .await
         .map_err(|e| format!("Terminate process task error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn terminate_app_group(
+    process_name: String,
+    pids: Vec<u32>,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || terminate_app_group_impl(&process_name, pids))
+        .await
+        .map_err(|e| format!("Terminate app group task error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn restart_process_safe(pid: u32, name: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || restart_process_safe_impl(pid, &name))
+        .await
+        .map_err(|e| format!("Restart process task error: {e}"))?
 }
 
 #[tauri::command]

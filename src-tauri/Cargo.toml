@@ -1,6 +1,6 @@
 [package]
 name = "aegis-pc"
-version = "0.9.2"
+version = "0.9.3"
 description = "AegisPC - Autonomous Windows Self-Healing & Performance Agent"
 authors = ["you"]
 edition = "2024"

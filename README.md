@@ -1,6 +1,6 @@
 # AegisPC — Autonomous Windows Self-Healing & Performance Agent
 
-> **Versi:** `v0.9.2` (Signed In-App Auto-Update Test Milestone) | **Platform:** Windows 10/11 (64-bit) | **Runtime:** Tauri v2 (`com.aegispc.app`) | **AI Engine:** Xkiro API (`qwen/qwen3.8-max:free`)  
+> **Versi:** `v0.9.3` (Final Non-AI Milestone — Production-Grade Signed Release) | **Platform:** Windows 10/11 (64-bit) | **Runtime:** Tauri v2 (`com.aegispc.app`) | **AI Engine:** Xkiro API (`qwen/qwen3.8-max:free`)  
 > **Kompetisi:** Software Development — GDG on Campus IPB University (*Agentic Era: Human-AI Collaboration in the Digital Economy*)
 
 ![AegisPC Desktop Glassmorphism UI](public/demo_view.png)
@@ -25,13 +25,13 @@ Ketika laptop Windows tiba-tiba melambat ekstrem (*RAM/CPU bottleneck*), ruang p
 
 ---
 
-## 3. Daftar Fitur Lengkap (v0.9.2)
+## 3. Daftar Fitur Lengkap (v0.9.3)
 
 ### A. Pemantauan & Pengganti Task Manager Cerdas
 - **Overview Dashboard (`HealthDashboard.tsx`):** Skor Kesehatan PC (`0–100`), metrik `CPU` / `RAM` (klik untuk **Process Inspector**) / `Disk C:`, kurva *Live Telemetry*, cincin *System Hygiene*, widget dual-tab **Paling Berat | Sedot Internet** + tombol **`Focus Boost`** (`EmptyWorkingSet`), 3 pemicu gejala cepat, dan *Recent Sessions*.
 - **Details — System Monitor (`DetailsView.tsx`):** 5 sub-tab lengkap berdata Windows asli dengan bahasa awam:
   - **Performance:** CPU per-core & frekuensi, RAM & commit charge, daftar drive & live Disk Read/Write MB/s, serta GPU multi-vendor (NVIDIA via `nvidia-smi`, AMD/Intel via WMI/PDH).
-  - **Processes:** Pengelompokan cerdas **Grouped by App** dengan ikon `.exe` asli (batch cache permanen), heat-bar dampak, penanda proses `Protected`, *Open File Location*, dan *End Task* aman.
+  - **Processes:** Pengelompokan cerdas **Grouped by App** dengan ikon `.exe` asli (batch cache permanen), heat-bar dampak, penanda proses `Protected`, *Open File Location*, **`Restart`** (mendukung **`explorer.exe`** & aplikasi pengguna biasa), dan **`End Task`** aman (per-PID maupun per-grup).
   - **Network:** Kecepatan **Per-App (Mbps)** via Win32 TCP EStats (Mode Admin) dengan fallback otomatis `EXACT_ESTATS` / `ESTIMATED_STANDARD`, tabel koneksi TCP/UDP aktif, dan penerjemah port ke bahasa awam (`443` → HTTPS, `53` → DNS, dll.).
   - **Startup & Services:** Daftar *Startup Apps* (`HKCU`/`HKLM`/folder Startup) dengan toggle aman, serta daftar *Windows Services* via Win32 SCM.
   - **Thermal & Power:** Engine sensor suhu **5-lapis jujur** (LibreHardwareMonitor/OpenHardwareMonitor WMI bridge, NVML, WMI ThermalZone dengan deduplikasi `TZ0`, STORAGE SMART, baterai & Power Plan) + *Aegis Thermal Insight*.
@@ -68,9 +68,9 @@ Dibangun dengan `rusqlite` (`bundled`, tanpa DLL eksternal), mode **WAL**, dan `
 - Dukungan **Cloudflare Quick Tunnel** (`cloudflared`) opsional untuk akses jarak jauh.
 - Toggle izin opt-in **Remote Control** (*Matikan App* ber-denylist, *Focus Boost*, *Flush DNS*, *Power Plan*, *Kunci Layar PC*, dan *Deep Audit*) dengan log audit real-time.
 
-### F. Dwibahasa (`EN` / `ID`), Kontrol Sistem & Installer v0.9.2
+### F. Dwibahasa (`EN` / `ID`), Kontrol Sistem & Installer v0.9.3
 - **Full Bilingual i18n (`EN` American English Default & `ID` Natural Tech Indonesian):**
-  - Arsitektur i18n *type-safe* di `src/i18n/` (`485` key terverifikasi `node scripts/verify-i18n.mjs`) + backend runtime `src-tauri/src/i18n.rs`.
+  - Arsitektur i18n *type-safe* di `src/i18n/` (`502` key terverifikasi `node scripts/verify-i18n.mjs`) + backend runtime `src-tauri/src/i18n.rs`.
   - Switch bahasa langsung (**Settings → Language / Bahasa**, modal First-Run `EN | ID`, dan tombol `EN | ID` di Remote Web Dashboard) yang menyinkronkan **Main Window**, **Floating Pill HUD**, **System Tray menu & tooltip**, **Proactive Toast Notifications**, serta **translator Maintenance**.
   - Installer NSIS, Custom Interactive Uninstaller, *Terms of Service*, dan *Privacy Policy* (`src-tauri/LICENSE-TOS.txt` & `src-tauri/nsis/hooks.nsh`) seluruhnya **100% American English (`en-US`)**.
 - **First-Run TOS & Privacy Gate + Default Always-Admin Fallback:** Modal persetujuan 1 kali (`preferences.json` lintas sesi Standard/Admin) dengan opsi auto-elevasi Administrator dan fallback aman ke Standard Mode bila UAC ditolak.
@@ -111,7 +111,7 @@ Dibangun dengan `rusqlite` (`bundled`, tanpa DLL eksternal), mode **WAL**, dan `
 | **Local Storage** | SQLite (`rusqlite` `bundled`, WAL mode) di `%APPDATA%\AegisPC\aegis.db` & preferensi lintas privilege di `preferences.json` |
 | **Frontend UI** | React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons, QR Code SVG, Custom Responsive SVG Charts |
 | **AI Reasoning** | Xkiro API (`https://api.xkiro.com/v1/chat/completions`, model `qwen/qwen3.8-max:free`) via HTTPS (`reqwest` + `rustls`) |
-| **Packaging** | NSIS (`AegisPC_0.9.2_x64-setup.exe` + `.sig` + `latest.json`) & WiX MSI (`AegisPC_0.9.2_x64_en-US.msi`) |
+| **Packaging** | NSIS (`AegisPC_0.9.3_x64-setup.exe` + `.sig` + `latest.json`) & WiX MSI (`AegisPC_0.9.3_x64_en-US.msi`) |
 
 ---
 
@@ -188,9 +188,9 @@ aegis-pc/
 ## 7. Instalasi & Pengembangan Lokal
 
 ### Untuk Pengguna Akhir (Releases)
-Unduh installer terbaru dari halaman **GitHub Releases** (`v0.9.2`):
-- **`AegisPC_0.9.2_x64-setup.exe`** (*Direkomendasikan* — Signed In-App Auto-Update, tema Dark Aurora, Seamless Next-Next Setup, & Custom Interactive Uninstaller `en-US`)
-- **`AegisPC_0.9.2_x64_en-US.msi`** (Windows Installer standar untuk deployment / organisasi)
+Unduh installer terbaru dari halaman **GitHub Releases** (`v0.9.3`):
+- **`AegisPC_0.9.3_x64-setup.exe`** (*Direkomendasikan* — Signed In-App Auto-Update Modal, UAC Relaunch, tema Dark Aurora, Seamless Next-Next Setup, & Custom Interactive Uninstaller `en-US`)
+- **`AegisPC_0.9.3_x64_en-US.msi`** (Windows Installer standar untuk deployment / organisasi)
 
 ### Untuk Pengembang
 1. **Prasyarat:** Windows 10/11 (64-bit), Node.js LTS, Rust (`stable-x86_64-pc-windows-msvc`), Visual Studio C++ Build Tools, dan Microsoft Edge WebView2 Runtime.
@@ -230,7 +230,7 @@ Unduh installer terbaru dari halaman **GitHub Releases** (`v0.9.2`):
 ## 9. Roadmap, Dokumentasi & Lisensi
 
 - **Minggu 1 (15 – 21 Des 2026):** Fondasi Tauri v2 Glassmorphism Shell, *real telemetry daemon*, System Tray lifecycle, & UI inti. *(Selesai)*
-- **Minggu 2 (22 – 28 Des 2026):** *System Monitor*, *Floating Pill HUD (Fleet-aware)*, *Remote Monitor/Control*, **Fleet Monitor (3-Layer LAN Discovery + Rich NIC/BIOS Profiler + Native Windows Toast)**, **In-App Auto-Updater (`tauri-plugin-updater`)**, **SQLite (`aegis.db`)**, **5 Fitur Maintenance Non-AI**, **Proactive Alerts**, **Full Bilingual i18n (`EN`/`ID` 465 keys)**, dan **Installer v0.9.0 (NSIS Aurora + MSI)**. *(Selesai)*
+- **Minggu 2 (22 – 28 Des 2026):** *System Monitor* (termasuk *Restart* & *End Task* grup di tab Processes), *Floating Pill HUD (Fleet-aware)*, *Remote Monitor/Control*, **Fleet Monitor (3-Layer LAN + Admin Approval Gate + HMAC-SHA256 + Blocklist)**, **Signed In-App Auto-Updater Modal + UAC Relaunch**, **SQLite (`aegis.db`) + Audit Log Export CSV/JSON**, **Route Code-Splitting (`448 kB`)**, **Full Bilingual i18n (`EN`/`ID`)**, dan **Installer v0.9.3 (Final Non-AI Milestone)**. *(Selesai & Locked)*
 - **Minggu 3 & Submit (29 Des 2026 – 6 Jan 2027):** Integrasi akhir **Xkiro AI Tool Calling (`qwen/qwen3.8-max:free`)**, bugfix & *end-to-end testing* di perangkat bersih, Video Demo, Poster, dan Proposal Teknis.
 - **Dokumentasi:** [docs/PRD.md](docs/PRD.md) | [docs/architecture.md](docs/architecture.md) | [docs/database-schema.md](docs/database-schema.md)
 - **Lisensi:** MIT License — rincian TOS & Kebijakan Privasi tersedia di [src-tauri/LICENSE-TOS.txt](src-tauri/LICENSE-TOS.txt). Disiapkan untuk kompetisi Software Development GDG on Campus IPB University.

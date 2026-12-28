@@ -7,13 +7,13 @@ import {
   List,
   Lock,
   OctagonX,
+  RotateCw,
   Search,
   ShieldAlert,
-  Sparkles,
 } from "lucide-react";
 import type {
   DetailedProcessInfo,
-  DiagnosticTriggerContext,
+  GroupedAppProcess,
   GroupedProcessesSnapshot,
   ProcessesSnapshot,
 } from "../../types/agent";
@@ -24,7 +24,8 @@ interface ProcessesSubTabProps {
   groupedData?: GroupedProcessesSnapshot | null;
   onOpenLocation: (pid: number) => void;
   onTerminateProcess: (pid: number, name: string) => void;
-  onAnalyzeWithAI: (ctx: DiagnosticTriggerContext) => void;
+  onTerminateGroup: (processName: string, pids: number[]) => void;
+  onRestartProcess: (pid: number, name: string) => void;
 }
 
 type GroupFilter = "ALL" | "APP" | "BACKGROUND" | "WINDOWS";
@@ -36,7 +37,8 @@ export function ProcessesSubTab({
   groupedData = null,
   onOpenLocation,
   onTerminateProcess,
-  onAnalyzeWithAI,
+  onTerminateGroup,
+  onRestartProcess,
 }: ProcessesSubTabProps) {
   const [viewMode, setViewMode] = useState<"grouped" | "flat">("grouped");
   const [query, setQuery] = useState("");
@@ -45,6 +47,7 @@ export function ProcessesSubTab({
   const [flatSort, setFlatSort] = useState<FlatSortKey>("memoryMb");
   const [expandedApps, setExpandedApps] = useState<Record<string, boolean>>({});
   const [confirmKill, setConfirmKill] = useState<DetailedProcessInfo | null>(null);
+  const [confirmKillGroup, setConfirmKillGroup] = useState<GroupedAppProcess | null>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(35);
 
   const filteredGrouped = useMemo(() => {
@@ -373,30 +376,39 @@ export function ProcessesSubTab({
                               <button
                                 type="button"
                                 onClick={() => onOpenLocation(primaryChild.pid)}
-                                title="Buka Lokasi File"
+                                title="Open File Location"
                                 className="aegis-subtle-surface aegis-text-secondary inline-flex h-7 w-7 items-center justify-center rounded-full transition hover:opacity-80"
                               >
                                 <FolderOpen className="h-3.5 w-3.5" />
                               </button>
                             )}
-                            {!app.isProtected && primaryChild && (
+                            {primaryChild &&
+                              (!app.isProtected ||
+                                app.processName.toLowerCase() === "explorer.exe") &&
+                              app.processName.toLowerCase() !== "aegis-pc.exe" && (
+                                <button
+                                  type="button"
+                                  onClick={() => onRestartProcess(primaryChild.pid, app.processName)}
+                                  title={
+                                    app.processName.toLowerCase() === "explorer.exe"
+                                      ? "Restart Windows Explorer"
+                                      : `Restart ${app.friendlyName}`
+                                  }
+                                  className="aegis-subtle-surface aegis-text-primary inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[10px] font-semibold transition hover:bg-sky-500/20 hover:text-sky-500"
+                                >
+                                  <RotateCw className="h-3 w-3" />
+                                  Restart
+                                </button>
+                              )}
+                            {!app.isProtected && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  onAnalyzeWithAI({
-                                    sourceTab: "processes",
-                                    title: `Audit Aplikasi Berat: ${app.friendlyName}`,
-                                    summary: `${app.friendlyName} (${app.processCount} proses) memakai ${app.totalRamMb.toFixed(0)} MB RAM (${app.ramSharePercent.toFixed(1)}%) & ${app.totalCpuPercent.toFixed(1)}% CPU.`,
-                                    targetProcessName: app.processName,
-                                    targetPid: primaryChild.pid,
-                                    targetMemoryMb: app.totalRamMb,
-                                  })
-                                }
-                                title="Analisis dengan Aegis AI"
-                                className="aegis-subtle-surface aegis-text-primary inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[10px] font-semibold transition hover:bg-[#141416] hover:text-white"
+                                onClick={() => setConfirmKillGroup(app)}
+                                title={`End Task: ${app.friendlyName}`}
+                                className="inline-flex h-7 items-center gap-1 rounded-full border border-rose-500/25 bg-rose-500/10 px-2.5 text-[10px] font-semibold text-rose-500 transition hover:bg-rose-600 hover:text-white"
                               >
-                                <Sparkles className="h-3 w-3" />
-                                AI
+                                <OctagonX className="h-3 w-3" />
+                                End
                               </button>
                             )}
                           </div>
@@ -542,32 +554,23 @@ export function ProcessesSubTab({
                           <button
                             type="button"
                             onClick={() => onOpenLocation(proc.pid)}
-                            title="Buka Lokasi File di Windows Explorer"
+                            title="Open File Location"
                             className="aegis-subtle-surface aegis-text-secondary inline-flex h-7 w-7 items-center justify-center rounded-full transition hover:opacity-80"
                           >
                             <FolderOpen className="h-3.5 w-3.5" />
                           </button>
 
-                          {!proc.isProtected && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onAnalyzeWithAI({
-                                  sourceTab: "processes",
-                                  title: `Audit Proses Berat: ${proc.friendlyName} (${proc.name})`,
-                                  summary: `Proses ${proc.name} (PID ${proc.pid}) memakai ${proc.memoryMb.toFixed(0)} MB RAM, ${proc.cpuPercent.toFixed(1)}% CPU, dan ${proc.activeConnections} koneksi aktif.`,
-                                  targetProcessName: proc.name,
-                                  targetPid: proc.pid,
-                                  targetMemoryMb: proc.memoryMb,
-                                })
-                              }
-                              title="Analisis dengan Aegis AI"
-                              className="aegis-subtle-surface aegis-text-primary inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[10px] font-semibold transition hover:bg-[#141416] hover:text-white"
-                            >
-                              <Sparkles className="h-3 w-3" />
-                              AI
-                            </button>
-                          )}
+                          {(!proc.isProtected || proc.name.toLowerCase() === "explorer.exe") &&
+                            proc.name.toLowerCase() !== "aegis-pc.exe" && (
+                              <button
+                                type="button"
+                                onClick={() => onRestartProcess(proc.pid, proc.name)}
+                                title={`Restart ${proc.friendlyName}`}
+                                className="aegis-subtle-surface aegis-text-primary inline-flex h-7 w-7 items-center justify-center rounded-full transition hover:bg-sky-500/20 hover:text-sky-500"
+                              >
+                                <RotateCw className="h-3.5 w-3.5" />
+                              </button>
+                            )}
 
                           <button
                             type="button"
@@ -575,8 +578,8 @@ export function ProcessesSubTab({
                             onClick={() => setConfirmKill(proc)}
                             title={
                               proc.isProtected
-                                ? "Proses vital Windows tidak dapat dihentikan"
-                                : "Hentikan Proses (End Task)"
+                                ? "Protected Windows process cannot be stopped"
+                                : "End Task"
                             }
                             className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-rose-500/25 bg-rose-500/10 text-rose-500 transition hover:bg-rose-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                           >
@@ -593,7 +596,61 @@ export function ProcessesSubTab({
         </div>
       )}
 
-      {/* Explicit End Task Confirmation Modal */}
+      {/* Explicit End Task Confirmation Modal (Single PID or Grouped App) */}
+      {confirmKillGroup && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-sm"
+          onClick={() => setConfirmKillGroup(null)}
+        >
+          <div
+            className="aegis-sticky-glass w-full max-w-md rounded-[24px] p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-500">
+                <ShieldAlert className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="aegis-text-primary text-sm font-bold">
+                  End Task: {confirmKillGroup.friendlyName}
+                </h3>
+                <p className="aegis-text-secondary mt-1 text-xs leading-relaxed">
+                  Close all <strong>{confirmKillGroup.processCount}</strong> processes of{" "}
+                  <strong>{confirmKillGroup.processName}</strong> (
+                  <strong>
+                    {confirmKillGroup.totalRamMb >= 1024
+                      ? `${(confirmKillGroup.totalRamMb / 1024).toFixed(2)} GB`
+                      : `${Math.round(confirmKillGroup.totalRamMb)} MB`}
+                  </strong>{" "}
+                  RAM). Unsaved work in this app may be lost.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmKillGroup(null)}
+                className="aegis-subtle-surface aegis-text-primary rounded-full px-4 py-1.5 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = confirmKillGroup;
+                  setConfirmKillGroup(null);
+                  onTerminateGroup(target.processName, target.pids);
+                }}
+                className="rounded-full bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700"
+              >
+                End All Processes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {confirmKill && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-sm"
