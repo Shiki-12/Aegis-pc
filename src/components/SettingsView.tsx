@@ -134,7 +134,7 @@ export function SettingsView({
   const [perfDiagOpen, setPerfDiagOpen] = useState(false);
   const [perfDiag, setPerfDiag] = useState<PerfDiagnosticsSnapshot | null>(null);
   const [versionInfo, setVersionInfo] = useState<AppVersionInfo>({
-    currentVersion: "0.7.0",
+    currentVersion: "0.9.0",
     isInstalledBuild: false,
     uninstallerPath: null,
     autoUpdaterConfigured: false,
