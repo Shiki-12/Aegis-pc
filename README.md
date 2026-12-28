@@ -1,6 +1,6 @@
 # AegisPC — Autonomous Windows Self-Healing & Performance Agent
 
-> **Versi:** `v0.7.0` (Fleet Monitor & Full Monitoring Milestone) | **Platform:** Windows 10/11 (64-bit) | **Runtime:** Tauri v2 (`com.aegispc.app`) | **AI Engine:** Xkiro API (`qwen/qwen3.8-max:free`)  
+> **Versi:** `v0.9.0` (Pre-AI Final Milestone — Fleet 3-Layer LAN, Auto-Updater & Dynamic Pill) | **Platform:** Windows 10/11 (64-bit) | **Runtime:** Tauri v2 (`com.aegispc.app`) | **AI Engine:** Xkiro API (`qwen/qwen3.8-max:free`)  
 > **Kompetisi:** Software Development — GDG on Campus IPB University (*Agentic Era: Human-AI Collaboration in the Digital Economy*)
 
 ![AegisPC Desktop Glassmorphism UI](public/demo_view.png)
@@ -25,7 +25,7 @@ Ketika laptop Windows tiba-tiba melambat ekstrem (*RAM/CPU bottleneck*), ruang p
 
 ---
 
-## 3. Daftar Fitur Lengkap (v0.7.0)
+## 3. Daftar Fitur Lengkap (v0.9.0)
 
 ### A. Pemantauan & Pengganti Task Manager Cerdas
 - **Overview Dashboard (`HealthDashboard.tsx`):** Skor Kesehatan PC (`0–100`), metrik `CPU` / `RAM` (klik untuk **Process Inspector**) / `Disk C:`, kurva *Live Telemetry*, cincin *System Hygiene*, widget dual-tab **Paling Berat | Sedot Internet** + tombol **`Focus Boost`** (`EmptyWorkingSet`), 3 pemicu gejala cepat, dan *Recent Sessions*.
@@ -68,9 +68,9 @@ Dibangun dengan `rusqlite` (`bundled`, tanpa DLL eksternal), mode **WAL**, dan `
 - Dukungan **Cloudflare Quick Tunnel** (`cloudflared`) opsional untuk akses jarak jauh.
 - Toggle izin opt-in **Remote Control** (*Matikan App* ber-denylist, *Focus Boost*, *Flush DNS*, *Power Plan*, *Kunci Layar PC*, dan *Deep Audit*) dengan log audit real-time.
 
-### F. Dwibahasa (`EN` / `ID`), Kontrol Sistem & Installer v0.7.0
+### F. Dwibahasa (`EN` / `ID`), Kontrol Sistem & Installer v0.9.0
 - **Full Bilingual i18n (`EN` American English Default & `ID` Natural Tech Indonesian):**
-  - Arsitektur i18n *type-safe* di `src/i18n/` (`426` key terverifikasi `node scripts/verify-i18n.mjs`) + backend runtime `src-tauri/src/i18n.rs`.
+  - Arsitektur i18n *type-safe* di `src/i18n/` (`465` key terverifikasi `node scripts/verify-i18n.mjs`) + backend runtime `src-tauri/src/i18n.rs`.
   - Switch bahasa langsung (**Settings → Language / Bahasa**, modal First-Run `EN | ID`, dan tombol `EN | ID` di Remote Web Dashboard) yang menyinkronkan **Main Window**, **Floating Pill HUD**, **System Tray menu & tooltip**, **Proactive Toast Notifications**, serta **translator Maintenance**.
   - Installer NSIS, Custom Interactive Uninstaller, *Terms of Service*, dan *Privacy Policy* (`src-tauri/LICENSE-TOS.txt` & `src-tauri/nsis/hooks.nsh`) seluruhnya **100% American English (`en-US`)**.
 - **First-Run TOS & Privacy Gate + Default Always-Admin Fallback:** Modal persetujuan 1 kali (`preferences.json` lintas sesi Standard/Admin) dengan opsi auto-elevasi Administrator dan fallback aman ke Standard Mode bila UAC ditolak.
@@ -111,7 +111,7 @@ Dibangun dengan `rusqlite` (`bundled`, tanpa DLL eksternal), mode **WAL**, dan `
 | **Local Storage** | SQLite (`rusqlite` `bundled`, WAL mode) di `%APPDATA%\AegisPC\aegis.db` & preferensi lintas privilege di `preferences.json` |
 | **Frontend UI** | React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons, QR Code SVG, Custom Responsive SVG Charts |
 | **AI Reasoning** | Xkiro API (`https://api.xkiro.com/v1/chat/completions`, model `qwen/qwen3.8-max:free`) via HTTPS (`reqwest` + `rustls`) |
-| **Packaging** | NSIS (`AegisPC_0.7.0_x64-setup.exe`, custom `hooks.nsh` + 24-bit Aurora BMP) & WiX MSI (`AegisPC_0.7.0_x64_en-US.msi`) |
+| **Packaging** | NSIS (`AegisPC_0.9.0_x64-setup.exe`, custom `hooks.nsh` + 24-bit Aurora BMP) & WiX MSI (`AegisPC_0.9.0_x64_en-US.msi`) |
 
 ---
 
@@ -188,9 +188,9 @@ aegis-pc/
 ## 7. Instalasi & Pengembangan Lokal
 
 ### Untuk Pengguna Akhir (Releases)
-Unduh installer terbaru dari halaman **GitHub Releases** (`v0.7.0`):
-- **`AegisPC_0.7.0_x64-setup.exe`** (*Direkomendasikan* — tema Dark Aurora, Smart Update, & Custom Interactive Uninstaller `en-US`)
-- **`AegisPC_0.7.0_x64_en-US.msi`** (Windows Installer standar untuk deployment / organisasi)
+Unduh installer terbaru dari halaman **GitHub Releases** (`v0.9.0`):
+- **`AegisPC_0.9.0_x64-setup.exe`** (*Direkomendasikan* — tema Dark Aurora, Smart Update, & Custom Interactive Uninstaller `en-US`)
+- **`AegisPC_0.9.0_x64_en-US.msi`** (Windows Installer standar untuk deployment / organisasi)
 
 ### Untuk Pengembang
 1. **Prasyarat:** Windows 10/11 (64-bit), Node.js LTS, Rust (`stable-x86_64-pc-windows-msvc`), Visual Studio C++ Build Tools, dan Microsoft Edge WebView2 Runtime.
@@ -230,7 +230,7 @@ Unduh installer terbaru dari halaman **GitHub Releases** (`v0.7.0`):
 ## 9. Roadmap, Dokumentasi & Lisensi
 
 - **Minggu 1 (15 – 21 Des 2026):** Fondasi Tauri v2 Glassmorphism Shell, *real telemetry daemon*, System Tray lifecycle, & UI inti. *(Selesai)*
-- **Minggu 2 (22 – 28 Des 2026):** *System Monitor*, *Floating Pill HUD*, *Remote Monitor/Control*, **Fleet Monitor (Multi-PC LAN)**, **SQLite (`aegis.db`)**, **5 Fitur Maintenance Non-AI**, **Proactive Alerts**, **Full Bilingual i18n (`EN`/`ID`)**, dan **Installer v0.7.0 (NSIS Aurora + MSI)**. *(Selesai)*
+- **Minggu 2 (22 – 28 Des 2026):** *System Monitor*, *Floating Pill HUD (Fleet-aware)*, *Remote Monitor/Control*, **Fleet Monitor (3-Layer LAN Discovery + Rich NIC/BIOS Profiler + Native Windows Toast)**, **In-App Auto-Updater (`tauri-plugin-updater`)**, **SQLite (`aegis.db`)**, **5 Fitur Maintenance Non-AI**, **Proactive Alerts**, **Full Bilingual i18n (`EN`/`ID` 465 keys)**, dan **Installer v0.9.0 (NSIS Aurora + MSI)**. *(Selesai)*
 - **Minggu 3 & Submit (29 Des 2026 – 6 Jan 2027):** Integrasi akhir **Xkiro AI Tool Calling (`qwen/qwen3.8-max:free`)**, bugfix & *end-to-end testing* di perangkat bersih, Video Demo, Poster, dan Proposal Teknis.
 - **Dokumentasi:** [docs/PRD.md](docs/PRD.md) | [docs/architecture.md](docs/architecture.md) | [docs/database-schema.md](docs/database-schema.md)
 - **Lisensi:** MIT License — rincian TOS & Kebijakan Privasi tersedia di [src-tauri/LICENSE-TOS.txt](src-tauri/LICENSE-TOS.txt). Disiapkan untuk kompetisi Software Development GDG on Campus IPB University.
