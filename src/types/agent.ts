@@ -80,6 +80,8 @@ export interface AppPreferences {
   defaultAdmin: boolean;
   autoStartRequested: boolean;
   startMinimized: boolean;
+  language?: string;
+  autoCheckUpdates?: boolean;
 }
 
 export interface CollectorTiming {
@@ -534,16 +536,27 @@ export interface AppVersionInfo {
   currentVersion: string;
   isInstalledBuild: boolean;
   uninstallerPath?: string | null;
+  autoUpdaterConfigured: boolean;
 }
 
 export interface AppUpdateCheckResult {
   currentVersion: string;
   latestVersion?: string | null;
   updateAvailable: boolean;
+  canAutoInstall: boolean;
+  source: string;
   releaseUrl?: string | null;
   downloadUrl?: string | null;
+  notes?: string | null;
   summary: string;
   checkedAt: string;
+}
+
+export interface AppUpdateProgress {
+  downloadedBytes: number;
+  totalBytes?: number | null;
+  percent: number;
+  phase: "downloading" | "verifying" | "installing" | "restarting" | string;
 }
 
 export interface StorageDriveProfile {
@@ -552,6 +565,19 @@ export interface StorageDriveProfile {
   kind: string;
   totalGb: number;
   freeGb: number;
+}
+
+export interface NetworkAdapterProfile {
+  name: string;
+  description: string;
+  kind: "Ethernet" | "Wi-Fi" | "Virtual" | "Other" | string;
+  ipv4?: string | null;
+  subnetMask?: string | null;
+  gateway?: string | null;
+  macAddress?: string | null;
+  linkSpeedMbps?: number | null;
+  dnsServers: string[];
+  isUp: boolean;
 }
 
 export interface HardwareProfile {
@@ -573,6 +599,13 @@ export interface HardwareProfile {
   storageDrives: StorageDriveProfile[];
   localIpv4?: string | null;
   isAdmin: boolean;
+  motherboard?: string;
+  biosVersion?: string;
+  architecture?: string;
+  ramSlotsUsed?: number | null;
+  defaultGateway?: string | null;
+  dnsServers?: string[];
+  networkAdapters?: NetworkAdapterProfile[];
 }
 
 export type FleetRole = "standalone" | "server" | "client";

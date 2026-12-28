@@ -21,6 +21,22 @@ pub struct StorageDriveProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NetworkAdapterProfile {
+    pub name: String,
+    pub description: String,
+    pub kind: String,
+    pub ipv4: Option<String>,
+    pub subnet_mask: Option<String>,
+    pub gateway: Option<String>,
+    pub mac_address: Option<String>,
+    pub link_speed_mbps: Option<u64>,
+    #[serde(default)]
+    pub dns_servers: Vec<String>,
+    pub is_up: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HardwareProfile {
     pub computer_name: String,
     pub os_name: String,
@@ -40,6 +56,20 @@ pub struct HardwareProfile {
     pub storage_drives: Vec<StorageDriveProfile>,
     pub local_ipv4: Option<String>,
     pub is_admin: bool,
+    #[serde(default)]
+    pub motherboard: String,
+    #[serde(default)]
+    pub bios_version: String,
+    #[serde(default)]
+    pub architecture: String,
+    #[serde(default)]
+    pub ram_slots_used: Option<usize>,
+    #[serde(default)]
+    pub default_gateway: Option<String>,
+    #[serde(default)]
+    pub dns_servers: Vec<String>,
+    #[serde(default)]
+    pub network_adapters: Vec<NetworkAdapterProfile>,
 }
 
 pub fn detect_primary_lan_ipv4() -> Option<String> {
@@ -56,17 +86,36 @@ pub fn detect_primary_lan_ipv4() -> Option<String> {
 }
 
 #[derive(Deserialize)]
+struct RawWmiAdapter {
+    name: Option<String>,
+    description: Option<String>,
+    kind: Option<String>,
+    ipv4: Option<String>,
+    subnet_mask: Option<String>,
+    gateway: Option<String>,
+    mac_address: Option<String>,
+    link_speed_mbps: Option<u64>,
+    dns_servers: Option<Vec<String>>,
+    is_up: Option<bool>,
+}
+
+#[derive(Deserialize)]
 struct RawWmiHardware {
     computer_name: Option<String>,
     os_name: Option<String>,
     os_build: Option<String>,
+    os_arch: Option<String>,
     manufacturer: Option<String>,
     model: Option<String>,
+    motherboard: Option<String>,
+    bios_version: Option<String>,
     ram_type_code: Option<u32>,
     ram_speed_mhz: Option<u32>,
+    ram_slots_used: Option<usize>,
     gpu_name: Option<String>,
     gpu_vram_bytes: Option<u64>,
     disk_models: Option<Vec<String>>,
+    adapters: Option<Vec<RawWmiAdapter>>,
 }
 
 fn map_smbios_ram_type(code: u32) -> &'static str {
@@ -83,21 +132,70 @@ fn probe_wmi_hardware() -> Option<RawWmiHardware> {
 $ErrorActionPreference = 'SilentlyContinue'
 $cs = Get-CimInstance Win32_ComputerSystem | Select-Object -First 1
 $os = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1
-$mem = Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1
+$bb = Get-CimInstance Win32_BaseBoard | Select-Object -First 1
+$bios = Get-CimInstance Win32_BIOS | Select-Object -First 1
+$mems = @(Get-CimInstance Win32_PhysicalMemory)
+$mem = $mems | Select-Object -First 1
 $gpu = Get-CimInstance Win32_VideoController | Sort-Object AdapterRAM -Descending | Select-Object -First 1
 $disks = @(Get-CimInstance Win32_DiskDrive | ForEach-Object { if ($_.Model) { $_.Model } })
+
+$configs = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled = TRUE'
+$physMap = @{}
+Get-CimInstance Win32_NetworkAdapter | ForEach-Object {
+    if ($_.Index -ne $null) { $physMap[[string]$_.Index] = $_ }
+}
+$adapters = @()
+foreach ($cfg in $configs) {
+    $na = $physMap[[string]$cfg.Index]
+    $desc = if ($cfg.Description) { $cfg.Description.Trim() } else { '' }
+    $netName = if ($na.NetConnectionID) { $na.NetConnectionID.Trim() } else { $desc }
+    $dl = "$netName $desc".ToLower()
+    if ($dl -match 'loopback|teredo|isatap|wan miniport|npcap') { continue }
+    $kind = if ($dl -match 'wi-fi|wifi|wireless|802\.11') { 'Wi-Fi' }
+            elseif ($dl -match 'virtual|hyper-v|vmware|virtualbox|tailscale|docker|wsl|vpn|tap-|tun') { 'Virtual' }
+            elseif ($dl -match 'ethernet|lan|realtek pcie|intel\(r\) ethernet|killer e') { 'Ethernet' }
+            else { 'Other' }
+    $ipv4 = @($cfg.IPAddress | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' }) | Select-Object -First 1
+    $mask = @($cfg.IPSubnet | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' }) | Select-Object -First 1
+    $gw = @($cfg.DefaultIPGateway | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' }) | Select-Object -First 1
+    $dns = @($cfg.DNSServerSearchOrder | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' })
+    $speedMbps = if ($na.Speed -and [uint64]$na.Speed -gt 0 -and [uint64]$na.Speed -lt 1000000000000) {
+        [uint64][math]::Round([double]$na.Speed / 1000000)
+    } else { 0 }
+    $adapters += [PSCustomObject]@{
+        name = $netName
+        description = $desc
+        kind = $kind
+        ipv4 = if ($ipv4) { [string]$ipv4 } else { $null }
+        subnet_mask = if ($mask) { [string]$mask } else { $null }
+        gateway = if ($gw) { [string]$gw } else { $null }
+        mac_address = if ($cfg.MACAddress) { [string]$cfg.MACAddress } else { $null }
+        link_speed_mbps = $speedMbps
+        dns_servers = $dns
+        is_up = $true
+    }
+}
+
+$bbStr = if ($bb.Manufacturer -or $bb.Product) { ("$($bb.Manufacturer) $($bb.Product)").Trim() } else { '' }
+$biosStr = if ($bios.SMBIOSBIOSVersion) { $bios.SMBIOSBIOSVersion.Trim() } elseif ($bios.Version) { $bios.Version.Trim() } else { '' }
+
 [PSCustomObject]@{
     computer_name = if ($cs.Name) { $cs.Name } else { $env:COMPUTERNAME }
     os_name = if ($os.Caption) { ($os.Caption -replace 'Microsoft\s+', '').Trim() } else { 'Windows' }
     os_build = if ($os.BuildNumber) { [string]$os.BuildNumber } else { '' }
+    os_arch = if ($os.OSArchitecture) { $os.OSArchitecture.Trim() } else { '64-bit' }
     manufacturer = if ($cs.Manufacturer) { $cs.Manufacturer.Trim() } else { 'PC' }
     model = if ($cs.Model) { $cs.Model.Trim() } else { 'Windows PC' }
+    motherboard = $bbStr
+    bios_version = $biosStr
     ram_type_code = if ($mem.SMBIOSMemoryType) { [uint32]$mem.SMBIOSMemoryType } else { 0 }
     ram_speed_mhz = if ($mem.ConfiguredClockSpeed) { [uint32]$mem.ConfiguredClockSpeed } elseif ($mem.Speed) { [uint32]$mem.Speed } else { 0 }
+    ram_slots_used = $mems.Count
     gpu_name = if ($gpu.Name) { $gpu.Name.Trim() } else { '' }
     gpu_vram_bytes = if ($gpu.AdapterRAM) { [uint64]$gpu.AdapterRAM } else { 0 }
     disk_models = $disks
-} | ConvertTo-Json -Compress -Depth 3
+    adapters = $adapters
+} | ConvertTo-Json -Compress -Depth 4
 "#;
 
     let out = hidden_command("powershell")
@@ -184,6 +282,12 @@ fn collect_hardware_profile_fresh() -> HardwareProfile {
         .and_then(|w| w.os_build.clone())
         .unwrap_or_default();
 
+    let architecture = wmi
+        .as_ref()
+        .and_then(|w| w.os_arch.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "64-bit".to_string());
+
     let manufacturer = wmi
         .as_ref()
         .and_then(|w| w.manufacturer.clone())
@@ -192,6 +296,15 @@ fn collect_hardware_profile_fresh() -> HardwareProfile {
         .as_ref()
         .and_then(|w| w.model.clone())
         .unwrap_or_else(|| "Windows PC".to_string());
+
+    let motherboard = wmi
+        .as_ref()
+        .and_then(|w| w.motherboard.clone())
+        .unwrap_or_default();
+    let bios_version = wmi
+        .as_ref()
+        .and_then(|w| w.bios_version.clone())
+        .unwrap_or_default();
 
     let ram_type = wmi
         .as_ref()
@@ -203,6 +316,10 @@ fn collect_hardware_profile_fresh() -> HardwareProfile {
         .as_ref()
         .and_then(|w| w.ram_speed_mhz)
         .filter(|&v| v > 0);
+    let ram_slots_used = wmi
+        .as_ref()
+        .and_then(|w| w.ram_slots_used)
+        .filter(|&c| c > 0);
 
     let ram_summary = match (ram_type.as_str(), ram_speed_mhz) {
         (rt, Some(spd)) if rt != "RAM" => format!("{:.0} GB {rt} {spd} MHz", ram_total_gb),
@@ -222,6 +339,49 @@ fn collect_hardware_profile_fresh() -> HardwareProfile {
         .filter(|&b| b >= 128 * 1_048_576)
         .map(|b| ((b as f64 / 1_073_741_824.0) * 10.0).round() / 10.0);
 
+    let mut network_adapters: Vec<NetworkAdapterProfile> = wmi
+        .as_ref()
+        .and_then(|w| w.adapters.as_ref())
+        .map(|list| {
+            list.iter()
+                .map(|a| NetworkAdapterProfile {
+                    name: a.name.clone().unwrap_or_else(|| "Adapter".to_string()),
+                    description: a.description.clone().unwrap_or_default(),
+                    kind: a.kind.clone().unwrap_or_else(|| "Other".to_string()),
+                    ipv4: a.ipv4.clone(),
+                    subnet_mask: a.subnet_mask.clone(),
+                    gateway: a.gateway.clone(),
+                    mac_address: a.mac_address.clone(),
+                    link_speed_mbps: a.link_speed_mbps.filter(|&s| s > 0),
+                    dns_servers: a.dns_servers.clone().unwrap_or_default(),
+                    is_up: a.is_up.unwrap_or(true),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Sort physical Ethernet/Wi-Fi adapters with gateways above virtual adapters.
+    network_adapters.sort_by_key(|a| {
+        let kind_rank = match a.kind.as_str() {
+            "Ethernet" => 0,
+            "Wi-Fi" => 1,
+            "Other" => 2,
+            _ => 3,
+        };
+        let gw_rank = if a.gateway.is_some() { 0 } else { 1 };
+        (gw_rank, kind_rank)
+    });
+
+    let primary_adapter = network_adapters
+        .iter()
+        .find(|a| a.gateway.is_some())
+        .or_else(|| network_adapters.first());
+
+    let default_gateway = primary_adapter.and_then(|a| a.gateway.clone());
+    let dns_servers = primary_adapter
+        .map(|a| a.dns_servers.clone())
+        .unwrap_or_default();
+
     HardwareProfile {
         computer_name,
         os_name,
@@ -239,8 +399,16 @@ fn collect_hardware_profile_fresh() -> HardwareProfile {
         gpu_name,
         gpu_vram_gb,
         storage_drives,
-        local_ipv4: detect_primary_lan_ipv4(),
+        local_ipv4: detect_primary_lan_ipv4()
+            .or_else(|| primary_adapter.and_then(|a| a.ipv4.clone())),
         is_admin: is_current_process_elevated(),
+        motherboard,
+        bios_version,
+        architecture,
+        ram_slots_used,
+        default_gateway,
+        dns_servers,
+        network_adapters,
     }
 }
 

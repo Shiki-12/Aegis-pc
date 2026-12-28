@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit as emitTauriEvent, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { relaunch } from "@tauri-apps/plugin-process";
 import type {
   ActionPlan,
   AegisStoreSnapshot,
@@ -1460,6 +1461,7 @@ class AegisBridgeService {
       defaultAdmin: true,
       autoStartRequested: true,
       startMinimized: true,
+      autoCheckUpdates: true,
     };
   }
 
@@ -2128,22 +2130,42 @@ class AegisBridgeService {
       currentVersion: "0.7.0",
       isInstalledBuild: false,
       uninstallerPath: null,
+      autoUpdaterConfigured: false,
     };
   }
 
   async checkForAppUpdate(): Promise<AppUpdateCheckResult> {
+    return await this.checkAndPrepareUpdate();
+  }
+
+  async checkAndPrepareUpdate(): Promise<AppUpdateCheckResult> {
     if (this.state.isTauriRuntime) {
-      return await invoke<AppUpdateCheckResult>("check_for_app_update");
+      return await invoke<AppUpdateCheckResult>("check_and_prepare_update");
     }
     return {
       currentVersion: "0.7.0",
       latestVersion: "0.7.0",
       updateAvailable: false,
+      canAutoInstall: false,
+      source: "github_api",
       releaseUrl: null,
       downloadUrl: null,
+      notes: null,
       summary: "Preview Mode: You are viewing v0.7.0.",
       checkedAt: nowTimeStr(),
     };
+  }
+
+  async downloadAndInstallUpdate(): Promise<void> {
+    if (this.state.isTauriRuntime) {
+      await invoke("download_and_install_update");
+    }
+  }
+
+  async restartApp(): Promise<void> {
+    if (this.state.isTauriRuntime) {
+      await relaunch();
+    }
   }
 
   async launchUninstaller(): Promise<void> {
@@ -2177,6 +2199,26 @@ class AegisBridgeService {
       ],
       localIpv4: "192.168.1.10",
       isAdmin: false,
+      motherboard: "Preview Board",
+      biosVersion: "1.0.0",
+      architecture: "64-bit",
+      ramSlotsUsed: 2,
+      defaultGateway: "192.168.1.1",
+      dnsServers: ["1.1.1.1", "8.8.8.8"],
+      networkAdapters: [
+        {
+          name: "Ethernet",
+          description: "Preview Gigabit Ethernet Adapter",
+          kind: "Ethernet",
+          ipv4: "192.168.1.10",
+          subnetMask: "255.255.255.0",
+          gateway: "192.168.1.1",
+          macAddress: "00:1A:2B:3C:4D:5E",
+          linkSpeedMbps: 1000,
+          dnsServers: ["1.1.1.1", "8.8.8.8"],
+          isUp: true,
+        },
+      ],
     };
   }
 

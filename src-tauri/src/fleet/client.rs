@@ -4,10 +4,11 @@
 //! (native Windows Toast + `aegis://fleet-admin-notice` event).
 
 use super::{
-    ensure_can_connect_client, validate_remote_terminate, ClientRuntime, DiscoveredFleetServer,
-    FleetActionResult, FleetAdminNotice, FleetCommand, FleetNetworkAppLite, FleetProcessLite,
-    FleetRole, FleetState, DEFAULT_FLEET_UDP_PORT, EVENT_FLEET_ADMIN_NOTICE, FLEET_BEACON_MAGIC,
-    MAX_ADMIN_NOTICES,
+    collect_local_ipv4_broadcasts, collect_local_subnet_24_bases, ensure_can_connect_client,
+    validate_remote_terminate, ClientRuntime, DiscoveredFleetServer, FleetActionResult,
+    FleetAdminNotice, FleetCommand, FleetNetworkAppLite, FleetProcessLite, FleetRole, FleetState,
+    DEFAULT_FLEET_HTTP_PORT, DEFAULT_FLEET_UDP_PORT, EVENT_FLEET_ADMIN_NOTICE, FLEET_BEACON_MAGIC,
+    FLEET_DISCOVER_MAGIC, MAX_ADMIN_NOTICES,
 };
 use crate::i18n::{tr, tr_owned};
 use crate::monitor::hardware::get_hardware_profile_cached;
@@ -66,32 +67,106 @@ struct HeartbeatResp {
     pending_commands: Option<Vec<FleetCommand>>,
 }
 
-pub async fn discover_servers_impl(timeout_ms: u64) -> Result<Vec<DiscoveredFleetServer>, String> {
-    let clamped = timeout_ms.clamp(800, 6000);
-    tokio::task::spawn_blocking(move || -> Result<Vec<DiscoveredFleetServer>, String> {
-        let sock = UdpSocket::bind(("0.0.0.0", DEFAULT_FLEET_UDP_PORT)).map_err(|_| {
-            tr(
-                "UDP discovery port 19431 is busy. Please enter the Server IP:Port manually.",
-                "Port UDP discovery 19431 sedang dipakai. Masukkan IP:Port Server secara manual.",
-            )
-            .to_string()
-        })?;
-        let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
+async fn probe_http_subnets(
+    existing: &mut HashMap<String, DiscoveredFleetServer>,
+) {
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_millis(380))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return,
+    };
 
-        let deadline = Instant::now() + Duration::from_millis(clamped);
-        let mut found: HashMap<String, DiscoveredFleetServer> = HashMap::new();
+    let mut targets: Vec<std::net::Ipv4Addr> = vec![std::net::Ipv4Addr::LOCALHOST];
+    for base in collect_local_subnet_24_bases() {
+        for host in 1u8..=254 {
+            targets.push(std::net::Ipv4Addr::new(base[0], base[1], base[2], host));
+        }
+    }
+
+    let sem = Arc::new(tokio::sync::Semaphore::new(64));
+    let mut handles = Vec::with_capacity(targets.len());
+
+    for ip in targets {
+        let sem_clone = Arc::clone(&sem);
+        let client_clone = client.clone();
+        handles.push(tokio::spawn(async move {
+            let Ok(_permit) = sem_clone.acquire_owned().await else {
+                return None;
+            };
+            let url = format!("http://{ip}:{DEFAULT_FLEET_HTTP_PORT}/fleet/info");
+            let resp = client_clone.get(url).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let pkt = resp.json::<BeaconPacket>().await.ok()?;
+            if pkt.magic != FLEET_BEACON_MAGIC {
+                return None;
+            }
+            Some(DiscoveredFleetServer {
+                server_id: pkt.server_id,
+                server_name: pkt.server_name,
+                ip: ip.to_string(),
+                port: pkt.port,
+                node_count: pkt.node_count,
+            })
+        }));
+    }
+
+    for h in handles {
+        if let Ok(Some(srv)) = h.await {
+            existing.entry(srv.server_id.clone()).or_insert(srv);
+        }
+    }
+}
+
+/// 3-Layer Sunshine/Moonlight-style LAN discovery:
+/// 1. Active UDP Probe-Response over ephemeral port (unicast reply bypasses Client Firewall!)
+/// 2. Multi-NIC directed subnet broadcasts (`172.20.2.255`, etc.) + `127.0.0.1`
+/// 3. Fast parallel HTTP `/fleet/info` subnet sweep fallback when UDP is blocked by router/AP
+pub async fn discover_servers_impl(timeout_ms: u64) -> Result<Vec<DiscoveredFleetServer>, String> {
+    let udp_window = timeout_ms.clamp(600, 1400);
+    let mut found = tokio::task::spawn_blocking(move || -> HashMap<String, DiscoveredFleetServer> {
+        let mut results: HashMap<String, DiscoveredFleetServer> = HashMap::new();
+        let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
+            return results;
+        };
+        let _ = sock.set_broadcast(true);
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(180)));
+
+        let send_probes = |s: &UdpSocket| {
+            let probe = FLEET_DISCOVER_MAGIC.as_bytes();
+            let _ = s.send_to(probe, (std::net::Ipv4Addr::LOCALHOST, DEFAULT_FLEET_UDP_PORT));
+            for bcast_ip in collect_local_ipv4_broadcasts() {
+                let _ = s.send_to(probe, (bcast_ip, DEFAULT_FLEET_UDP_PORT));
+            }
+        };
+
+        send_probes(&sock);
+        let mut resent = false;
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(udp_window);
         let mut buf = [0u8; 2048];
 
         while Instant::now() < deadline {
-            if let Ok((len, _addr)) = sock.recv_from(&mut buf) {
+            if !resent && start.elapsed() >= Duration::from_millis(320) {
+                resent = true;
+                send_probes(&sock);
+            }
+            if let Ok((len, src_addr)) = sock.recv_from(&mut buf) {
                 if let Ok(pkt) = serde_json::from_slice::<BeaconPacket>(&buf[..len]) {
                     if pkt.magic == FLEET_BEACON_MAGIC {
-                        found.insert(
+                        let reachable_ip = match src_addr.ip() {
+                            std::net::IpAddr::V4(v4) if !v4.is_unspecified() => v4.to_string(),
+                            _ => pkt.ip,
+                        };
+                        results.insert(
                             pkt.server_id.clone(),
                             DiscoveredFleetServer {
                                 server_id: pkt.server_id,
                                 server_name: pkt.server_name,
-                                ip: pkt.ip,
+                                ip: reachable_ip,
                                 port: pkt.port,
                                 node_count: pkt.node_count,
                             },
@@ -100,11 +175,69 @@ pub async fn discover_servers_impl(timeout_ms: u64) -> Result<Vec<DiscoveredFlee
                 }
             }
         }
-        Ok(found.into_values().collect())
+        results
     })
     .await
-    .map_err(|e| format!("Discovery task error: {e}"))?
+    .map_err(|e| format!("Discovery task error: {e}"))?;
+
+    // Unstoppable HTTP fallback when UDP broadcast/probe is filtered by Wi-Fi/router/firewall.
+    if found.is_empty() {
+        probe_http_subnets(&mut found).await;
+    }
+
+    Ok(found.into_values().collect())
 }
+
+fn escape_xml(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Fires a guaranteed visible Windows 10/11 Action Center Toast Notification even in
+/// unsigned, portable, dev, or Administrator builds where `tauri-plugin-notification`
+/// can be silently suppressed due to unregistered AppUserModelID.
+#[cfg(target_os = "windows")]
+fn show_windows_native_toast_fallback(title: String, message: String) {
+    std::thread::Builder::new()
+        .name("aegis-fleet-toast".to_string())
+        .spawn(move || {
+            let xml_title = escape_xml(&title);
+            let xml_msg = escape_xml(&message);
+            let script = format!(
+                r#"
+$ErrorActionPreference = 'SilentlyContinue'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$xmlStr = @"
+<toast duration="short">
+  <visual>
+    <binding template="ToastGeneric">
+      <text>{xml_title}</text>
+      <text>{xml_msg}</text>
+    </binding>
+  </visual>
+  <audio src="ms-winsoundevent:Notification.Default" />
+</toast>
+"@
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml($xmlStr)
+$toast = New-Object Windows.UI.Notifications.ToastNotification $xml
+$appId = '{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+"#
+            );
+            let _ = hidden_command("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+                .output();
+        })
+        .ok();
+}
+
+#[cfg(not(target_os = "windows"))]
+fn show_windows_native_toast_fallback(_title: String, _message: String) {}
 
 fn push_admin_notice(app: &AppHandle, fleet: &FleetState, notice: FleetAdminNotice) {
     if let Ok(mut guard) = fleet.inner.lock() {
@@ -113,15 +246,45 @@ fn push_admin_notice(app: &AppHandle, fleet: &FleetState, notice: FleetAdminNoti
             guard.client_admin_notices.pop_back();
         }
     }
+    // Delivered instantly to ALL open windows (Main Window + Floating Pill HUD!)
     let _ = app.emit(EVENT_FLEET_ADMIN_NOTICE, notice.clone());
 
-    use tauri_plugin_notification::NotificationExt;
-    let _ = app
-        .notification()
-        .builder()
-        .title(&notice.title)
-        .body(&notice.message)
-        .show();
+    // Reliable Windows 10/11 notification center toast
+    #[cfg(target_os = "windows")]
+    {
+        let installed = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("uninstall.exe").exists()))
+            .unwrap_or(false);
+        if installed {
+            use tauri_plugin_notification::NotificationExt;
+            if app
+                .notification()
+                .builder()
+                .title(&notice.title)
+                .body(&notice.message)
+                .show()
+                .is_err()
+            {
+                show_windows_native_toast_fallback(notice.title.clone(), notice.message.clone());
+            } else if notice.action_type == "send_notice" {
+                // Guarantee explicit Admin notices pop up even if elevated / AppID toast is muted
+                show_windows_native_toast_fallback(notice.title.clone(), notice.message.clone());
+            }
+        } else {
+            show_windows_native_toast_fallback(notice.title.clone(), notice.message.clone());
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = app
+            .notification()
+            .builder()
+            .title(&notice.title)
+            .body(&notice.message)
+            .show();
+    }
 }
 
 fn execute_remote_command(app: &AppHandle, fleet: &FleetState, cmd: FleetCommand) -> FleetActionResult {

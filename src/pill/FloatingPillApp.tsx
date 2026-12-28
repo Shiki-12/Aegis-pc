@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppNetworkLeaderboard,
+  FleetAdminNotice,
+  FleetStatusSnapshot,
   GlassTheme,
   GroupedProcessesSnapshot,
   PillConfig,
@@ -78,7 +80,15 @@ function readStoredPillConfig(): PillConfig {
   }
 }
 
-function computeCollapsedSize(slots: PillMetricSlot[], awaitingApproval: boolean) {
+function computeCollapsedSize(
+  slots: PillMetricSlot[],
+  awaitingApproval: boolean,
+  hasFleetChip: boolean,
+  hasLiveNotice: boolean,
+) {
+  if (hasLiveNotice) {
+    return { width: 320, height: 42 };
+  }
   let w = 48; // padding + shield handle
   for (const s of slots) {
     if (s === "clock") w += 60;
@@ -89,7 +99,8 @@ function computeCollapsedSize(slots: PillMetricSlot[], awaitingApproval: boolean
   }
   w += Math.max(0, slots.length - 1) * 16;
   if (awaitingApproval) w += 54;
-  return { width: Math.max(168, Math.min(430, w)), height: 42 };
+  if (hasFleetChip) w += 58;
+  return { width: Math.max(168, Math.min(460, w)), height: 42 };
 }
 
 function formatClock(d: Date): string {
@@ -160,6 +171,8 @@ function FloatingPillInner() {
   const [networkData, setNetworkData] = useState<AppNetworkLeaderboard | null>(null);
   const [groupedApps, setGroupedApps] = useState<GroupedProcessesSnapshot | null>(null);
   const [thermal, setThermal] = useState<ThermalSnapshot | null>(null);
+  const [fleetStatus, setFleetStatus] = useState<FleetStatusSnapshot | null>(null);
+  const [liveNotice, setLiveNotice] = useState<FleetAdminNotice | null>(null);
   const [awaitingApproval, setAwaitingApproval] = useState(false);
   const [trimBusy, setTrimBusy] = useState(false);
   const [trimToast, setTrimToast] = useState<string | null>(null);
@@ -180,13 +193,24 @@ function FloatingPillInner() {
     document.body.style.background = "transparent";
   }, []);
 
-  // Sync window size cleanly when collapsed/expanded or slots change
+  const fleetRole = fleetStatus?.role ?? "standalone";
+  const fleetOnlineCount = fleetStatus?.nodes.filter((n) => n.status === "ONLINE").length ?? 0;
+  const fleetTotalCount = fleetStatus?.nodes.length ?? 0;
+  const fleetFlaggedCount = fleetStatus?.nodes.filter((n) => n.flags.length > 0).length ?? 0;
+
+  // Sync window size cleanly when collapsed/expanded, Fleet chip, or live notice changes
   const resizeWindow = useCallback(
-    async (nextExpanded: boolean, slots: PillMetricSlot[], hasAlert: boolean) => {
+    async (
+      nextExpanded: boolean,
+      slots: PillMetricSlot[],
+      hasAlert: boolean,
+      hasFleetChip: boolean,
+      hasNotice: boolean,
+    ) => {
       if (!tauri) return;
       const target = nextExpanded
-        ? { width: 376, height: 324 }
-        : computeCollapsedSize(slots, hasAlert);
+        ? { width: 386, height: 332 }
+        : computeCollapsedSize(slots, hasAlert, hasFleetChip, hasNotice);
       try {
         await invoke("set_pill_expanded", {
           expanded: nextExpanded,
@@ -201,8 +225,14 @@ function FloatingPillInner() {
   );
 
   useEffect(() => {
-    void resizeWindow(expanded, pillConfig.slots, awaitingApproval);
-  }, [awaitingApproval, expanded, pillConfig.slots, resizeWindow]);
+    void resizeWindow(
+      expanded,
+      pillConfig.slots,
+      awaitingApproval,
+      fleetRole !== "standalone",
+      liveNotice !== null,
+    );
+  }, [awaitingApproval, expanded, fleetRole, liveNotice, pillConfig.slots, resizeWindow]);
 
   const handleExpand = () => {
     expandGuardUntil.current = Date.now() + 260;
@@ -257,6 +287,24 @@ function FloatingPillInner() {
           setAwaitingApproval(ev.payload?.agentState === "AWAITING_HUMAN_APPROVAL");
         }),
       );
+
+      unlisteners.push(
+        await listen<FleetAdminNotice>("aegis://fleet-admin-notice", (ev) => {
+          if (!ev.payload) return;
+          setLiveNotice(ev.payload);
+          setFleetStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  clientAdminNotices: [ev.payload, ...prev.clientAdminNotices].slice(0, 30),
+                }
+              : prev,
+          );
+          window.setTimeout(() => {
+            setLiveNotice((cur) => (cur?.id === ev.payload.id ? null : cur));
+          }, 8000);
+        }),
+      );
     })();
 
     return () => {
@@ -281,6 +329,13 @@ function FloatingPillInner() {
             if (!cancelled) setTelemetry(live);
           } catch (err) {
             console.error("[FloatingPill] get_live_telemetry failed:", err);
+          }
+
+          try {
+            const fl = await aegisBridge.getFleetStatus();
+            if (!cancelled) setFleetStatus(fl);
+          } catch {
+            // ignore silently
           }
 
           if (needNetSlot || (expanded && activeTab === "network")) {
@@ -461,6 +516,7 @@ function FloatingPillInner() {
           networkData={networkData}
           activeAdapterName={networkData ? "Wi-Fi / LAN" : null}
           groupedApps={groupedApps}
+          fleetStatus={fleetStatus}
           trimBusy={trimBusy}
           trimToast={trimToast}
           activePowerMode={activePowerMode}
@@ -471,6 +527,7 @@ function FloatingPillInner() {
           onCollapse={handleCollapse}
           onFocusBoost={() => void handleFocusBoost()}
           onOpenMainTab={handleOpenMainTab}
+          onDismissNotice={() => setLiveNotice(null)}
         />
       ) : (
         <PillCollapsedBar
@@ -482,7 +539,17 @@ function FloatingPillInner() {
           downloadMbps={downloadMbps}
           tempC={primaryTempC}
           awaitingApproval={awaitingApproval}
+          fleetRole={fleetRole}
+          fleetOnlineCount={fleetOnlineCount}
+          fleetTotalCount={fleetTotalCount}
+          fleetFlaggedCount={fleetFlaggedCount}
+          liveNotice={liveNotice}
           onExpand={handleExpand}
+          onOpenFleetAlert={() => {
+            setLiveNotice(null);
+            setActiveTab("fleet");
+            handleExpand();
+          }}
         />
       )}
     </div>

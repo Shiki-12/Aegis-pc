@@ -1,5 +1,5 @@
-import { ShieldCheck } from "lucide-react";
-import type { PillMetricSlot } from "../types/agent";
+import { Bell, Server, ShieldCheck } from "lucide-react";
+import type { FleetAdminNotice, FleetRole, PillMetricSlot } from "../types/agent";
 
 interface PillCollapsedBarProps {
   isDark: boolean;
@@ -10,7 +10,13 @@ interface PillCollapsedBarProps {
   downloadMbps: number | null;
   tempC: number | null;
   awaitingApproval: boolean;
+  fleetRole: FleetRole;
+  fleetOnlineCount: number;
+  fleetTotalCount: number;
+  fleetFlaggedCount: number;
+  liveNotice: FleetAdminNotice | null;
   onExpand: () => void;
+  onOpenFleetAlert: () => void;
 }
 
 export function PillCollapsedBar({
@@ -22,12 +28,46 @@ export function PillCollapsedBar({
   downloadMbps,
   tempC,
   awaitingApproval,
+  fleetRole,
+  fleetOnlineCount,
+  fleetTotalCount,
+  fleetFlaggedCount,
+  liveNotice,
   onExpand,
+  onOpenFleetAlert,
 }: PillCollapsedBarProps) {
   const highStress = cpuPercent >= 85 || ramPercent >= 85;
   const dividerCls = isDark ? "bg-white/15" : "bg-black/12";
   const labelCls = isDark ? "text-zinc-400" : "text-zinc-500";
   const pillSurface = isDark ? "aegis-pill-dark" : "aegis-pill-light";
+
+  // Dynamic Island takeover when an Admin sends a notice/action to this Client PC
+  if (liveNotice) {
+    return (
+      <div
+        className={`${pillSurface} aegis-pill-spring flex h-[38px] w-full items-center gap-2 rounded-full border border-amber-400/50 px-2.5 select-none`}
+      >
+        <div
+          data-tauri-drag-region
+          className="flex h-6 w-6 shrink-0 cursor-grab items-center justify-center rounded-full bg-amber-400 text-zinc-950"
+        >
+          <Bell className="pointer-events-none h-3.5 w-3.5 animate-pulse" />
+        </div>
+        <button
+          type="button"
+          onClick={onOpenFleetAlert}
+          className="relative z-20 flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
+          <span className="truncate text-[11.5px] font-bold text-amber-400">
+            {liveNotice.title}
+          </span>
+          <span className={`hidden truncate text-[10.5px] sm:inline ${labelCls}`}>
+            {liveNotice.message}
+          </span>
+        </button>
+      </div>
+    );
+  }
 
   const renderSlot = (slot: PillMetricSlot) => {
     switch (slot) {
@@ -79,7 +119,7 @@ export function PillCollapsedBar({
       {/* Subtle Drag Grip */}
       <div
         data-tauri-drag-region
-        title="Geser Floating Pill"
+        title="Drag Floating Pill"
         className={`flex h-6 w-6 shrink-0 cursor-grab items-center justify-center rounded-full active:cursor-grabbing ${
           isDark ? "bg-white/10 text-white" : "bg-[#141416] text-white"
         }`}
@@ -91,7 +131,7 @@ export function PillCollapsedBar({
       <button
         type="button"
         onClick={onExpand}
-        title="Klik untuk membuka AegisPC HUD"
+        title="Click to open AegisPC HUD"
         className="relative z-20 flex min-w-0 flex-1 items-center justify-center gap-2 rounded-full px-1 py-1 text-left transition hover:opacity-90"
       >
         {slots.map((slot, idx) => (
@@ -102,6 +142,36 @@ export function PillCollapsedBar({
         ))}
       </button>
 
+      {fleetRole === "server" && (
+        <button
+          type="button"
+          onClick={onOpenFleetAlert}
+          className={`relative z-20 inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-bold tabular-nums transition ${
+            fleetFlaggedCount > 0
+              ? "bg-amber-400/95 text-zinc-950"
+              : isDark
+                ? "bg-emerald-500/20 text-emerald-400"
+                : "bg-emerald-500/15 text-emerald-700"
+          }`}
+        >
+          <Server className="h-2.5 w-2.5" />
+          {fleetOnlineCount}/{fleetTotalCount}
+        </button>
+      )}
+
+      {fleetRole === "client" && (
+        <button
+          type="button"
+          onClick={onOpenFleetAlert}
+          className={`relative z-20 inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+            isDark ? "bg-sky-500/20 text-sky-400" : "bg-sky-500/15 text-sky-700"
+          }`}
+        >
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          LAN
+        </button>
+      )}
+
       {awaitingApproval ? (
         <button
           type="button"
@@ -111,9 +181,9 @@ export function PillCollapsedBar({
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-zinc-950" />
           Plan
         </button>
-      ) : highStress ? (
+      ) : highStress && fleetRole === "standalone" ? (
         <span
-          title="Beban CPU atau RAM sedang tinggi (> 85%)"
+          title="High CPU or RAM load (> 85%)"
           className="mr-0.5 h-2 w-2 shrink-0 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.8)]"
         />
       ) : null}

@@ -17,10 +17,13 @@ import { RollbackHistory } from "./components/RollbackHistory";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { aegisBridge } from "./services/aegisBridge";
 import type {
   ActiveView,
   AegisStoreSnapshot,
+  AppPreferences,
+  AppUpdateCheckResult,
   AutoStartStatus,
   DetailsSubTab,
   DiagnosticTriggerContext,
@@ -102,6 +105,10 @@ function App() {
   const [onboardingOpen, setOnboardingOpen] = useState<boolean>(false);
   const [tosViewOnlyOpen, setTosViewOnlyOpen] = useState<boolean>(false);
   const [standardFallbackActive, setStandardFallbackActive] = useState<boolean>(false);
+  const [appPrefs, setAppPrefs] = useState<AppPreferences | null>(null);
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(true);
+  const [bannerUpdate, setBannerUpdate] = useState<AppUpdateCheckResult | null>(null);
+  const [settingsUpdateSeed, setSettingsUpdateSeed] = useState<AppUpdateCheckResult | null>(null);
   const [pillOpen, setPillOpen] = useState<boolean>(false);
   const [pillConfig, setPillConfig] = useState<PillConfig>(() =>
     aegisBridge.getStoredPillConfig(),
@@ -277,6 +284,8 @@ function App() {
       .getAppPreferences()
       .then((prefs) => {
         if (cancelled) return;
+        setAppPrefs(prefs);
+        setAutoCheckUpdates(prefs.autoCheckUpdates ?? true);
         if (prefs.tosAccepted) {
           window.localStorage.setItem(KEY_TOS_ACCEPTED, "true");
         } else if (window.localStorage.getItem(KEY_TOS_ACCEPTED) !== "true") {
@@ -303,6 +312,41 @@ function App() {
       cancelled = true;
     };
   }, [snapshot.isTauriRuntime, snapshot.privilege.isAdmin]);
+
+  // One-shot silent background update check 8s after launch (zero retry if offline)
+  useEffect(() => {
+    if (!snapshot.isTauriRuntime || !autoCheckUpdates) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void aegisBridge
+        .checkAndPrepareUpdate()
+        .then((res) => {
+          if (!cancelled && res.updateAvailable) {
+            setBannerUpdate(res);
+            setSettingsUpdateSeed(res);
+          }
+        })
+        .catch(() => {});
+    }, 8000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [snapshot.isTauriRuntime, autoCheckUpdates]);
+
+  const handleToggleAutoCheckUpdates = (enabled: boolean) => {
+    setAutoCheckUpdates(enabled);
+    const base: AppPreferences = appPrefs ?? {
+      tosAccepted: true,
+      tosVersion: "1.0",
+      defaultAdmin: snapshot.privilege.isAdmin,
+      autoStartRequested: autostartStatus.enabled,
+      startMinimized: autostartStatus.startMinimized,
+    };
+    const next: AppPreferences = { ...base, autoCheckUpdates: enabled };
+    setAppPrefs(next);
+    void aegisBridge.saveAppPreferences(next).catch(() => {});
+  };
 
   // Lightweight status poll with in-flight guard ONLY while Remote Monitor is active or user is viewing Remote tab
   useEffect(() => {
@@ -554,6 +598,16 @@ function App() {
         onToggleTraceDrawer={() => setTraceDrawerOpen((open) => !open)}
       />
 
+      <UpdateBanner
+        update={bannerUpdate}
+        onDismiss={() => setBannerUpdate(null)}
+        onUpdateNow={() => {
+          setSettingsUpdateSeed(bannerUpdate);
+          setBannerUpdate(null);
+          setActiveView("settings");
+        }}
+      />
+
       {snapshot.statusBanner && (
         <div className="mx-5 mt-3 flex items-center justify-between gap-3 rounded-2xl border border-amber-500/35 bg-amber-500/15 px-4 py-2 text-xs font-medium text-amber-700">
           <span>{snapshot.statusBanner}</span>
@@ -660,6 +714,9 @@ function App() {
               pillConfig={pillConfig}
               simulationMode={snapshot.simulationMode}
               offlineMode={snapshot.offlineMode}
+              autoCheckUpdates={autoCheckUpdates}
+              initialUpdateResult={settingsUpdateSeed}
+              onToggleAutoCheckUpdates={handleToggleAutoCheckUpdates}
               onChangeAppearance={(next) => void aegisBridge.setAppearance(next)}
               onChangeDaemonSettings={(next) => void aegisBridge.updateDaemonSettings(next)}
               onChangeAutostart={handleChangeAutostart}

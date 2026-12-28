@@ -29,6 +29,7 @@ use uuid::Uuid;
 pub const DEFAULT_FLEET_HTTP_PORT: u16 = 19430;
 pub const DEFAULT_FLEET_UDP_PORT: u16 = 19431;
 pub const FLEET_BEACON_MAGIC: &str = "AEGIS_FLEET_V1";
+pub const FLEET_DISCOVER_MAGIC: &str = "AEGIS_FLEET_DISCOVER_V1";
 pub const NODE_STALE_TIMEOUT_SECS: u64 = 10;
 pub const EVENT_FLEET_ADMIN_NOTICE: &str = "aegis://fleet-admin-notice";
 const MAX_COMMAND_LOGS: usize = 120;
@@ -559,6 +560,34 @@ pub fn build_preview_nodes(watchlist: &[String]) -> Vec<FleetNodeSnapshot> {
                         }],
                         local_ipv4: Some(ip.to_string()),
                         is_admin: idx % 3 != 1,
+                        motherboard: if idx % 2 == 0 {
+                            "ASUSTeK PRIME B660M-A"
+                        } else {
+                            "LENOVO 31A2"
+                        }
+                        .to_string(),
+                        bios_version: "1.24.0".to_string(),
+                        architecture: "64-bit".to_string(),
+                        ram_slots_used: Some(if ram_total >= 16.0 { 2 } else { 1 }),
+                        default_gateway: Some("192.168.10.1".to_string()),
+                        dns_servers: vec!["1.1.1.1".to_string(), "8.8.8.8".to_string()],
+                        network_adapters: vec![crate::monitor::hardware::NetworkAdapterProfile {
+                            name: if idx % 3 == 0 { "Wi-Fi" } else { "Ethernet" }.to_string(),
+                            description: if idx % 3 == 0 {
+                                "Intel(R) Wi-Fi 6 AX201"
+                            } else {
+                                "Intel(R) Ethernet Connection I219-LM"
+                            }
+                            .to_string(),
+                            kind: if idx % 3 == 0 { "Wi-Fi" } else { "Ethernet" }.to_string(),
+                            ipv4: Some(ip.to_string()),
+                            subnet_mask: Some("255.255.255.0".to_string()),
+                            gateway: Some("192.168.10.1".to_string()),
+                            mac_address: Some(format!("A4:BB:6D:12:34:{:02X}", idx + 10)),
+                            link_speed_mbps: Some(if idx % 3 == 0 { 866 } else { 1000 }),
+                            dns_servers: vec!["1.1.1.1".to_string(), "8.8.8.8".to_string()],
+                            is_up: !offline,
+                        }],
                     },
                     top_heavy_apps: heavy,
                     top_network_apps: net_apps,
@@ -1019,13 +1048,116 @@ pub async fn disconnect_fleet_client(
     Ok(fleet.snapshot())
 }
 
+pub fn compute_directed_broadcast(ip: std::net::Ipv4Addr, prefix: u8) -> std::net::Ipv4Addr {
+    let ip_u32 = u32::from(ip);
+    let mask = if prefix == 0 {
+        0u32
+    } else if prefix >= 32 {
+        u32::MAX
+    } else {
+        u32::MAX << (32 - prefix)
+    };
+    std::net::Ipv4Addr::from(ip_u32 | !mask)
+}
+
+fn is_routable_lan_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() && !ip.is_multicast()
+}
+
+/// Returns directed subnet broadcast addresses (e.g., `172.20.2.255`) for every active LAN IPv4
+/// interface, plus `255.255.255.255` as a fallback.
+pub fn collect_local_ipv4_broadcasts() -> Vec<std::net::Ipv4Addr> {
+    let mut out: Vec<std::net::Ipv4Addr> = Vec::new();
+    if let Ok(networks) = sysinfo::Networks::new_with_refreshed_list() {
+        for (_name, data) in &networks {
+            for net in data.ip_networks() {
+                if let std::net::IpAddr::V4(v4) = net.addr {
+                    if is_routable_lan_ipv4(v4) && net.prefix > 0 && net.prefix < 32 {
+                        let bcast = compute_directed_broadcast(v4, net.prefix);
+                        if !out.contains(&bcast) {
+                            out.push(bcast);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(primary) = crate::monitor::hardware::detect_primary_lan_ipv4()
+        .and_then(|s| s.parse::<std::net::Ipv4Addr>().ok())
+    {
+        if is_routable_lan_ipv4(primary) {
+            let guessed = compute_directed_broadcast(primary, 24);
+            if !out.contains(&guessed) {
+                out.push(guessed);
+            }
+        }
+    }
+    let limited = std::net::Ipv4Addr::BROADCAST;
+    if !out.contains(&limited) {
+        out.push(limited);
+    }
+    out
+}
+
+/// Returns unique local `/24` subnet prefixes (prioritizing primary LAN IPv4, capped at 3)
+/// for fast parallel HTTP `/fleet/info` fallback sweeps when UDP broadcasts are filtered.
+pub fn collect_local_subnet_24_bases() -> Vec<[u8; 3]> {
+    let mut bases: Vec<[u8; 3]> = Vec::new();
+    let mut push_ip = |ip: std::net::Ipv4Addr| {
+        if !is_routable_lan_ipv4(ip) {
+            return;
+        }
+        let oct = ip.octets();
+        let base = [oct[0], oct[1], oct[2]];
+        if !bases.contains(&base) {
+            bases.push(base);
+        }
+    };
+
+    if let Some(primary) = crate::monitor::hardware::detect_primary_lan_ipv4()
+        .and_then(|s| s.parse::<std::net::Ipv4Addr>().ok())
+    {
+        push_ip(primary);
+    }
+
+    if let Ok(networks) = sysinfo::Networks::new_with_refreshed_list() {
+        for (_name, data) in &networks {
+            for net in data.ip_networks() {
+                if let std::net::IpAddr::V4(v4) = net.addr {
+                    if v4.is_private() {
+                        push_ip(v4);
+                    }
+                }
+            }
+        }
+    }
+    bases.truncate(3);
+    bases
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        analyze_node_flags, ensure_can_connect_client, ensure_can_start_server, is_node_stale,
-        validate_join_code, validate_remote_terminate, FleetProcessLite, FleetRole,
-        NODE_STALE_TIMEOUT_SECS,
+        analyze_node_flags, compute_directed_broadcast, ensure_can_connect_client,
+        ensure_can_start_server, is_node_stale, validate_join_code, validate_remote_terminate,
+        FleetProcessLite, FleetRole, NODE_STALE_TIMEOUT_SECS,
     };
+
+    #[test]
+    fn computes_directed_broadcast_for_lan_subnets() {
+        assert_eq!(
+            compute_directed_broadcast(std::net::Ipv4Addr::new(172, 20, 2, 11), 24),
+            std::net::Ipv4Addr::new(172, 20, 2, 255)
+        );
+        assert_eq!(
+            compute_directed_broadcast(std::net::Ipv4Addr::new(192, 168, 10, 42), 23),
+            std::net::Ipv4Addr::new(192, 168, 11, 255)
+        );
+        assert_eq!(
+            compute_directed_broadcast(std::net::Ipv4Addr::new(10, 0, 5, 1), 16),
+            std::net::Ipv4Addr::new(10, 0, 255, 255)
+        );
+    }
 
     #[test]
     fn enforces_mutual_exclusion_role_lock() {
