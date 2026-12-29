@@ -176,8 +176,61 @@ fn apply_pragmas_and_migrations(conn: &Connection) -> rusqlite::Result<()> {
             status TEXT NOT NULL,
             result_message TEXT NOT NULL DEFAULT ''
         );
+
+        CREATE TABLE IF NOT EXISTS hardware_snapshots (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            updated_at TEXT NOT NULL,
+            profile_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS chat_sessions (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            message_count INTEGER NOT NULL DEFAULT 0,
+            last_preview TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS chat_messages (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            tool_calls_json TEXT,
+            action_plan_id TEXT,
+            action_plan_json TEXT,
+            attachments_json TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_chat_messages_session
+            ON chat_messages(session_id, created_at);
         ",
-    )
+    )?;
+
+    // Safe additive migration for existing DBs created before multimodal attachments
+    let has_attachments_col: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(chat_messages)")?;
+        let mut cols = stmt.query([])?;
+        let mut found = false;
+        while let Some(row) = cols.next()? {
+            let name: String = row.get(1)?;
+            if name == "attachments_json" {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !has_attachments_col {
+        conn.execute(
+            "ALTER TABLE chat_messages ADD COLUMN attachments_json TEXT",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 impl DbState {
@@ -235,7 +288,7 @@ impl DbState {
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![now, i64::from(cpu_percent), i64::from(ram_percent), disk_free_gb, i64::from(health_score)],
         )
-        .map_err(|e| format!("Gagal menyimpan telemetry sample: {e}"))?;
+        .map_err(|e| format!("Failed to save telemetry sample: {e}"))?;
 
         // Auto-prune keeping only the newest MAX_TELEMETRY_ROWS entries
         conn.execute(
@@ -270,7 +323,7 @@ impl DbState {
 
         let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
         let Some(ref conn) = *guard else {
-            return Err("Database lokal SQLite belum tersedia.".to_string());
+            return Err("Local SQLite database is not initialized yet.".to_string());
         };
 
         conn.execute(
@@ -293,7 +346,7 @@ impl DbState {
                 i32::from(new_session.can_rollback),
             ],
         )
-        .map_err(|e| format!("Gagal menyimpan rollback session: {e}"))?;
+        .map_err(|e| format!("Failed to save rollback session: {e}"))?;
 
         Ok(DbRollbackSession {
             id,
@@ -328,7 +381,7 @@ impl DbState {
                  ORDER BY rowid DESC
                  LIMIT ?1",
             )
-            .map_err(|e| format!("Query rollback_sessions gagal: {e}"))?;
+            .map_err(|e| format!("rollback_sessions query failed: {e}"))?;
 
         let rows = stmt
             .query_map(params![cap], |row| {
@@ -348,7 +401,7 @@ impl DbState {
                     rolled_back_at: row.get(12)?,
                 })
             })
-            .map_err(|e| format!("Membaca rollback_sessions gagal: {e}"))?;
+            .map_err(|e| format!("Failed to read rollback_sessions: {e}"))?;
 
         Ok(rows.flatten().collect())
     }
@@ -366,15 +419,15 @@ impl DbState {
                  FROM rollback_sessions
                  WHERE id = ?1",
             )
-            .map_err(|e| format!("Query rollback session gagal: {e}"))?;
+            .map_err(|e| format!("rollback_session query failed: {e}"))?;
 
         let mut rows = stmt
             .query(params![session_id])
-            .map_err(|e| format!("Membaca rollback session gagal: {e}"))?;
+            .map_err(|e| format!("Failed to read rollback_session: {e}"))?;
 
         if let Some(row) = rows
             .next()
-            .map_err(|e| format!("Iterasi rollback session gagal: {e}"))?
+            .map_err(|e| format!("Failed to iterate rollback_session: {e}"))?
         {
             return Ok(Some(DbRollbackSession {
                 id: row.get(0).unwrap_or_default(),
@@ -399,7 +452,7 @@ impl DbState {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
         let Some(ref conn) = *guard else {
-            return Err("Database lokal SQLite belum tersedia.".to_string());
+            return Err("Local SQLite database is not initialized yet.".to_string());
         };
         let changed = conn
             .execute(
@@ -408,7 +461,7 @@ impl DbState {
                  WHERE id = ?1 AND rolled_back = 0",
                 params![session_id, now],
             )
-            .map_err(|e| format!("Gagal update rollback status: {e}"))?;
+            .map_err(|e| format!("Failed to update rollback status: {e}"))?;
         Ok(changed > 0)
     }
 
@@ -448,7 +501,7 @@ impl DbState {
                 duration_ms,
             ],
         )
-        .map_err(|e| format!("Gagal menulis audit log: {e}"))?;
+        .map_err(|e| format!("Failed to write audit log: {e}"))?;
         Ok(())
     }
 
@@ -466,7 +519,7 @@ impl DbState {
                  ORDER BY rowid DESC
                  LIMIT ?1",
             )
-            .map_err(|e| format!("Query audit_logs gagal: {e}"))?;
+            .map_err(|e| format!("audit_logs query failed: {e}"))?;
 
         let rows = stmt
             .query_map(params![cap], |row| {
@@ -482,7 +535,7 @@ impl DbState {
                     duration_ms: row.get(8)?,
                 })
             })
-            .map_err(|e| format!("Membaca audit_logs gagal: {e}"))?;
+            .map_err(|e| format!("Failed to read audit_logs: {e}"))?;
 
         Ok(rows.flatten().collect())
     }
@@ -572,6 +625,352 @@ impl DbState {
         .map_err(|e| format!("Failed to insert fleet_command_log: {e}"))?;
         Ok(())
     }
+
+    pub fn save_action_plan(
+        &self,
+        plan_id: &str,
+        trigger_title: &str,
+        plain_summary: &str,
+        root_cause: &str,
+        status: &str,
+        items: &[(String, String, String, String, String, String, bool, bool)],
+    ) -> Result<(), String> {
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Ok(());
+        };
+        conn.execute(
+            "INSERT INTO action_plans (
+                id, created_at, trigger_title, plain_summary, root_cause, status
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(id) DO UPDATE SET
+                status = excluded.status",
+            params![
+                plan_id,
+                now,
+                sanitize_user_path(trigger_title),
+                sanitize_user_path(plain_summary),
+                sanitize_user_path(root_cause),
+                status,
+            ],
+        )
+        .map_err(|e| format!("Failed to save action_plan: {e}"))?;
+
+        for (item_id, title, why, risk, tool_name, args_json, reversible, selected) in items {
+            conn.execute(
+                "INSERT INTO plan_items (
+                    id, plan_id, title, why_recommended, risk_level,
+                    tool_name, tool_args_json, reversible, selected, status
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'PENDING')
+                ON CONFLICT(id) DO UPDATE SET
+                    selected = excluded.selected",
+                params![
+                    item_id,
+                    plan_id,
+                    sanitize_user_path(title),
+                    sanitize_user_path(why),
+                    risk,
+                    tool_name,
+                    sanitize_user_path(args_json),
+                    i32::from(*reversible),
+                    i32::from(*selected),
+                ],
+            )
+            .map_err(|e| format!("Failed to save plan_item: {e}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn update_action_plan_status(
+        &self,
+        plan_id: &str,
+        status: &str,
+        approval_token_hash: Option<&str>,
+    ) -> Result<(), String> {
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Ok(());
+        };
+        if let Some(hash) = approval_token_hash {
+            conn.execute(
+                "UPDATE action_plans SET status = ?2, approval_token_hash = ?3, approved_at = ?4 WHERE id = ?1",
+                params![plan_id, status, hash, now],
+            )
+            .map_err(|e| format!("Failed to update action_plan approval: {e}"))?;
+        } else {
+            conn.execute(
+                "UPDATE action_plans SET status = ?2 WHERE id = ?1",
+                params![plan_id, status],
+            )
+            .map_err(|e| format!("Failed to update action_plan status: {e}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn update_plan_item_status(&self, item_id: &str, status: &str) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Ok(());
+        };
+        conn.execute(
+            "UPDATE plan_items SET status = ?2 WHERE id = ?1",
+            params![item_id, status],
+        )
+        .map_err(|e| format!("Failed to update plan_item status: {e}"))?;
+        Ok(())
+    }
+
+    pub fn save_hardware_snapshot(&self, profile_json: &str) -> Result<(), String> {
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Ok(());
+        };
+        conn.execute(
+            "INSERT INTO hardware_snapshots (id, updated_at, profile_json)
+             VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, profile_json = excluded.profile_json",
+            params![now, sanitize_user_path(profile_json)],
+        )
+        .map_err(|e| format!("Failed to save hardware snapshot: {e}"))?;
+        Ok(())
+    }
+
+    pub fn create_chat_session(&self, title: &str) -> Result<ChatSessionRow, String> {
+        let id = format!("chat-{}", Uuid::new_v4().simple());
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let clean_title: String = sanitize_user_path(title.trim()).chars().take(80).collect();
+        let final_title = if clean_title.is_empty() {
+            "New Chat".to_string()
+        } else {
+            clean_title
+        };
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Err("Local SQLite database is not initialized yet.".to_string());
+        };
+        conn.execute(
+            "INSERT INTO chat_sessions (id, title, created_at, updated_at, message_count, last_preview)
+             VALUES (?1, ?2, ?3, ?3, 0, '')",
+            params![id, final_title, now],
+        )
+        .map_err(|e| format!("Failed to create chat session: {e}"))?;
+        Ok(ChatSessionRow {
+            id,
+            title: final_title,
+            created_at: now.clone(),
+            updated_at: now,
+            message_count: 0,
+            last_preview: String::new(),
+        })
+    }
+
+    pub fn list_chat_sessions(&self, limit: i64) -> Result<Vec<ChatSessionRow>, String> {
+        let cap = limit.clamp(1, 200);
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, title, created_at, updated_at, message_count, last_preview
+                 FROM chat_sessions
+                 ORDER BY updated_at DESC, rowid DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| format!("Failed to prepare chat_sessions query: {e}"))?;
+        let rows = stmt
+            .query_map(params![cap], |row| {
+                Ok(ChatSessionRow {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    created_at: row.get(2)?,
+                    updated_at: row.get(3)?,
+                    message_count: row.get(4)?,
+                    last_preview: row.get(5)?,
+                })
+            })
+            .map_err(|e| format!("Failed to read chat_sessions: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn rename_chat_session(&self, session_id: &str, title: &str) -> Result<bool, String> {
+        let clean: String = sanitize_user_path(title.trim()).chars().take(80).collect();
+        if clean.is_empty() {
+            return Err("Session title cannot be empty.".to_string());
+        }
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Err("Local SQLite database is not initialized yet.".to_string());
+        };
+        let changed = conn
+            .execute(
+                "UPDATE chat_sessions SET title = ?2 WHERE id = ?1",
+                params![session_id, clean],
+            )
+            .map_err(|e| format!("Failed to rename chat session: {e}"))?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_chat_session(&self, session_id: &str) -> Result<bool, String> {
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Err("Local SQLite database is not initialized yet.".to_string());
+        };
+        let changed = conn
+            .execute("DELETE FROM chat_sessions WHERE id = ?1", params![session_id])
+            .map_err(|e| format!("Failed to delete chat session: {e}"))?;
+        Ok(changed > 0)
+    }
+
+    pub fn insert_chat_message(
+        &self,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        tool_calls_json: Option<&str>,
+        action_plan_id: Option<&str>,
+        action_plan_json: Option<&str>,
+        attachments_json: Option<&str>,
+    ) -> Result<ChatMessageRow, String> {
+        let id = format!("msg-{}", Uuid::new_v4().simple());
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let clean_content = sanitize_user_path(content);
+        let raw_preview: String = clean_content
+            .replace('\n', " ")
+            .trim()
+            .chars()
+            .take(100)
+            .collect();
+        let preview = if raw_preview.is_empty() && attachments_json.is_some() {
+            "[Attachment]".to_string()
+        } else {
+            raw_preview
+        };
+
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Err("Local SQLite database is not initialized yet.".to_string());
+        };
+
+        conn.execute(
+            "INSERT INTO chat_messages (
+                id, session_id, role, content, tool_calls_json,
+                action_plan_id, action_plan_json, attachments_json, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                session_id,
+                role,
+                clean_content,
+                tool_calls_json,
+                action_plan_id,
+                action_plan_json,
+                attachments_json,
+                now,
+            ],
+        )
+        .map_err(|e| format!("Failed to insert chat message: {e}"))?;
+
+        conn.execute(
+            "UPDATE chat_sessions
+             SET updated_at = ?2,
+                 message_count = message_count + 1,
+                 last_preview = ?3
+             WHERE id = ?1",
+            params![session_id, now, preview],
+        )
+        .ok();
+
+        Ok(ChatMessageRow {
+            id,
+            session_id: session_id.to_string(),
+            role: role.to_string(),
+            content: clean_content,
+            tool_calls_json: tool_calls_json.map(|s| s.to_string()),
+            action_plan_id: action_plan_id.map(|s| s.to_string()),
+            action_plan_json: action_plan_json.map(|s| s.to_string()),
+            attachments_json: attachments_json.map(|s| s.to_string()),
+            created_at: now,
+        })
+    }
+
+    pub fn get_chat_messages(&self, session_id: &str) -> Result<Vec<ChatMessageRow>, String> {
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, session_id, role, content, tool_calls_json,
+                        action_plan_id, action_plan_json, attachments_json, created_at
+                 FROM chat_messages
+                 WHERE session_id = ?1
+                 ORDER BY rowid ASC",
+            )
+            .map_err(|e| format!("Failed to prepare chat_messages query: {e}"))?;
+        let rows = stmt
+            .query_map(params![session_id], |row| {
+                Ok(ChatMessageRow {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    role: row.get(2)?,
+                    content: row.get(3)?,
+                    tool_calls_json: row.get(4)?,
+                    action_plan_id: row.get(5)?,
+                    action_plan_json: row.get(6)?,
+                    attachments_json: row.get(7)?,
+                    created_at: row.get(8)?,
+                })
+            })
+            .map_err(|e| format!("Failed to read chat_messages: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn update_chat_message_plan(
+        &self,
+        message_id: &str,
+        action_plan_json: &str,
+    ) -> Result<bool, String> {
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Err("Local SQLite database is not initialized yet.".to_string());
+        };
+        let changed = conn
+            .execute(
+                "UPDATE chat_messages SET action_plan_json = ?2 WHERE id = ?1",
+                params![message_id, action_plan_json],
+            )
+            .map_err(|e| format!("Failed to update chat message plan: {e}"))?;
+        Ok(changed > 0)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSessionRow {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub message_count: i64,
+    pub last_preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessageRow {
+    pub id: String,
+    pub session_id: String,
+    pub role: String,
+    pub content: String,
+    pub tool_calls_json: Option<String>,
+    pub action_plan_id: Option<String>,
+    pub action_plan_json: Option<String>,
+    pub attachments_json: Option<String>,
+    pub created_at: String,
 }
 
 #[tauri::command]
@@ -583,7 +982,7 @@ pub async fn get_rollback_sessions(
     let lim = limit.unwrap_or(50);
     tokio::task::spawn_blocking(move || cloned.list_rollback_sessions(lim))
         .await
-        .map_err(|e| format!("Task rollback sessions gagal: {e}"))?
+        .map_err(|e| format!("Rollback sessions task failed: {e}"))?
 }
 
 pub fn csv_escape(field: &str) -> String {
@@ -622,7 +1021,7 @@ pub async fn get_audit_logs(
     let lim = limit.unwrap_or(200);
     tokio::task::spawn_blocking(move || cloned.list_audit_logs(lim))
         .await
-        .map_err(|e| format!("Task audit logs gagal: {e}"))?
+        .map_err(|e| format!("Audit logs task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -731,5 +1130,72 @@ mod tests {
         assert!(csv.starts_with("id,created_at,actor,"));
         assert!(csv.contains("clean_temp_cache"));
         assert_eq!(super::csv_escape("a, \"b\""), "\"a, \"\"b\"\"\"");
+    }
+
+    #[test]
+    fn manages_chat_sessions_messages_and_cascade_delete() {
+        let db = DbState::init_in_memory().expect("in-memory SQLite should init");
+
+        let s1 = db
+            .create_chat_session("My Slow Laptop")
+            .expect("create session");
+        assert_eq!(s1.title, "My Slow Laptop");
+        assert_eq!(s1.message_count, 0);
+
+        let _u1 = db
+            .insert_chat_message(
+                &s1.id,
+                "user",
+                r"Check C:\Users\Alice\AppData\Local\Temp",
+                None,
+                None,
+                None,
+                Some(r#"[{"id":"att-1","kind":"image","fileName":"shot.png","mimeType":"image/jpeg","sizeBytes":1024}]"#),
+            )
+            .expect("insert user msg");
+        assert!(_u1.content.contains("<USER>"));
+        assert!(!_u1.content.contains("Alice"));
+        assert!(_u1.attachments_json.as_deref().unwrap_or("").contains("shot.png"));
+
+        let plan_json = r#"{"id":"plan-abc","triggerTitle":"Clean Temp","items":[]}"#;
+        let a1 = db
+            .insert_chat_message(
+                &s1.id,
+                "assistant",
+                "I prepared a safe cleanup plan.",
+                Some(r#"[{"toolName":"scan_reclaimable_cache"}]"#),
+                Some("plan-abc"),
+                Some(plan_json),
+                None,
+            )
+            .expect("insert assistant msg");
+
+        let msgs = db.get_chat_messages(&s1.id).expect("get messages");
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].role, "user");
+        assert_eq!(msgs[1].role, "assistant");
+        assert_eq!(msgs[1].action_plan_id.as_deref(), Some("plan-abc"));
+        assert_eq!(msgs[1].action_plan_json.as_deref(), Some(plan_json));
+
+        let updated_plan = r#"{"id":"plan-abc","triggerTitle":"Clean Temp","status":"COMPLETED"}"#;
+        assert!(db
+            .update_chat_message_plan(&a1.id, updated_plan)
+            .expect("update plan json"));
+        let msgs_after = db.get_chat_messages(&s1.id).expect("get messages after");
+        assert!(msgs_after[1]
+            .action_plan_json
+            .as_deref()
+            .unwrap_or("")
+            .contains("COMPLETED"));
+
+        assert!(db.rename_chat_session(&s1.id, "Temp Cleanup").expect("rename"));
+        let sessions = db.list_chat_sessions(10).expect("list sessions");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].title, "Temp Cleanup");
+        assert_eq!(sessions[0].message_count, 2);
+
+        assert!(db.delete_chat_session(&s1.id).expect("delete cascade"));
+        assert!(db.list_chat_sessions(10).expect("list empty").is_empty());
+        assert!(db.get_chat_messages(&s1.id).expect("msgs cascaded").is_empty());
     }
 }

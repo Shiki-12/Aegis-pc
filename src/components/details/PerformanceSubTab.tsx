@@ -42,13 +42,13 @@ export function PerformanceSubTab({ data, onAnalyzeWithAI }: PerformanceSubTabPr
               </p>
             </div>
             <div className="aegis-subtle-surface rounded-2xl px-3 py-2">
-              <p className="aegis-text-muted text-[10px]">Kecepatan</p>
+              <p className="aegis-text-muted text-[10px]">Clock Speed</p>
               <p className="aegis-text-primary text-xs font-bold tabular-nums">
                 {(data.cpuFrequencyMhz / 1000).toFixed(2)} GHz
               </p>
             </div>
             <div className="aegis-subtle-surface rounded-2xl px-3 py-2">
-              <p className="aegis-text-muted text-[10px]">Total Proses</p>
+              <p className="aegis-text-muted text-[10px]">Total Processes</p>
               <p className="aegis-text-primary text-xs font-bold tabular-nums">
                 {data.processCount}
               </p>
@@ -135,14 +135,14 @@ export function PerformanceSubTab({ data, onAnalyzeWithAI }: PerformanceSubTabPr
               onClick={() =>
                 onAnalyzeWithAI({
                   sourceTab: "performance",
-                  title: `Evaluasi Performa (CPU ${Math.round(data.cpuTotalPercent)}%, RAM ${data.ramPercent}%)`,
-                  summary: `RAM terpakai ${data.ramUsedGb}/${data.ramTotalGb} GB (${data.ramPercent}%), CPU ${data.cpuTotalPercent.toFixed(1)}%, Disk I/O Read ${data.diskReadMbS} MB/s.`,
+                  title: `Performance Evaluation (CPU ${Math.round(data.cpuTotalPercent)}%, RAM ${data.ramPercent}%)`,
+                  summary: `RAM used ${data.ramUsedGb}/${data.ramTotalGb} GB (${data.ramPercent}%), CPU ${data.cpuTotalPercent.toFixed(1)}%, Disk I/O Read ${data.diskReadMbS} MB/s.`,
                 })
               }
               className="flex items-center justify-center gap-1.5 rounded-2xl bg-white px-3 py-2 text-xs font-semibold text-[#141416] transition hover:bg-zinc-200"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              Analisis AI
+              Analyze with AI
             </button>
           </div>
         </section>
@@ -181,7 +181,7 @@ export function PerformanceSubTab({ data, onAnalyzeWithAI }: PerformanceSubTabPr
                     </span>
                   </div>
                   <span className="aegis-text-primary font-semibold tabular-nums">
-                    {disk.freeGb} GB bebas dari {disk.totalGb} GB ({disk.usedPercent}%)
+                    {disk.freeGb} GB free of {disk.totalGb} GB ({disk.usedPercent}%)
                   </span>
                 </div>
                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-500/15">
@@ -207,7 +207,7 @@ export function PerformanceSubTab({ data, onAnalyzeWithAI }: PerformanceSubTabPr
 
           {data.gpus.length === 0 ? (
             <p className="aegis-text-muted py-6 text-center text-xs">
-              Adapter GPU tidak terdeteksi atau sedang tidak tersedia.
+              GPU adapter not detected or currently unavailable.
             </p>
           ) : (
             <div className="space-y-2.5">

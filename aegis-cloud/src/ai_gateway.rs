@@ -1,0 +1,324 @@
+//! Managed OpenAI-Compatible AI Gateway (`POST /v1/ai/chat/completions`).
+//! - Keeps upstream API keys (`XKIRO_API_KEY`) strictly on the server.
+//! - Forces `model` to `XKIRO_MODEL` from server `.env` (prevents client model spoofing).
+//! - Enforces daily quotas for both authenticated users (`Bearer JWT`) and anonymous devices (`X-Aegis-Device-Id`).
+
+use crate::auth::{extract_bearer_token, verify_jwt};
+use crate::rate_limit::{extract_client_ip, short_ip_hash};
+use crate::AppState;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::time::Instant;
+
+fn sanitize_device_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 4 || trimmed.len() > 128 {
+        return None;
+    }
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// Resolves `(subject_key, daily_limit, tier)` from either `Bearer JWT` or `X-Aegis-Device-Id`.
+fn resolve_caller(headers: &HeaderMap, state: &AppState) -> Result<(String, i64, &'static str), Response> {
+    if let Some(token) = extract_bearer_token(headers) {
+        let claims = verify_jwt(token, &state.config.jwt_secret).map_err(|msg| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "ok": false, "error": msg })),
+            )
+                .into_response()
+        })?;
+        // Verify account still exists & email is verified before granting Verified quota tier
+        match state.db.get_user_by_id(&claims.sub) {
+            Ok(Some(user)) if user.email_verified => {
+                return Ok((
+                    format!("user:{}", claims.sub),
+                    state.config.free_daily_ai_limit,
+                    "verified",
+                ));
+            }
+            Ok(Some(_)) => {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "ok": false,
+                        "errorCode": "EMAIL_NOT_VERIFIED",
+                        "error": "Please verify your email address to unlock verified AI quota."
+                    })),
+                )
+                    .into_response());
+            }
+            Ok(None) => {
+                return Err((
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "ok": false, "error": "Account not found." })),
+                )
+                    .into_response());
+            }
+            Err(e) => {
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "ok": false, "error": e })),
+                )
+                    .into_response());
+            }
+        }
+    }
+
+    if let Some(raw_dev) = headers
+        .get("x-aegis-device-id")
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(clean_id) = sanitize_device_id(raw_dev) {
+            return Ok((
+                format!("anon:{clean_id}"),
+                state.config.anon_daily_ai_limit,
+                "guest",
+            ));
+        }
+    }
+
+    Err((
+        StatusCode::UNAUTHORIZED,
+        Json(json!({
+            "ok": false,
+            "error": "Provide Authorization: Bearer <JWT> or a valid X-Aegis-Device-Id header."
+        })),
+    )
+        .into_response())
+}
+
+/// `GET /v1/ai/quota` — Returns current daily AI quota for Guest or Verified caller.
+pub async fn get_ai_quota(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let (subject_key, daily_limit, _tier) = match resolve_caller(&headers, &state) {
+        Ok(triple) => triple,
+        Err(resp) => return resp,
+    };
+
+    match state.db.compute_quota(&subject_key, daily_limit) {
+        Ok(quota) => (StatusCode::OK, Json(quota)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// Builds the sanitized upstream OpenAI-compatible payload.
+/// Forces `model` to the server-configured value and forwards `messages` verbatim,
+/// supporting both plain-string `content` and multimodal arrays (`text` + `image_url`).
+pub(crate) fn build_forwarded_payload(body: &mut Value, forced_model: &str) -> Result<Value, &'static str> {
+    let Some(obj) = body.as_object_mut() else {
+        return Err("Request body must be a JSON object.");
+    };
+
+    let mut forwarded = serde_json::Map::new();
+    forwarded.insert("model".to_string(), Value::String(forced_model.to_string()));
+    for allowed_key in ["messages", "tools", "tool_choice", "temperature", "max_tokens"] {
+        if let Some(v) = obj.remove(allowed_key) {
+            forwarded.insert(allowed_key.to_string(), v);
+        }
+    }
+
+    if !forwarded.contains_key("messages") {
+        return Err("Missing required 'messages' array.");
+    }
+
+    Ok(Value::Object(forwarded))
+}
+
+/// `POST /v1/ai/chat/completions`
+pub async fn chat_completions(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(mut body): Json<Value>,
+) -> Response {
+    let Some(ref api_key) = state.config.xkiro_api_key else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "Managed AI Gateway is not configured on this server." })),
+        )
+            .into_response();
+    };
+
+    let (subject_key, daily_limit, tier) = match resolve_caller(&headers, &state) {
+        Ok(triple) => triple,
+        Err(resp) => return resp,
+    };
+    let is_anon = tier == "guest";
+    let client_ip = extract_client_ip(peer, &headers);
+    if let Err(retry_after) = state.rate_limiter.check_and_hit_ai(
+        client_ip,
+        is_anon,
+        state.config.ai_ip_per_minute_limit,
+        state.config.ai_anon_ip_daily_limit,
+    ) {
+        tracing::warn!(
+            "Rate-limited AI request (ip_hash={}, anon={}, retry_after={}s)",
+            short_ip_hash(client_ip),
+            is_anon,
+            retry_after
+        );
+        let error_code = if is_anon {
+            "GUEST_QUOTA_EXCEEDED"
+        } else {
+            "RATE_LIMITED"
+        };
+        let mut resp = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "ok": false,
+                "errorCode": error_code,
+                "error": format!("Too many AI requests from this network. Please retry in {retry_after}s."),
+                "retryAfterSecs": retry_after,
+            })),
+        )
+            .into_response();
+        if let Ok(hv) = HeaderValue::from_str(&retry_after.to_string()) {
+            resp.headers_mut().insert(axum::http::header::RETRY_AFTER, hv);
+        }
+        return resp;
+    }
+
+    let quota = match state.db.compute_quota(&subject_key, daily_limit) {
+        Ok(q) => q,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e })),
+            )
+                .into_response();
+        }
+    };
+
+    if quota.remaining_today <= 0 {
+        let (error_code, message) = if is_anon {
+            (
+                "GUEST_QUOTA_EXCEEDED",
+                format!(
+                    "Daily guest AI quota reached ({}/{}). Sign in with Google or verify an email account to unlock {} daily requests.",
+                    quota.used_today, quota.daily_limit, state.config.free_daily_ai_limit
+                ),
+            )
+        } else {
+            (
+                "DAILY_QUOTA_EXCEEDED",
+                format!(
+                    "Daily AI quota reached ({}/{}). Please try again tomorrow.",
+                    quota.used_today, quota.daily_limit
+                ),
+            )
+        };
+        let mut resp = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "ok": false,
+                "errorCode": error_code,
+                "error": message,
+                "quota": quota,
+            })),
+        )
+            .into_response();
+        if let Ok(val) = HeaderValue::from_str("0") {
+            resp.headers_mut().insert("x-aegis-quota-remaining", val);
+        }
+        return resp;
+    }
+
+    // Only allow safe OpenAI Chat Completions fields & FORCE server-configured model.
+    // Never log `messages` or base64 `image_url` data URLs.
+    let forwarded = match build_forwarded_payload(&mut body, &state.config.xkiro_model) {
+        Ok(payload) => payload,
+        Err(msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": msg })),
+            )
+                .into_response();
+        }
+    };
+
+    let started = Instant::now();
+    let upstream_res = state
+        .http
+        .post(&state.config.xkiro_base_url)
+        .bearer_auth(api_key)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .json(&forwarded)
+        .send()
+        .await;
+
+    let latency_ms = started.elapsed().as_millis() as i64;
+
+    match upstream_res {
+        Ok(upstream) => {
+            let status_code = upstream.status();
+            let raw_text = upstream.text().await.unwrap_or_default();
+            let parsed_json: Value = serde_json::from_str(&raw_text)
+                .unwrap_or_else(|_| json!({ "raw": raw_text }));
+
+            let prompt_tokens = parsed_json
+                .get("usage")
+                .and_then(|u| u.get("prompt_tokens"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let completion_tokens = parsed_json
+                .get("usage")
+                .and_then(|u| u.get("completion_tokens"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+
+            let _ = state.db.record_ai_usage(
+                &subject_key,
+                &state.config.xkiro_model,
+                prompt_tokens,
+                completion_tokens,
+                status_code.as_u16() as i64,
+                latency_ms,
+            );
+
+            let next_remaining = if status_code.is_success() {
+                (quota.remaining_today - 1).max(0)
+            } else {
+                quota.remaining_today
+            };
+
+            let axum_status =
+                StatusCode::from_u16(status_code.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let mut resp = (axum_status, Json(parsed_json)).into_response();
+            if let Ok(hv) = HeaderValue::from_str(&next_remaining.to_string()) {
+                resp.headers_mut().insert("x-aegis-quota-remaining", hv);
+            }
+            resp
+        }
+        Err(e) => {
+            let _ = state.db.record_ai_usage(
+                &subject_key,
+                &state.config.xkiro_model,
+                0,
+                0,
+                502,
+                latency_ms,
+            );
+            tracing::warn!("Upstream AI gateway error: {e}");
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "error": "Upstream AI provider unreachable." })),
+            )
+                .into_response()
+        }
+    }
+}

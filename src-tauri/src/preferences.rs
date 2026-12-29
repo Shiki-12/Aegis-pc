@@ -14,6 +14,33 @@ fn default_language() -> String {
     "en".to_string()
 }
 
+fn default_glass_theme() -> String {
+    "dark".to_string()
+}
+
+fn default_auto_sync() -> bool {
+    true
+}
+
+fn default_device_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+pub const DEFAULT_AEGIS_CLOUD_URL: &str = "https://api.aegispc.web.id";
+
+fn default_cloud_url() -> String {
+    option_env!("AEGIS_CLOUD_URL")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::env::var("AEGIS_CLOUD_URL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| DEFAULT_AEGIS_CLOUD_URL.to_string())
+}
+
 fn default_auto_check_updates() -> bool {
     true
 }
@@ -55,6 +82,14 @@ pub struct AppPreferences {
     pub fleet_watchlist: Vec<String>,
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_glass_theme")]
+    pub glass_theme: String,
+    #[serde(default = "default_device_id")]
+    pub device_id: String,
+    #[serde(default)]
+    pub cloud_url: String,
+    #[serde(default = "default_auto_sync")]
+    pub auto_sync: bool,
 }
 
 impl Default for AppPreferences {
@@ -68,8 +103,33 @@ impl Default for AppPreferences {
             language: default_language(),
             fleet_watchlist: default_fleet_watchlist(),
             auto_check_updates: default_auto_check_updates(),
+            glass_theme: default_glass_theme(),
+            device_id: default_device_id(),
+            cloud_url: default_cloud_url(),
+            auto_sync: default_auto_sync(),
         }
     }
+}
+
+pub fn resolve_cloud_url() -> Option<String> {
+    let prefs = load_preferences();
+    let from_prefs = prefs.cloud_url.trim().trim_end_matches('/');
+    if !from_prefs.is_empty() {
+        return Some(from_prefs.to_string());
+    }
+    if let Ok(env_url) = std::env::var("AEGIS_CLOUD_URL") {
+        let trimmed = env_url.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(compiled) = option_env!("AEGIS_CLOUD_URL")
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(compiled);
+    }
+    Some(DEFAULT_AEGIS_CLOUD_URL.to_string())
 }
 
 pub fn resolve_preferences_path() -> Option<PathBuf> {
@@ -176,11 +236,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aegis_prefs_test_{}", uuid::Uuid::new_v4()));
         let file = dir.join("preferences.json");
 
-        // Missing file falls back to safe default (`tos_accepted = false`, `language = "en"`)
+        // Missing file falls back to safe default (`tos_accepted = false`, `language = "en"`, `glass_theme = "dark"`)
         let default_loaded = load_preferences_from_path(&file);
         assert!(!default_loaded.tos_accepted);
         assert!(default_loaded.default_admin);
         assert_eq!(default_loaded.language, "en");
+        assert_eq!(default_loaded.glass_theme, "dark");
 
         // Backward compatibility: legacy JSON without `language` defaults to `"en"`
         std::fs::create_dir_all(&dir).unwrap();
@@ -192,6 +253,7 @@ mod tests {
         let legacy = load_preferences_from_path(&file);
         assert!(legacy.tos_accepted);
         assert_eq!(legacy.language, "en");
+        assert_eq!(legacy.glass_theme, "dark");
 
         let custom = AppPreferences {
             tos_accepted: true,
@@ -202,6 +264,10 @@ mod tests {
             language: "id".to_string(),
             fleet_watchlist: vec!["roblox".to_string(), "steam".to_string()],
             auto_check_updates: false,
+            glass_theme: "light".to_string(),
+            device_id: "test-device-uuid".to_string(),
+            cloud_url: "https://api.example.com".to_string(),
+            auto_sync: false,
         };
         save_preferences_to_path(&file, &custom).expect("should write preferences.json");
         let loaded = load_preferences_from_path(&file);

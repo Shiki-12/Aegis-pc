@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { CheckCircle2, Download, ShieldCheck, X } from "lucide-react";
+import { CheckCircle2, Download, X } from "lucide-react";
+import { AegisLogo } from "./AegisLogo";
 import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import type { AppUpdateCheckResult, AppUpdateProgress } from "../types/agent";
@@ -127,19 +128,13 @@ export function UpdateModal({
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${
-                isRestarting
-                  ? "bg-emerald-500/20 text-emerald-400"
-                  : "bg-[#141416] text-white"
-              }`}
-            >
-              {isRestarting ? (
+            {isRestarting ? (
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400">
                 <CheckCircle2 className="h-5.5 w-5.5" />
-              ) : (
-                <ShieldCheck className="h-5.5 w-5.5" />
-              )}
-            </div>
+              </div>
+            ) : (
+              <AegisLogo size={44} />
+            )}
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="aegis-text-primary text-base font-bold tracking-tight">

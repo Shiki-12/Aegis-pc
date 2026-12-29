@@ -9,6 +9,7 @@ import {
   Search,
   Server,
   ShieldAlert,
+  Sparkles,
   X,
   Zap,
 } from "lucide-react";
@@ -29,6 +30,7 @@ interface FleetServerDashboardProps {
   onBlockClient: (key: string, label: string) => void;
   onUnblockClient: (key: string) => void;
   onToggleAutoRotate: (enabled: boolean) => void;
+  onRunFleetAiAdvisor?: () => void;
   onDispatchCommand: (payload: {
     targetNodeId: string;
     actionType: string;
@@ -61,6 +63,7 @@ export function FleetServerDashboard({
   onBlockClient,
   onUnblockClient,
   onToggleAutoRotate,
+  onRunFleetAiAdvisor,
   onDispatchCommand,
   onDispatchBulk,
 }: FleetServerDashboardProps) {
@@ -173,6 +176,16 @@ export function FleetServerDashboard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onRunFleetAiAdvisor && (
+            <button
+              type="button"
+              onClick={onRunFleetAiAdvisor}
+              className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {t.fleet.aiAdvisor}
+            </button>
+          )}
           <div className="relative">
             <button
               type="button"

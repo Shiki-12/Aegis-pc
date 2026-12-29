@@ -373,7 +373,7 @@ fn build_or_show_pill(app: &AppHandle) -> Result<WebviewWindow, String> {
     .visible(true)
     .focused(false)
     .build()
-    .map_err(|e| format!("Gagal membuat Floating Pill window: {e}"))?;
+    .map_err(|e| format!("Failed to create Floating Pill window: {e}"))?;
 
     let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
     let _ = window.show();
@@ -558,7 +558,7 @@ pub async fn open_main_window_to_tab(
     sub_tab: Option<String>,
 ) -> Result<(), String> {
     let existed = app.get_webview_window(MAIN_WINDOW_LABEL).is_some();
-    ensure_main_window(&app).map_err(|e| format!("Gagal membuka jendela utama: {e}"))?;
+    ensure_main_window(&app).map_err(|e| format!("Failed to open main window: {e}"))?;
 
     let payload = NavigateTabPayload { tab, sub_tab };
     if existed {

@@ -31,6 +31,9 @@ pnpm-debug.log*
 target/
 src-tauri/target/
 src-tauri/gen/schemas/
+aegis-cloud/.env
+aegis-cloud/data/
+aegis-cloud/target/
 **/*.rs.bk
 *.pdb
 *.msi

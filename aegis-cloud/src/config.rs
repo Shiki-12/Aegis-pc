@@ -1,0 +1,142 @@
+//! Runtime configuration loaded from environment variables (`.env` supported).
+
+use std::env;
+
+pub const DEFAULT_BIND_ADDR: &str = "127.0.0.1";
+pub const DEFAULT_PORT: u16 = 8787;
+pub const DEFAULT_DB_PATH: &str = "./data/aegis-cloud.db";
+pub const DEFAULT_XKIRO_BASE_URL: &str = "https://api.xkiro.com/v1/chat/completions";
+pub const DEFAULT_XKIRO_MODEL: &str = "qwen/qwen3.8-max:free";
+pub const DEFAULT_EMAIL_FROM: &str = "AegisPC <auth@aegispc.web.id>";
+pub const DEFAULT_OTP_TTL_MINUTES: i64 = 10;
+pub const DEFAULT_OTP_RESEND_COOLDOWN_SECS: i64 = 60;
+pub const DEFAULT_FREE_DAILY_LIMIT: i64 = 45;
+pub const DEFAULT_ANON_DAILY_LIMIT: i64 = 5;
+pub const DEFAULT_AI_IP_PER_MINUTE_LIMIT: u32 = 12;
+pub const DEFAULT_AI_ANON_IP_DAILY_LIMIT: u32 = 10;
+pub const DEFAULT_AUTH_IP_PER_MINUTE_LIMIT: u32 = 10;
+
+#[derive(Debug, Clone)]
+pub struct AppConfig {
+    pub bind_addr: String,
+    pub port: u16,
+    pub database_path: String,
+    pub jwt_secret: String,
+    pub google_client_id: Option<String>,
+    pub google_client_secret: Option<String>,
+    pub resend_api_key: Option<String>,
+    pub email_from: String,
+    pub otp_ttl_minutes: i64,
+    pub otp_resend_cooldown_secs: i64,
+    pub xkiro_base_url: String,
+    pub xkiro_api_key: Option<String>,
+    pub xkiro_model: String,
+    pub free_daily_ai_limit: i64,
+    pub anon_daily_ai_limit: i64,
+    pub ai_ip_per_minute_limit: u32,
+    pub ai_anon_ip_daily_limit: u32,
+    pub auth_ip_per_minute_limit: u32,
+}
+
+fn non_empty_env(key: &str) -> Option<String> {
+    env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+impl AppConfig {
+    pub fn from_env() -> Self {
+        let bind_addr =
+            non_empty_env("BIND_ADDR").unwrap_or_else(|| DEFAULT_BIND_ADDR.to_string());
+        let port = non_empty_env("PORT")
+            .and_then(|v| v.parse::<u16>().ok())
+            .unwrap_or(DEFAULT_PORT);
+
+        let database_path =
+            non_empty_env("DATABASE_PATH").unwrap_or_else(|| DEFAULT_DB_PATH.to_string());
+
+        let jwt_secret = non_empty_env("JWT_SECRET").unwrap_or_else(|| {
+            tracing::warn!(
+                "JWT_SECRET is missing — generating ephemeral secret (sessions will reset on restart). Set JWT_SECRET in .env for production!"
+            );
+            format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+        });
+
+        let google_client_id = non_empty_env("GOOGLE_CLIENT_ID");
+        let google_client_secret = non_empty_env("GOOGLE_CLIENT_SECRET");
+
+        let resend_api_key = non_empty_env("RESEND_API_KEY");
+        let email_from =
+            non_empty_env("EMAIL_FROM").unwrap_or_else(|| DEFAULT_EMAIL_FROM.to_string());
+        let otp_ttl_minutes = non_empty_env("OTP_TTL_MINUTES")
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|&n| n > 0 && n <= 60)
+            .unwrap_or(DEFAULT_OTP_TTL_MINUTES);
+        let otp_resend_cooldown_secs = non_empty_env("OTP_RESEND_COOLDOWN_SECS")
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|&n| (10..=600).contains(&n))
+            .unwrap_or(DEFAULT_OTP_RESEND_COOLDOWN_SECS);
+
+        let xkiro_base_url =
+            non_empty_env("XKIRO_BASE_URL").unwrap_or_else(|| DEFAULT_XKIRO_BASE_URL.to_string());
+        let xkiro_api_key = non_empty_env("XKIRO_API_KEY");
+        let xkiro_model =
+            non_empty_env("XKIRO_MODEL").unwrap_or_else(|| DEFAULT_XKIRO_MODEL.to_string());
+
+        let free_daily_ai_limit = non_empty_env("FREE_DAILY_AI_LIMIT")
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|&n| n >= 0)
+            .unwrap_or(DEFAULT_FREE_DAILY_LIMIT);
+
+        let anon_daily_ai_limit = non_empty_env("ANON_DAILY_AI_LIMIT")
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|&n| n >= 0)
+            .unwrap_or(DEFAULT_ANON_DAILY_LIMIT);
+
+        let ai_ip_per_minute_limit = non_empty_env("AI_IP_PER_MINUTE_LIMIT")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(DEFAULT_AI_IP_PER_MINUTE_LIMIT);
+
+        let ai_anon_ip_daily_limit = non_empty_env("AI_ANON_IP_DAILY_LIMIT")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(DEFAULT_AI_ANON_IP_DAILY_LIMIT);
+
+        let auth_ip_per_minute_limit = non_empty_env("AUTH_IP_PER_MINUTE_LIMIT")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(DEFAULT_AUTH_IP_PER_MINUTE_LIMIT);
+
+        Self {
+            bind_addr,
+            port,
+            database_path,
+            jwt_secret,
+            google_client_id,
+            google_client_secret,
+            resend_api_key,
+            email_from,
+            otp_ttl_minutes,
+            otp_resend_cooldown_secs,
+            xkiro_base_url,
+            xkiro_api_key,
+            xkiro_model,
+            free_daily_ai_limit,
+            anon_daily_ai_limit,
+            ai_ip_per_minute_limit,
+            ai_anon_ip_daily_limit,
+            auth_ip_per_minute_limit,
+        }
+    }
+
+    pub fn ai_gateway_ready(&self) -> bool {
+        self.xkiro_api_key.is_some()
+    }
+
+    pub fn google_auth_ready(&self) -> bool {
+        self.google_client_id.is_some() && self.google_client_secret.is_some()
+    }
+
+    pub fn email_auth_ready(&self) -> bool {
+        self.resend_api_key.is_some()
+    }
+}

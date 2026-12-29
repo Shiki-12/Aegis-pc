@@ -1,3 +1,4 @@
+pub mod account;
 pub mod agent;
 pub mod autostart;
 pub mod daemon;
@@ -76,7 +77,7 @@ async fn set_window_appearance(
     let parsed_contrast = SurfaceContrast::parse(&contrast)?;
     let parsed_theme = match glass_theme {
         Some(raw) => GlassTheme::parse(&raw)?,
-        None => GlassTheme::Light,
+        None => GlassTheme::Dark,
     };
 
     let win11 = is_windows_11();
@@ -262,6 +263,9 @@ fn acquire_single_instance_or_focus(is_handover: bool) -> Option<SingleInstanceG
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = dotenvy::dotenv();
+    if dotenvy::from_filename("../.env").is_err() {
+        // Fallback already attempted cwd `.env`
+    }
     let args: Vec<String> = std::env::args().collect();
     let start_minimized = args.iter().any(|a| a == "--minimized");
     let is_handover = args.iter().any(|a| a == "--elevated-handover");
@@ -315,7 +319,14 @@ pub fn run() {
         .standard_fallback_active
         .store(standard_fallback_active, Ordering::SeqCst);
 
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    if !is_handover {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let _ = window_shell::ensure_main_window(app);
+        }));
+    }
+
+    let app = builder
         .manage(shell_state)
         .manage(db::DbState::default())
         .manage(TelemetryState::default())
@@ -324,6 +335,8 @@ pub fn run() {
         .manage(fleet::FleetState::default())
         .manage(updater::PendingUpdateState::default())
         .manage(PillWindowState::default())
+        .manage(agent::AgentStateStore::default())
+        .manage(agent::chat::ChatRuntimeState::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -433,6 +446,7 @@ pub fn run() {
             updater::download_and_install_update,
             updater::launch_uninstaller,
             monitor::hardware::get_hardware_profile,
+            monitor::hardware::refresh_hardware_profile,
             fleet::get_fleet_status,
             fleet::start_fleet_server,
             fleet::stop_fleet_server,
@@ -449,7 +463,43 @@ pub fn run() {
             fleet::set_fleet_auto_rotate,
             fleet::discover_fleet_servers,
             fleet::connect_fleet_client,
-            fleet::disconnect_fleet_client
+            fleet::disconnect_fleet_client,
+            account::get_account_status,
+            account::save_google_oauth_config,
+            account::sign_in_with_google,
+            account::cancel_google_sign_in,
+            account::sign_out_account,
+            account::sync_account_cloud,
+            account::export_local_profile_json,
+            account::import_local_profile_json,
+            account::save_cloud_server_url,
+            account::get_cloud_devices,
+            account::remove_cloud_device,
+            account::delete_cloud_account,
+            account::register_with_email,
+            account::verify_email_otp,
+            account::resend_email_otp,
+            account::sign_in_with_email,
+            account::request_password_reset,
+            account::confirm_password_reset,
+            account::get_ai_quota_status,
+            agent::client::get_ai_provider_config,
+            agent::client::save_ai_provider_config,
+            agent::client::test_ai_connection,
+            agent::get_agent_session_state,
+            agent::start_agent_audit,
+            agent::approve_and_execute_plan,
+            agent::reject_action_plan,
+            agent::chat::list_chat_sessions,
+            agent::chat::create_chat_session,
+            agent::chat::get_chat_messages,
+            agent::chat::rename_chat_session,
+            agent::chat::delete_chat_session,
+            agent::chat::send_chat_message,
+            agent::chat::cancel_chat_generation,
+            agent::chat::approve_chat_action_plan,
+            agent::chat::reject_chat_action_plan,
+            agent::attachments::extract_chat_document
         ])
         .build(tauri::generate_context!())
         .expect("error while building AegisPC application");

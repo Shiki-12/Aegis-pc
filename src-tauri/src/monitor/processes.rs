@@ -298,21 +298,36 @@ fn build_plain_impact_label(
     process_count: usize,
 ) -> String {
     if net_mbps >= 5.0 {
-        return format!("Menyedot internet {net_mbps:.1} Mbps");
+        return crate::i18n::tr_owned(
+            format!("Using {net_mbps:.1} Mbps internet"),
+            format!("Menyedot internet {net_mbps:.1} Mbps"),
+        );
     }
     if cpu_pct >= 15.0 {
-        return format!("CPU tinggi saat ini ({cpu_pct:.0}%)");
+        return crate::i18n::tr_owned(
+            format!("High CPU right now ({cpu_pct:.0}%)"),
+            format!("CPU tinggi saat ini ({cpu_pct:.0}%)"),
+        );
     }
     if ram_share >= 8.0 {
         if process_count > 1 {
-            return format!("Menyedot {ram_share:.0}% RAM ({process_count} tab/proses)");
+            return crate::i18n::tr_owned(
+                format!("Using {ram_share:.0}% RAM ({process_count} processes)"),
+                format!("Menyedot {ram_share:.0}% RAM ({process_count} proses)"),
+            );
         }
-        return format!("Menyedot {ram_share:.0}% RAM");
+        return crate::i18n::tr_owned(
+            format!("Using {ram_share:.0}% RAM"),
+            format!("Menyedot {ram_share:.0}% RAM"),
+        );
     }
     if process_count > 1 {
-        return format!("{process_count} proses aktif");
+        return crate::i18n::tr_owned(
+            format!("{process_count} active processes"),
+            format!("{process_count} proses aktif"),
+        );
     }
-    "Beban ringan".to_string()
+    crate::i18n::tr("Light load", "Beban ringan").to_string()
 }
 
 /// One-click safe non-AI RAM Trim (`EmptyWorkingSet`) for user-space non-protected processes.
@@ -328,7 +343,7 @@ pub fn run_safe_ram_trim_impl() -> Result<RamTrimResult, String> {
     let (before_used, _total) = read_physical_memory_bytes();
     let self_pid = std::process::id();
 
-    let mut sys = System::new().map_err(|e| format!("Gagal membaca proses Windows: {e}"))?;
+    let mut sys = System::new().map_err(|e| format!("Failed to read Windows processes: {e}"))?;
     sys.refresh_processes(ProcessesToUpdate::All, true);
 
     let mut trimmed_processes = 0usize;
@@ -378,7 +393,7 @@ pub fn run_safe_ram_trim_impl() -> Result<RamTrimResult, String> {
 
 #[cfg(not(target_os = "windows"))]
 pub fn run_safe_ram_trim_impl() -> Result<RamTrimResult, String> {
-    Err("Safe RAM Trim hanya didukung pada Windows.".to_string())
+    Err("Safe RAM Trim is supported on Windows only.".to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -397,15 +412,15 @@ pub fn read_physical_memory_bytes() -> (u64, u64) {
 }
 
 pub fn open_process_location_impl(pid: u32) -> Result<String, String> {
-    let mut sys = System::new().map_err(|e| format!("Gagal inisialisasi sysinfo: {e}"))?;
+    let mut sys = System::new().map_err(|e| format!("Failed to initialize sysinfo: {e}"))?;
     let target_pid = Pid::from_u32(pid);
     sys.refresh_processes(ProcessesToUpdate::Some(&[target_pid]), true);
 
     let proc_info = sys
         .process(target_pid)
-        .ok_or_else(|| format!("Proses PID {pid} tidak lagi aktif."))?;
+        .ok_or_else(|| format!("Process PID {pid} is no longer active."))?;
     let exe_path = proc_info.exe().ok_or_else(|| {
-        "Lokasi executable proses ini tidak dapat diakses (mungkin proses sistem terproteksi)."
+        "Unable to access the executable path for this process (it may be a protected system process)."
             .to_string()
     })?;
     let path_str = exe_path.to_string_lossy().into_owned();
@@ -413,45 +428,45 @@ pub fn open_process_location_impl(pid: u32) -> Result<String, String> {
     super::hidden_command("explorer.exe")
         .arg(format!("/select,\"{path_str}\""))
         .spawn()
-        .map_err(|e| format!("Gagal membuka Windows Explorer: {e}"))?;
+        .map_err(|e| format!("Failed to open Windows Explorer: {e}"))?;
 
     Ok(mask_user_path(&path_str))
 }
 
 pub fn terminate_process_safe_impl(pid: u32, name: &str) -> Result<String, String> {
     if pid <= 4 {
-        return Err("Ditolak: PID sistem inti Windows (0 / 4) tidak boleh dihentikan.".to_string());
+        return Err("Denied: core Windows system PID (0 / 4) cannot be terminated.".to_string());
     }
     if pid == std::process::id() {
-        return Err("Ditolak: AegisPC tidak dapat menghentikan proses dirinya sendiri.".to_string());
+        return Err("Denied: AegisPC cannot terminate its own process.".to_string());
     }
     if is_protected_process(name) {
         return Err(format!(
-            "Ditolak oleh Protected Denylist: '{name}' adalah proses vital Windows."
+            "Denied by Protected Denylist: '{name}' is a critical Windows process."
         ));
     }
 
-    let mut sys = System::new().map_err(|e| format!("Gagal inisialisasi sysinfo: {e}"))?;
+    let mut sys = System::new().map_err(|e| format!("Failed to initialize sysinfo: {e}"))?;
     let target_pid = Pid::from_u32(pid);
     sys.refresh_processes(ProcessesToUpdate::Some(&[target_pid]), true);
 
     let proc_info = sys
         .process(target_pid)
-        .ok_or_else(|| format!("Proses '{name}' (PID {pid}) sudah berhenti."))?;
+        .ok_or_else(|| format!("Process '{name}' (PID {pid}) has already exited."))?;
     let actual_name = proc_info.name().to_string_lossy().into_owned();
     if is_protected_process(&actual_name) {
         return Err(format!(
-            "Ditolak oleh Protected Denylist: '{actual_name}' adalah proses vital Windows."
+            "Denied by Protected Denylist: '{actual_name}' is a critical Windows process."
         ));
     }
 
     if proc_info.kill() {
         Ok(format!(
-            "Proses '{actual_name}' (PID {pid}) berhasil dihentikan dengan aman."
+            "Process '{actual_name}' (PID {pid}) was safely terminated."
         ))
     } else {
         Err(format!(
-            "Gagal menghentikan '{actual_name}' (PID {pid}). Proses ini mungkin memerlukan hak akses Administrator."
+            "Failed to terminate '{actual_name}' (PID {pid}). It may require Administrator privileges."
         ))
     }
 }
@@ -693,57 +708,57 @@ fn classify_process_group(name: &str, exe_lower: &str, is_protected: bool) -> &'
 fn describe_process_plainly(name: &str, group_type: &str) -> (String, String) {
     let lower = name.trim().to_ascii_lowercase();
     let lookup: Option<(&str, &str)> = match lower.as_str() {
-        "chrome.exe" => Some(("Google Chrome", "Browser web — tiap tab dan ekstensi membuka proses terpisah.")),
-        "msedge.exe" => Some(("Microsoft Edge", "Browser bawaan Windows dan komponen WebView aplikasi.")),
-        "msedgewebview2.exe" => Some(("Edge WebView2 Runtime", "Mesin antarmuka web ringan yang dipakai aplikasi desktop modern.")),
-        "firefox.exe" => Some(("Mozilla Firefox", "Browser web independen berbasis Gecko.")),
-        "brave.exe" => Some(("Brave Browser", "Browser web fokus privasi berbasis Chromium.")),
-        "code.exe" => Some(("Visual Studio Code", "Editor kode dan workspace pengembangan perangkat lunak.")),
-        "figma.exe" | "figma_agent.exe" => Some(("Figma Desktop", "Aplikasi desain UI/UX dan agent font lokal.")),
-        "discord.exe" => Some(("Discord", "Aplikasi komunikasi suara, teks, dan kolaborasi komunitas.")),
-        "spotify.exe" => Some(("Spotify", "Pemutar musik streaming (sering menyala otomatis saat startup).")),
-        "slack.exe" => Some(("Slack", "Aplikasi komunikasi tim kerja.")),
-        "zoom.exe" => Some(("Zoom Workplace", "Aplikasi rapat video dan berbagi layar.")),
-        "teams.exe" | "ms-teams.exe" => Some(("Microsoft Teams", "Aplikasi rapat dan kolaborasi Microsoft 365.")),
-        "obs64.exe" => Some(("OBS Studio", "Perekam layar dan perangkat lunak live streaming.")),
-        "photoshop.exe" => Some(("Adobe Photoshop", "Pengolah gambar & desain grafis (konsumsi RAM tinggi).")),
-        "blender.exe" => Some(("Blender 3D", "Aplikasi pemodelan, animasi, dan rendering 3D.")),
-        "vlc.exe" => Some(("VLC Media Player", "Pemutar video dan audio lokal.")),
-        "winword.exe" => Some(("Microsoft Word", "Pengolah dokumen teks.")),
-        "excel.exe" => Some(("Microsoft Excel", "Pengolah spreadsheet dan data.")),
-        "powerpnt.exe" => Some(("Microsoft PowerPoint", "Pembuat slide presentasi.")),
-        "notion.exe" => Some(("Notion", "Workspace catatan dan manajemen proyek.")),
-        "onedrive.exe" | "onedriveupdater.exe" => Some(("Microsoft OneDrive", "Sinkronisasi cloud dan pembaru latar belakang.")),
-        "steam.exe" | "steamwebhelper.exe" => Some(("Steam Client", "Launcher game dan helper web latar belakang.")),
-        "node.exe" => Some(("Node.js Runtime", "Proses JavaScript/TypeScript lokal untuk dev server atau tooling.")),
-        "cargo.exe" | "rustc.exe" | "rust-analyzer.exe" => Some(("Rust Toolchain", "Kompilator atau analyzer kode Rust.")),
-        "python.exe" | "pythonw.exe" => Some(("Python Interpreter", "Skrip atau layanan lokal berbasis Python.")),
-        "wsl.exe" | "vmmem" | "vmmemwsl" => Some(("WSL / Virtual Machine", "Mesin virtual Linux Windows (menahan memori alokasi VM).")),
-        "docker.exe" | "com.docker.backend.exe" => Some(("Docker Desktop", "Mesin kontainer aplikasi lokal.")),
-        "laragon.exe" => Some(("Laragon Control", "Manajer server web lokal (Apache/Nginx/MySQL).")),
-        "httpd.exe" | "nginx.exe" => Some(("Local Web Server", "Layanan server HTTP lokal.")),
-        "mysqld.exe" => Some(("MySQL Database Server", "Layanan basis data lokal.")),
-        "aegis-pc.exe" => Some(("AegisPC Agent", "Agen pemantauan kesehatan sistem Anda.")),
-        "explorer.exe" => Some(("Windows Explorer", "Antarmuka Desktop, Taskbar, dan pengelola berkas Windows (Protected).")),
-        "dwm.exe" => Some(("Desktop Window Manager", "Pengelola efek visual, animasi, dan transparansi kaca Windows.")),
-        "svchost.exe" => Some(("Service Host (svchost)", "Wadah resmi Windows untuk menjalankan berbagai layanan sistem (Protected).")),
-        "system" => Some(("Windows Kernel (System)", "Inti sistem operasi Windows (Protected).")),
-        "smss.exe" => Some(("Session Manager", "Inisialisasi sesi pengguna Windows (Protected).")),
-        "csrss.exe" => Some(("Client/Server Runtime", "Sub-sistem inti antarmuka konsol dan grafis Windows (Protected).")),
-        "wininit.exe" => Some(("Windows Initialization", "Peluncur layanan latar belakang saat booting (Protected).")),
-        "services.exe" => Some(("Service Control Manager", "Pengelola seluruh layanan Windows (Protected).")),
-        "lsass.exe" => Some(("Local Security Authority", "Pengelola autentikasi login & keamanan Windows (Protected).")),
-        "winlogon.exe" => Some(("Windows Logon", "Pengelola layar login dan sesi pengguna (Protected).")),
-        "msmpeng.exe" => Some(("Windows Defender", "Antivirus bawaan Windows (wajar memakan CPU saat scan).")),
-        "searchindexer.exe" => Some(("Windows Search Indexer", "Pengindeks file agar pencarian Windows lebih cepat.")),
-        "tiworker.exe" => Some(("Windows Update Installer", "Pemasang pembaruan Windows Update di latar belakang.")),
-        "runtimebroker.exe" => Some(("Runtime Broker", "Pengelola izin aplikasi Windows Store / UWP.")),
-        "spoolsv.exe" => Some(("Print Spooler", "Layanan antrean cetak printer Windows.")),
-        "audiodg.exe" => Some(("Windows Audio Engine", "Pemroses efek dan output suara Windows.")),
-        "taskhostw.exe" => Some(("Host Process for Windows Tasks", "Menjalankan tugas terjadwal bawaan Windows.")),
-        "ctfmon.exe" => Some(("CTF Loader", "Pengelola input keyboard, bahasa, dan pengetikan Windows.")),
-        "conhost.exe" => Some(("Console Window Host", "Host internal untuk jendela perintah CLI.")),
-        "nvidia web helper.exe" | "nvcontainer.exe" => Some(("NVIDIA Container", "Layanan driver grafis dan telemetri GPU NVIDIA.")),
+        "chrome.exe" => Some(("Google Chrome", "Web browser — each tab and extension runs in its own process.")),
+        "msedge.exe" => Some(("Microsoft Edge", "Built-in Windows browser and application WebView host.")),
+        "msedgewebview2.exe" => Some(("Edge WebView2 Runtime", "Lightweight web UI engine used by modern desktop apps.")),
+        "firefox.exe" => Some(("Mozilla Firefox", "Independent web browser powered by Gecko.")),
+        "brave.exe" => Some(("Brave Browser", "Privacy-focused web browser built on Chromium.")),
+        "code.exe" => Some(("Visual Studio Code", "Code editor and software development workspace.")),
+        "figma.exe" | "figma_agent.exe" => Some(("Figma Desktop", "UI/UX design app and local font helper.")),
+        "discord.exe" => Some(("Discord", "Voice, text, and community collaboration app.")),
+        "spotify.exe" => Some(("Spotify", "Music streaming player (often starts automatically with Windows).")),
+        "slack.exe" => Some(("Slack", "Team messaging and collaboration app.")),
+        "zoom.exe" => Some(("Zoom Workplace", "Video conferencing and screen-sharing app.")),
+        "teams.exe" | "ms-teams.exe" => Some(("Microsoft Teams", "Microsoft 365 meetings and team collaboration app.")),
+        "obs64.exe" => Some(("OBS Studio", "Screen recording and live streaming software.")),
+        "photoshop.exe" => Some(("Adobe Photoshop", "Image editing and graphic design app (high RAM usage).")),
+        "blender.exe" => Some(("Blender 3D", "3D modeling, animation, and rendering software.")),
+        "vlc.exe" => Some(("VLC Media Player", "Local video and audio media player.")),
+        "winword.exe" => Some(("Microsoft Word", "Document editor and word processor.")),
+        "excel.exe" => Some(("Microsoft Excel", "Spreadsheet and data analysis app.")),
+        "powerpnt.exe" => Some(("Microsoft PowerPoint", "Presentation slide editor.")),
+        "notion.exe" => Some(("Notion", "Notes and project workspace app.")),
+        "onedrive.exe" | "onedriveupdater.exe" => Some(("Microsoft OneDrive", "Cloud file sync and background updater.")),
+        "steam.exe" | "steamwebhelper.exe" => Some(("Steam Client", "Game launcher and background web helper.")),
+        "node.exe" => Some(("Node.js Runtime", "Local JavaScript/TypeScript process for dev servers or tooling.")),
+        "cargo.exe" | "rustc.exe" | "rust-analyzer.exe" => Some(("Rust Toolchain", "Rust compiler or language analyzer.")),
+        "python.exe" | "pythonw.exe" => Some(("Python Interpreter", "Local Python script or background service.")),
+        "wsl.exe" | "vmmem" | "vmmemwsl" => Some(("WSL / Virtual Machine", "Windows Subsystem for Linux VM (holds allocated VM memory).")),
+        "docker.exe" | "com.docker.backend.exe" => Some(("Docker Desktop", "Local application container engine.")),
+        "laragon.exe" => Some(("Laragon Control", "Local web server manager (Apache/Nginx/MySQL).")),
+        "httpd.exe" | "nginx.exe" => Some(("Local Web Server", "Local HTTP server service.")),
+        "mysqld.exe" => Some(("MySQL Database Server", "Local database server service.")),
+        "aegis-pc.exe" => Some(("AegisPC Agent", "Your autonomous system health monitoring agent.")),
+        "explorer.exe" => Some(("Windows Explorer", "Windows Desktop, Taskbar, and File Explorer shell (Protected).")),
+        "dwm.exe" => Some(("Desktop Window Manager", "Windows visual effects, animations, and glass transparency compositor.")),
+        "svchost.exe" => Some(("Service Host (svchost)", "Official Windows host container for system services (Protected).")),
+        "system" => Some(("Windows Kernel (System)", "Core Windows operating system kernel (Protected).")),
+        "smss.exe" => Some(("Session Manager", "Windows user session initializer (Protected).")),
+        "csrss.exe" => Some(("Client/Server Runtime", "Core Windows console and graphics subsystem (Protected).")),
+        "wininit.exe" => Some(("Windows Initialization", "Background service launcher during boot (Protected).")),
+        "services.exe" => Some(("Service Control Manager", "Manager for all Windows services (Protected).")),
+        "lsass.exe" => Some(("Local Security Authority", "Windows login authentication and security service (Protected).")),
+        "winlogon.exe" => Some(("Windows Logon", "Login screen and user session manager (Protected).")),
+        "msmpeng.exe" => Some(("Windows Defender", "Built-in Windows antivirus (high CPU during scans is normal).")),
+        "searchindexer.exe" => Some(("Windows Search Indexer", "Indexes files to make Windows Search faster.")),
+        "tiworker.exe" => Some(("Windows Update Installer", "Installs Windows Updates in the background.")),
+        "runtimebroker.exe" => Some(("Runtime Broker", "Permission manager for Microsoft Store / UWP apps.")),
+        "spoolsv.exe" => Some(("Print Spooler", "Windows print job queue service.")),
+        "audiodg.exe" => Some(("Windows Audio Engine", "Processes Windows audio effects and output.")),
+        "taskhostw.exe" => Some(("Host Process for Windows Tasks", "Runs built-in Windows scheduled tasks.")),
+        "ctfmon.exe" => Some(("CTF Loader", "Manages keyboard input, languages, and typing in Windows.")),
+        "conhost.exe" => Some(("Console Window Host", "Internal host for command-line windows.")),
+        "nvidia web helper.exe" | "nvcontainer.exe" => Some(("NVIDIA Container", "NVIDIA graphics driver service and telemetry.")),
         _ => None,
     };
 
@@ -753,9 +768,9 @@ fn describe_process_plainly(name: &str, group_type: &str) -> (String, String) {
 
     let clean_base = name.trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
     let default_desc = match group_type {
-        "WINDOWS" => "Komponen atau proses layanan sistem operasi Windows.",
-        "APP" => "Aplikasi aktif yang dijalankan oleh pengguna.",
-        _ => "Proses latar belakang dari aplikasi atau driver terpasang.",
+        "WINDOWS" => "Windows operating system component or service process.",
+        "APP" => "Active application launched by the user.",
+        _ => "Background process from an installed app or driver.",
     };
     (clean_base, default_desc.to_string())
 }
@@ -813,5 +828,28 @@ mod tests {
         assert!(super::can_restart_process_name("chrome.exe"));
         assert!(!super::can_restart_process_name("csrss.exe"));
         assert!(!super::can_restart_process_name("aegis-pc.exe"));
+    }
+
+    #[test]
+    fn plain_impact_label_respects_english_without_indonesian_leaks() {
+        use crate::i18n::{set_active_lang, Lang};
+        set_active_lang(Lang::En);
+        assert_eq!(
+            super::build_plain_impact_label(15.0, 1.0, 0.0, 22),
+            "Using 15% RAM (22 processes)"
+        );
+        assert_eq!(
+            super::build_plain_impact_label(3.0, 1.0, 0.0, 5),
+            "5 active processes"
+        );
+        assert_eq!(
+            super::build_plain_impact_label(2.0, 25.0, 0.0, 1),
+            "High CPU right now (25%)"
+        );
+        assert_eq!(
+            super::build_plain_impact_label(2.0, 1.0, 12.4, 1),
+            "Using 12.4 Mbps internet"
+        );
+        assert_eq!(super::build_plain_impact_label(1.0, 0.5, 0.0, 1), "Light load");
     }
 }

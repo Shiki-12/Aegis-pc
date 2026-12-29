@@ -41,17 +41,17 @@ pub fn list_tier2_tools() -> Vec<&'static str> {
 pub fn validate_winget_package_id(id: &str) -> Result<String, String> {
     let trimmed = id.trim();
     if trimmed.is_empty() || trimmed.len() > 128 {
-        return Err("Package ID winget tidak valid (kosong atau terlalu panjang).".to_string());
+        return Err("Invalid winget package ID (empty or too long).".to_string());
     }
     if trimmed.contains("..") {
-        return Err("Package ID winget mengandung pola terlarang ('..').".to_string());
+        return Err("Winget package ID contains forbidden sequence ('..').".to_string());
     }
     if !trimmed
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
     {
         return Err(
-            "Package ID winget mengandung karakter tidak aman (hanya huruf, angka, titik, -, _ diizinkan)."
+            "Winget package ID contains unsafe characters (only letters, digits, dot, -, _ are allowed)."
                 .to_string(),
         );
     }
@@ -61,13 +61,13 @@ pub fn validate_winget_package_id(id: &str) -> Result<String, String> {
 fn validate_device_instance_id(id: &str) -> Result<String, String> {
     let trimmed = id.trim();
     if trimmed.is_empty() || trimmed.len() > 260 {
-        return Err("Instance ID perangkat tidak valid.".to_string());
+        return Err("Invalid device Instance ID.".to_string());
     }
     if !trimmed.chars().all(|c| {
         c.is_ascii_alphanumeric()
             || matches!(c, '\\' | '&' | '_' | '-' | '.' | '{' | '}' | '#')
     }) {
-        return Err("Instance ID perangkat mengandung karakter tidak aman.".to_string());
+        return Err("Device Instance ID contains unsafe characters.".to_string());
     }
     Ok(trimmed.to_string())
 }
@@ -286,13 +286,13 @@ pub fn restart_problem_device_impl(
     let out = hidden_command("pnputil")
         .args(["/restart-device", &clean_id])
         .output()
-        .map_err(|e| format!("Gagal menjalankan pnputil: {e}"))?;
+        .map_err(|e| format!("Failed to run pnputil: {e}"))?;
 
     let success = out.status.success();
     let msg = sanitize_user_path(&format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout).trim(),
-        if success { "" } else { " (gagal / perangkat sedang dipakai)" }
+        if success { "" } else { " (failed / device is in use)" }
     ));
 
     let _ = db.insert_audit_log(
@@ -307,13 +307,13 @@ pub fn restart_problem_device_impl(
 
     if success {
         Ok(if msg.is_empty() {
-            "Perangkat berhasil di-restart.".to_string()
+            "Device restarted successfully.".to_string()
         } else {
             msg
         })
     } else {
         Err(if msg.is_empty() {
-            "Windows menolak restart perangkat tersebut.".to_string()
+            "Windows refused to restart that device.".to_string()
         } else {
             msg
         })
@@ -322,18 +322,18 @@ pub fn restart_problem_device_impl(
 
 pub fn rescan_hardware_devices_impl(db: &DbState) -> Result<String, String> {
     if !is_current_process_elevated() {
-        return Err("Mode Administrator diperlukan untuk memindai ulang perangkat hardware.".to_string());
+        return Err("Administrator mode is required to rescan hardware devices.".to_string());
     }
     let start = Instant::now();
     let out = hidden_command("pnputil")
         .args(["/scan-devices"])
         .output()
-        .map_err(|e| format!("Gagal menjalankan pnputil /scan-devices: {e}"))?;
+        .map_err(|e| format!("Failed to run pnputil /scan-devices: {e}"))?;
     let success = out.status.success();
     let msg = if success {
-        "Pemindaian ulang perangkat hardware selesai.".to_string()
+        "Hardware device rescan completed.".to_string()
     } else {
-        "Pemindaian ulang perangkat mengembalikan status non-zero.".to_string()
+        "Hardware device rescan returned a non-zero status.".to_string()
     };
     let _ = db.insert_audit_log(
         "USER",
@@ -351,7 +351,7 @@ pub fn open_windows_update_optional_drivers_impl() -> Result<(), String> {
     hidden_command("explorer")
         .arg("ms-settings:windowsupdate-optionalupdates")
         .spawn()
-        .map_err(|e| format!("Gagal membuka Windows Update: {e}"))?;
+        .map_err(|e| format!("Failed to open Windows Update: {e}"))?;
     Ok(())
 }
 
@@ -373,20 +373,20 @@ pub fn winget_upgrade_package_impl(db: &DbState, raw_id: &str) -> Result<String,
             "--accept-source-agreements",
         ])
         .output()
-        .map_err(|e| format!("Gagal menjalankan winget: {e}"))?;
+        .map_err(|e| format!("Failed to run winget: {e}"))?;
 
     let success = out.status.success();
     let result_msg = if success {
-        format!("{package_id} berhasil diperbarui melalui winget.")
+        format!("{package_id} was successfully updated via winget.")
     } else {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let snippet = if !stderr.trim().is_empty() {
             stderr.trim()
         } else {
-            stdout.lines().last().unwrap_or("Kode keluar non-zero")
+            stdout.lines().last().unwrap_or("Non-zero exit code")
         };
-        format!("Pembaruan {package_id} belum berhasil: {}", sanitize_user_path(snippet))
+        format!("Update for {package_id} failed: {}", sanitize_user_path(snippet))
     };
 
     if success {
@@ -441,13 +441,13 @@ pub fn winget_repair_package_impl(db: &DbState, raw_id: &str) -> Result<String, 
             "--accept-source-agreements",
         ])
         .output()
-        .map_err(|e| format!("Gagal menjalankan winget repair: {e}"))?;
+        .map_err(|e| format!("Failed to run winget repair: {e}"))?;
 
     let success = out.status.success();
     let result_msg = if success {
-        format!("Perbaikan (Repair) {package_id} selesai.")
+        format!("Repair for {package_id} completed.")
     } else {
-        format!("Paket {package_id} tidak mendukung repair otomatis atau memerlukan penutupan aplikasi.")
+        format!("Package {package_id} does not support automatic repair or needs to be closed first.")
     };
 
     let _ = db.insert_audit_log(
@@ -496,10 +496,10 @@ pub fn set_power_profile_impl(
     let out = hidden_command("powercfg")
         .args(["/setactive", &target.guid])
         .output()
-        .map_err(|e| format!("Gagal menjalankan powercfg: {e}"))?;
+        .map_err(|e| format!("Failed to run powercfg: {e}"))?;
 
     if !out.status.success() {
-        let msg = format!("Windows gagal mengaktifkan Power Plan {}.", target.friendly_name);
+        let msg = format!("Windows failed to activate Power Plan {}.", target.friendly_name);
         let _ = db.insert_audit_log(
             actor,
             "set_power_profile",
@@ -515,7 +515,7 @@ pub fn set_power_profile_impl(
     let prev_label = prev_active
         .as_ref()
         .map(|p| p.friendly_name.clone())
-        .unwrap_or_else(|| "Sebelumnya".to_string());
+        .unwrap_or_else(|| "Previous".to_string());
     let summary = format!("{prev_label} -> {}", target.friendly_name);
 
     if record_rollback && prev_active.as_ref().map(|p| p.guid.as_str()) != Some(&target.guid) {
@@ -596,7 +596,7 @@ Checkpoint-Computer -Description '{description}' -RestorePointType 'MODIFY_SETTI
     let out = hidden_command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
-        .map_err(|e| format!("Gagal memanggil Checkpoint-Computer: {e}"))?;
+        .map_err(|e| format!("Failed to invoke Checkpoint-Computer: {e}"))?;
 
     if out.status.success() {
         let msg = tr_owned(
@@ -666,13 +666,13 @@ Checkpoint-Computer -Description '{description}' -RestorePointType 'MODIFY_SETTI
 pub fn execute_rollback_session_impl(db: &DbState, session_id: &str) -> Result<String, String> {
     let start = Instant::now();
     let Some(session) = db.get_rollback_session(session_id)? else {
-        return Err("Sesi rollback tidak ditemukan di database lokal.".to_string());
+        return Err("Rollback session not found in local database.".to_string());
     };
     if session.rolled_back {
-        return Err("Sesi ini sudah pernah di-rollback sebelumnya.".to_string());
+        return Err("This session has already been rolled back.".to_string());
     }
     if !session.can_rollback {
-        return Err("Sesi ini bersifat permanen (hapus cache) atau tidak memiliki snapshot otomatis.".to_string());
+        return Err("This session is permanent (cache cleanup) or has no automatic snapshot.".to_string());
     }
 
     let message = match session.category.as_str() {
@@ -680,18 +680,18 @@ pub fn execute_rollback_session_impl(db: &DbState, session_id: &str) -> Result<S
             let parsed: serde_json::Value =
                 serde_json::from_str(&session.snapshot_payload_json).unwrap_or_default();
             let Some(prev_guid) = parsed.get("previousGuid").and_then(|v| v.as_str()) else {
-                return Err("GUID Power Plan sebelumnya tidak ditemukan pada snapshot.".to_string());
+                return Err("Previous Power Plan GUID was not found in the snapshot.".to_string());
             };
             let prev_name = parsed
                 .get("previousName")
                 .and_then(|v| v.as_str())
-                .unwrap_or("Power Plan sebelumnya");
+                .unwrap_or("Previous Power Plan");
             let out = hidden_command("powercfg")
                 .args(["/setactive", prev_guid])
                 .output()
-                .map_err(|e| format!("Gagal mengembalikan Power Plan: {e}"))?;
+                .map_err(|e| format!("Failed to restore Power Plan: {e}"))?;
             if !out.status.success() {
-                return Err("Windows gagal mengembalikan Power Plan sebelumnya.".to_string());
+                return Err("Windows failed to restore the previous Power Plan.".to_string());
             }
             format!(
                 "{}",

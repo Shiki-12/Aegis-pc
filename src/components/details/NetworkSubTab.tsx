@@ -36,7 +36,7 @@ export function NetworkSubTab({
   if (!data) {
     return (
       <div className="aegis-card flex min-h-[280px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
-        Memindai adaptor dan koneksi TCP/UDP Windows...
+        Scanning Windows network adapters and TCP/UDP connections...
       </div>
     );
   }
@@ -51,7 +51,7 @@ export function NetworkSubTab({
                 Live Network Traffic
               </p>
               <p className="mt-1 text-xs text-zinc-300">
-                {data.establishedCount} koneksi aktif · {data.listeningCount} port listening
+                {data.establishedCount} active connections · {data.listeningCount} listening ports
               </p>
             </div>
             <button
@@ -165,14 +165,14 @@ export function NetworkSubTab({
         {data.measurementMode !== "EXACT_ESTATS" && onRestartAsAdmin && (
           <div className="aegis-subtle-surface flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2 text-xs">
             <span className="aegis-text-secondary">
-              Mode Standard memperkirakan Mbps per aplikasi dari I/O &amp; koneksi aktif.
+              Standard Mode estimates per-app Mbps from active I/O &amp; connections.
             </span>
             <button
               type="button"
               onClick={onRestartAsAdmin}
               className="rounded-full bg-[#141416] px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-zinc-800"
             >
-              Aktifkan Mode Admin untuk Mbps Presisi
+              Enable Admin Mode for Exact Mbps
             </button>
           </div>
         )}
@@ -259,7 +259,7 @@ export function NetworkSubTab({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Cari proses, port, atau tujuan..."
+                placeholder="Search process, port, or remote host..."
                 className="aegis-text-primary w-44 bg-transparent text-xs outline-none placeholder:text-zinc-400"
               />
             </div>
@@ -285,9 +285,9 @@ export function NetworkSubTab({
           <table className="w-full min-w-[680px] text-left text-xs">
             <thead className="sticky top-0 z-10 border-b border-zinc-500/12 bg-zinc-500/10 backdrop-blur-md">
               <tr className="aegis-text-muted text-[10px] font-bold tracking-wider uppercase">
-                <th className="px-4 py-2.5">Proses</th>
-                <th className="px-3 py-2.5">Arti Layanan (Bahasa Awam)</th>
-                <th className="px-3 py-2.5">Lokal</th>
+                <th className="px-4 py-2.5">Process</th>
+                <th className="px-3 py-2.5">Service Purpose</th>
+                <th className="px-3 py-2.5">Local</th>
                 <th className="px-3 py-2.5">Remote</th>
                 <th className="px-4 py-2.5 text-right">Status</th>
               </tr>

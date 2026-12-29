@@ -197,7 +197,9 @@ export function ThermalSubTab({
               )}
             </div>
             <p className="aegis-text-muted text-[11px]">
-              Sensor nyata yang sudah dideduplikasi — tanpa data palsu.
+              {lang === "en"
+                ? "Real deduplicated hardware sensors — zero fake data."
+                : "Sensor nyata yang sudah dideduplikasi — tanpa data palsu."}
             </p>
           </div>
           <button
@@ -205,14 +207,20 @@ export function ThermalSubTab({
             onClick={() =>
               onAnalyzeWithAI({
                 sourceTab: "thermal",
-                title: `Evaluasi Termal & Daya (${data.power.powerPlanName})`,
-                summary: `Power Plan: ${data.power.powerPlanName}, ${systemCardTitle}: ${formatTempShort(effectiveSystemTemp)}, GPU Temp: ${formatTempShort(data.gpuTempC)}, SSD Temp: ${formatTempShort(data.diskTempC)}, ${data.sensors.length} sensor aktif.`,
+                title:
+                  lang === "en"
+                    ? `Thermal & Power Evaluation (${data.power.powerPlanName})`
+                    : `Evaluasi Termal & Daya (${data.power.powerPlanName})`,
+                summary:
+                  lang === "en"
+                    ? `Power Plan: ${data.power.powerPlanName}, ${systemCardTitle}: ${formatTempShort(effectiveSystemTemp)}, GPU Temp: ${formatTempShort(data.gpuTempC)}, SSD Temp: ${formatTempShort(data.diskTempC)}, ${data.sensors.length} active sensors.`
+                    : `Power Plan: ${data.power.powerPlanName}, ${systemCardTitle}: ${formatTempShort(effectiveSystemTemp)}, GPU Temp: ${formatTempShort(data.gpuTempC)}, SSD Temp: ${formatTempShort(data.diskTempC)}, ${data.sensors.length} sensor aktif.`,
               })
             }
             className="inline-flex items-center gap-1.5 rounded-full bg-[#141416] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Analisis dengan Aegis AI
+            {t.maintenance.analyzeWithAi}
           </button>
         </div>
 

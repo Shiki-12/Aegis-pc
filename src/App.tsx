@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { X } from "lucide-react";
@@ -14,6 +14,9 @@ import { UpdateModal } from "./components/UpdateModal";
 
 const ActionPlanConsole = lazy(() =>
   import("./components/ActionPlanConsole").then((m) => ({ default: m.ActionPlanConsole })),
+);
+const AgentChatView = lazy(() =>
+  import("./components/chat/AgentChatView").then((m) => ({ default: m.AgentChatView })),
 );
 const DetailsView = lazy(() =>
   import("./components/DetailsView").then((m) => ({ default: m.DetailsView })),
@@ -36,13 +39,21 @@ const RollbackHistory = lazy(() =>
 const SettingsView = lazy(() =>
   import("./components/SettingsView").then((m) => ({ default: m.SettingsView })),
 );
+const AccountView = lazy(() =>
+  import("./components/AccountView").then((m) => ({ default: m.AccountView })),
+);
 import { aegisBridge } from "./services/aegisBridge";
+import { agentBridge } from "./services/agentBridge";
 import type {
+  AccountStatus,
+  ActionPlan,
   ActiveView,
   AegisStoreSnapshot,
+  AgentState,
   AppPreferences,
   AppUpdateCheckResult,
   AutoStartStatus,
+  CloudQuotaInfo,
   DetailsSubTab,
   DiagnosticTriggerContext,
   FleetAdminNotice,
@@ -55,11 +66,24 @@ import type {
   RemoteMonitorStatus,
   RollbackSession,
   SimulationScenarioId,
+  TraceEvent,
 } from "./types/agent";
 import "./App.css";
 
 const KEY_TOS_ACCEPTED = "aegis_tos_accepted_v1";
 const KEY_PENDING_ADMIN_AUTOSTART = "pending_enable_admin_autostart";
+
+const INITIAL_ACCOUNT_STATUS: AccountStatus = {
+  signedIn: false,
+  mode: "local",
+  oauthConfigured: false,
+  configuredClientIdPreview: null,
+  name: "Local Profile",
+  email: null,
+  picture: null,
+  lastSyncedAt: null,
+  lastSyncStatus: null,
+};
 
 const INITIAL_AUTOSTART_STATUS: AutoStartStatus = {
   enabled: false,
@@ -140,6 +164,17 @@ function App() {
   const [traceDrawerOpen, setTraceDrawerOpen] = useState<boolean>(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState<boolean>(false);
   const [isMaximized, setIsMaximized] = useState<boolean>(false);
+  const [account, setAccount] = useState<AccountStatus>(INITIAL_ACCOUNT_STATUS);
+  const [guestQuota, setGuestQuota] = useState<CloudQuotaInfo | null>(null);
+  const [accountBusy, setAccountBusy] = useState<boolean>(false);
+  const accountOpSeqRef = useRef<number>(0);
+  const importFileRef = useRef<HTMLInputElement | null>(null);
+  const [liveAgentState, setLiveAgentState] = useState<AgentState>("MONITORING");
+  const [liveActivePlan, setLiveActivePlan] = useState<ActionPlan | null>(null);
+  const [liveTraceEvents, setLiveTraceEvents] = useState<TraceEvent[]>([]);
+  const [chatDraftSeed, setChatDraftSeed] = useState<string | null>(null);
+  const simulationModeRef = useRef<boolean>(snapshot.simulationMode);
+  simulationModeRef.current = snapshot.simulationMode;
 
   useEffect(() => {
     const unsubscribe = aegisBridge.subscribe(setSnapshot);
@@ -168,6 +203,20 @@ function App() {
     void aegisBridge.getPillStatus().then(setPillOpen);
     void aegisBridge.getAutostartStatus().then(setAutostartStatus).catch(() => {});
     void aegisBridge.getStandardFallbackStatus().then(setStandardFallbackActive);
+    void aegisBridge.getAccountStatus().then(setAccount).catch(() => {});
+    void aegisBridge.getAiQuotaStatus().then(setGuestQuota).catch(() => {});
+
+    // Hydrate real Rust AI Agent session so closing to tray and reopening restores state
+    if (agentBridge.isDesktop()) {
+      void agentBridge
+        .getAgentSessionState()
+        .then((sess) => {
+          setLiveAgentState(sess.state);
+          setLiveActivePlan(sess.activePlan);
+          setLiveTraceEvents(sess.traceEvents);
+        })
+        .catch(() => {});
+    }
 
     // Sync stored pill config into Rust backend on startup
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
@@ -176,6 +225,20 @@ function App() {
 
     const pillUnlisteners: UnlistenFn[] = [];
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      void agentBridge
+        .listenAgentState((nextState) => {
+          setLiveAgentState(nextState);
+        })
+        .then((fn) => {
+          if (fn) pillUnlisteners.push(fn);
+        });
+      void agentBridge
+        .listenAgentTrace((ev) => {
+          setLiveTraceEvents((prev) => [ev, ...prev].slice(0, 120));
+        })
+        .then((fn) => {
+          if (fn) pillUnlisteners.push(fn);
+        });
       const appWin = getCurrentWindow();
       void appWin
         .isMaximized()
@@ -262,7 +325,8 @@ function App() {
                   subTab === "processes" ||
                   subTab === "network" ||
                   subTab === "startup" ||
-                  subTab === "thermal"
+                  subTab === "thermal" ||
+                  subTab === "about"
                 ) {
                   setDetailsSubTab(subTab);
                 }
@@ -280,10 +344,12 @@ function App() {
               } else if (
                 tab === "health" ||
                 tab === "fleet" ||
+                tab === "chat" ||
                 tab === "plan" ||
                 tab === "trace" ||
                 tab === "rollback" ||
                 tab === "remote" ||
+                tab === "account" ||
                 tab === "settings"
               ) {
                 setActiveView(tab);
@@ -502,16 +568,54 @@ function App() {
     setActiveView("details");
   };
 
+  const handleStartRustAudit = (trigger: string, symptomHint: string | null, forceSim?: boolean) => {
+    setTraceDrawerOpen(true);
+    setActiveView("plan");
+    if (snapshot.offlineMode) {
+      aegisBridge.reportBanner(
+        "Offline — AI Analysis Paused. Disable Offline Mode in Settings to continue.",
+      );
+      return;
+    }
+    const useSim = forceSim ?? simulationModeRef.current;
+    void agentBridge
+      .startAgentAudit(trigger, symptomHint, useSim)
+      .then((sess) => {
+        setLiveAgentState(sess.state);
+        setLiveActivePlan(sess.activePlan);
+        setLiveTraceEvents(sess.traceEvents);
+      })
+      .catch((err) => {
+        aegisBridge.reportBanner(err instanceof Error ? err.message : String(err));
+      });
+  };
+
   const handleTriggerScenario = (scenarioId: SimulationScenarioId) => {
+    if (agentBridge.isDesktop()) {
+      handleStartRustAudit(`Scenario: ${scenarioId}`, scenarioId, true);
+      return;
+    }
     setTraceDrawerOpen(true);
     setActiveView("plan");
     void aegisBridge.triggerScenario(scenarioId);
   };
 
   const handleRunDeepAudit = () => {
+    if (agentBridge.isDesktop()) {
+      handleStartRustAudit("Deep System Audit", null);
+      return;
+    }
     setTraceDrawerOpen(true);
     setActiveView("plan");
     void aegisBridge.runDeepAudit();
+  };
+
+  const handleRunFleetAiAdvisor = () => {
+    handleStartRustAudit(
+      "Fleet Health & Multi-PC Optimization",
+      "This PC is running as Fleet Server. Call get_fleet_summary to inspect all connected client PCs, high CPU/RAM/bandwidth nodes, and watchlist flags, then propose safe actions.",
+      false,
+    );
   };
 
   const handleChangeAutostart = (
@@ -600,10 +704,232 @@ function App() {
   };
 
   const handleAnalyzeFromDetails = (ctx: DiagnosticTriggerContext) => {
+    if (agentBridge.isDesktop()) {
+      handleStartRustAudit(ctx.title, `${ctx.sourceTab}: ${ctx.summary}`);
+      return;
+    }
     setTraceDrawerOpen(true);
     setActiveView("plan");
     void aegisBridge.analyzeSystemDiagnostic(ctx);
   };
+
+  const handleTogglePlanItem = (itemId: string) => {
+    if (agentBridge.isDesktop()) {
+      setLiveActivePlan((prev) => {
+        if (!prev || liveAgentState !== "AWAITING_HUMAN_APPROVAL") return prev;
+        return {
+          ...prev,
+          items: prev.items.map((item) =>
+            item.id === itemId ? { ...item, selected: !item.selected } : item,
+          ),
+        };
+      });
+      return;
+    }
+    aegisBridge.togglePlanItem(itemId);
+  };
+
+  const handleApproveAndExecute = () => {
+    if (agentBridge.isDesktop()) {
+      if (!liveActivePlan || liveAgentState !== "AWAITING_HUMAN_APPROVAL") return;
+      const selectedIds = liveActivePlan.items.filter((i) => i.selected).map((i) => i.id);
+      if (selectedIds.length === 0) return;
+      void agentBridge
+        .approveAndExecutePlan(liveActivePlan.id, selectedIds)
+        .then((sess) => {
+          setLiveAgentState(sess.state);
+          setLiveActivePlan(sess.activePlan);
+          setLiveTraceEvents(sess.traceEvents);
+          loadDbRollbacks();
+        })
+        .catch((err) => {
+          aegisBridge.reportBanner(err instanceof Error ? err.message : String(err));
+        });
+      return;
+    }
+    void aegisBridge.approveAndExecute();
+  };
+
+  const handleRejectPlan = () => {
+    if (agentBridge.isDesktop()) {
+      if (!liveActivePlan) return;
+      void agentBridge
+        .rejectActionPlan(liveActivePlan.id)
+        .then((sess) => {
+          setLiveAgentState(sess.state);
+          setLiveActivePlan(sess.activePlan);
+          setLiveTraceEvents(sess.traceEvents);
+        })
+        .catch(() => {});
+      return;
+    }
+    aegisBridge.rejectPlan();
+  };
+
+  const handleReturnToMonitoring = () => {
+    if (agentBridge.isDesktop()) {
+      setLiveAgentState("MONITORING");
+      setLiveActivePlan(null);
+      setActiveView("health");
+      return;
+    }
+    aegisBridge.returnToMonitoring();
+    setActiveView("health");
+  };
+
+  const effectiveAgentState = agentBridge.isDesktop() ? liveAgentState : snapshot.agentState;
+  const effectiveActivePlan = agentBridge.isDesktop() ? liveActivePlan : snapshot.activePlan;
+  const effectiveTraceEvents = agentBridge.isDesktop() ? liveTraceEvents : snapshot.traceEvents;
+
+  const refreshQuotaStatus = () => {
+    void aegisBridge
+      .getAiQuotaStatus()
+      .then((q) => {
+        if (q) setGuestQuota(q);
+      })
+      .catch(() => {});
+  };
+
+  const handleCancelAccountAction = () => {
+    accountOpSeqRef.current += 1;
+    setAccountBusy(false);
+    void aegisBridge.cancelGoogleSignIn().catch(() => {});
+    aegisBridge.reportBanner("Sign-in or sync canceled.");
+  };
+
+  const handleSignInGoogle = () => {
+    const seq = accountOpSeqRef.current + 1;
+    accountOpSeqRef.current = seq;
+    setAccountBusy(true);
+    void aegisBridge
+      .signInWithGoogle()
+      .then((next) => {
+        if (accountOpSeqRef.current !== seq) return;
+        setAccount(next);
+        refreshQuotaStatus();
+        aegisBridge.reportBanner(`Signed in as ${next.email || next.name}.`);
+      })
+      .catch((err) => {
+        if (accountOpSeqRef.current !== seq) return;
+        aegisBridge.reportBanner(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (accountOpSeqRef.current === seq) setAccountBusy(false);
+      });
+  };
+
+  const handleSyncCloud = () => {
+    const seq = accountOpSeqRef.current + 1;
+    accountOpSeqRef.current = seq;
+    setAccountBusy(true);
+    void aegisBridge
+      .syncAccountCloud()
+      .then((next) => {
+        if (accountOpSeqRef.current !== seq) return;
+        setAccount(next);
+        refreshQuotaStatus();
+        aegisBridge.reportBanner(next.lastSyncStatus || "Cloud sync complete.");
+      })
+      .catch((err) => {
+        if (accountOpSeqRef.current !== seq) return;
+        aegisBridge.reportBanner(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (accountOpSeqRef.current === seq) setAccountBusy(false);
+      });
+  };
+
+  const handleSignOut = () => {
+    setAccountBusy(true);
+    void aegisBridge
+      .signOutAccount()
+      .then((next) => {
+        setAccount(next);
+        aegisBridge.reportBanner("Signed out. Using Local Profile.");
+      })
+      .catch((err) => {
+        aegisBridge.reportBanner(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => setAccountBusy(false));
+  };
+
+  const handleExportProfile = () => {
+    setAccountBusy(true);
+    void aegisBridge
+      .exportLocalProfileJson()
+      .then((msg) => aegisBridge.reportBanner(msg))
+      .catch((err) => {
+        aegisBridge.reportBanner(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => setAccountBusy(false));
+  };
+
+  const handleImportProfileContent = (jsonContent: string) => {
+    setAccountBusy(true);
+    void aegisBridge
+      .importLocalProfileJson(jsonContent)
+      .then((msg) => {
+        aegisBridge.reportBanner(msg);
+        void aegisBridge.getAccountStatus().then(setAccount).catch(() => {});
+
+    // Hydrate real Rust AI Agent session so closing to tray and reopening restores state
+    if (agentBridge.isDesktop()) {
+      void agentBridge
+        .getAgentSessionState()
+        .then((sess) => {
+          setLiveAgentState(sess.state);
+          setLiveActivePlan(sess.activePlan);
+          setLiveTraceEvents(sess.traceEvents);
+        })
+        .catch(() => {});
+    }
+        void aegisBridge.getAppPreferences().then(setAppPrefs).catch(() => {});
+      })
+      .catch((err) => {
+        aegisBridge.reportBanner(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => setAccountBusy(false));
+  };
+
+  const handleSidebarImportChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        handleImportProfileContent(reader.result);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  };
+
+  const handleToggleAutoSync = (enabled: boolean) => {
+    setAccount((prev) => ({ ...prev, autoSync: enabled }));
+    const base: AppPreferences = appPrefs ?? {
+      tosAccepted: true,
+      tosVersion: "1.0",
+      defaultAdmin: snapshot.privilege.isAdmin,
+      autoStartRequested: autostartStatus.enabled,
+      startMinimized: autostartStatus.startMinimized,
+    };
+    const next: AppPreferences = { ...base, autoSync: enabled };
+    setAppPrefs(next);
+    void aegisBridge.saveAppPreferences(next).catch(() => {});
+  };
+
+  const handleSelectDetailsSubTab = (subTab: DetailsSubTab) => {
+    setDetailsSubTab(subTab);
+    setActiveView("details");
+  };
+
+  const handleSelectMaintenanceSubTab = (subTab: MaintenanceSubTab) => {
+    setMaintenanceSubTab(subTab);
+    setActiveView("maintenance");
+  };
+
+  const fleetOnlineCount = fleetStatus.nodes.filter((n) => n.status === "ONLINE").length;
+  const fleetTotalCount = fleetStatus.nodes.length;
 
   const isWin10MicaAmbient =
     snapshot.appearance.material === "mica" && !snapshot.appearance.supportsNativeMica;
@@ -622,7 +948,7 @@ function App() {
     >
       <TitleBar
         activeView={activeView}
-        agentState={snapshot.agentState}
+        agentState={effectiveAgentState}
         glassTheme={snapshot.appearance.glassTheme}
         simulationMode={snapshot.simulationMode}
         offlineMode={snapshot.offlineMode}
@@ -630,8 +956,7 @@ function App() {
         remoteClients={remoteStatus.connectedClients}
         pillOpen={pillOpen}
         traceOpen={traceDrawerOpen}
-        traceCount={snapshot.traceEvents.length}
-        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        traceCount={effectiveTraceEvents.length}
         onOpenRemote={() => setActiveView("remote")}
         onTogglePill={() => handleTogglePill()}
         onToggleTheme={handleToggleGlassTheme}
@@ -662,10 +987,35 @@ function App() {
       )}
 
       <div className="flex min-h-0 flex-1 gap-4 p-4">
+        <input
+          ref={importFileRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          onChange={handleSidebarImportChange}
+        />
         <Sidebar
           activeView={activeView}
-          agentState={snapshot.agentState}
+          activeDetailsSubTab={detailsSubTab}
+          activeMaintenanceSubTab={maintenanceSubTab}
+          agentState={effectiveAgentState}
+          traceCount={effectiveTraceEvents.length}
+          fleetRole={fleetStatus.role}
+          fleetOnlineCount={fleetOnlineCount}
+          fleetTotalCount={fleetTotalCount}
+          remoteRunning={remoteStatus.running}
+          account={account}
+          accountBusy={accountBusy}
           onSelectView={setActiveView}
+          onSelectDetailsSubTab={handleSelectDetailsSubTab}
+          onSelectMaintenanceSubTab={handleSelectMaintenanceSubTab}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onSignInGoogle={handleSignInGoogle}
+          onCancelAccountAction={handleCancelAccountAction}
+          onSyncCloud={handleSyncCloud}
+          onExportProfile={handleExportProfile}
+          onImportProfileFile={() => importFileRef.current?.click()}
+          onSignOut={handleSignOut}
         />
 
         <main className="aegis-scroll min-w-0 flex-1 overflow-y-auto px-1 pt-1 md:px-2">
@@ -678,7 +1028,7 @@ function App() {
           >
           {activeView === "health" && (
             <HealthDashboard
-              agentState={snapshot.agentState}
+              agentState={effectiveAgentState}
               telemetry={snapshot.telemetry}
               hygiene={snapshot.hygiene}
               rollbackHistory={effectiveRollbackHistory}
@@ -694,7 +1044,26 @@ function App() {
           {activeView === "details" && (
             <DetailsView
               initialSubTab={detailsSubTab}
+              onSubTabChange={setDetailsSubTab}
               onAnalyzeWithAI={handleAnalyzeFromDetails}
+              onAskAiAboutPc={(prompt) => {
+                setChatDraftSeed(prompt);
+                setActiveView("chat");
+              }}
+            />
+          )}
+
+          {activeView === "chat" && (
+            <AgentChatView
+              isFleetServer={fleetStatus.role === "server"}
+              isSignedIn={account.signedIn}
+              guestQuota={guestQuota}
+              initialDraftPrompt={chatDraftSeed}
+              onConsumeDraftPrompt={() => setChatDraftSeed(null)}
+              onOpenAboutComputer={() => handleOpenDetails("about")}
+              onOpenRollback={() => setActiveView("rollback")}
+              onOpenAccount={() => setActiveView("account")}
+              onQuotaRefresh={refreshQuotaStatus}
             />
           )}
 
@@ -702,34 +1071,39 @@ function App() {
             <MaintenanceView
               initialSubTab={maintenanceSubTab}
               isAdmin={snapshot.privilege.isAdmin}
+              onSubTabChange={setMaintenanceSubTab}
               onAnalyzeWithAI={handleAnalyzeFromDetails}
             />
           )}
 
           {activeView === "fleet" && (
-            <FleetView status={fleetStatus} onStatusChange={setFleetStatus} />
+            <FleetView
+              status={fleetStatus}
+              onStatusChange={setFleetStatus}
+              onRunFleetAiAdvisor={handleRunFleetAiAdvisor}
+            />
           )}
 
           {activeView === "plan" && (
             <ActionPlanConsole
-              agentState={snapshot.agentState}
-              activePlan={snapshot.activePlan}
-              onToggleItem={(itemId) => aegisBridge.togglePlanItem(itemId)}
-              onApproveAndExecute={() => void aegisBridge.approveAndExecute()}
-              onRejectPlan={() => aegisBridge.rejectPlan()}
+              agentState={effectiveAgentState}
+              activePlan={effectiveActivePlan}
+              isSignedIn={account.signedIn}
+              guestQuota={guestQuota}
+              onOpenAccount={() => setActiveView("account")}
+              onToggleItem={handleTogglePlanItem}
+              onApproveAndExecute={handleApproveAndExecute}
+              onRejectPlan={handleRejectPlan}
               onRunDeepAudit={handleRunDeepAudit}
               onOpenRollback={() => setActiveView("rollback")}
-              onReturnToMonitoring={() => {
-                aegisBridge.returnToMonitoring();
-                setActiveView("health");
-              }}
+              onReturnToMonitoring={handleReturnToMonitoring}
             />
           )}
 
           {activeView === "trace" && (
             <ExecutionTrace
-              events={snapshot.traceEvents}
-              agentState={snapshot.agentState}
+              events={effectiveTraceEvents}
+              agentState={effectiveAgentState}
               variant="page"
             />
           )}
@@ -747,6 +1121,24 @@ function App() {
             <RemoteMonitorView
               status={remoteStatus}
               onStatusChange={setRemoteStatus}
+            />
+          )}
+
+          {activeView === "account" && (
+            <AccountView
+              account={account}
+              busy={accountBusy}
+              guestQuota={guestQuota}
+              onAccountChange={setAccount}
+              onQuotaRefresh={refreshQuotaStatus}
+              onSignInGoogle={handleSignInGoogle}
+              onCancelAccountAction={handleCancelAccountAction}
+              onSyncCloud={handleSyncCloud}
+              onSignOut={handleSignOut}
+              onExportProfile={handleExportProfile}
+              onImportProfileContent={handleImportProfileContent}
+              onToggleAutoSync={handleToggleAutoSync}
+              onOpenAiSettings={() => setActiveView("settings")}
             />
           )}
 
@@ -787,8 +1179,8 @@ function App() {
         {traceDrawerOpen && activeView !== "trace" && (
           <Suspense fallback={null}>
             <ExecutionTrace
-              events={snapshot.traceEvents}
-              agentState={snapshot.agentState}
+              events={effectiveTraceEvents}
+              agentState={effectiveAgentState}
               variant="drawer"
               onClose={() => setTraceDrawerOpen(false)}
             />
@@ -797,8 +1189,8 @@ function App() {
       </div>
 
       <AgentActivityPill
-        agentState={snapshot.agentState}
-        latestTrace={snapshot.traceEvents[0]}
+        agentState={effectiveAgentState}
+        latestTrace={effectiveTraceEvents[0]}
         onOpenActionPlan={() => setActiveView("plan")}
       />
 

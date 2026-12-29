@@ -6,6 +6,8 @@ import {
   History,
   Layers,
   ListChecks,
+  MessageSquare,
+  Monitor,
   Moon,
   PictureInPicture2,
   Play,
@@ -151,6 +153,23 @@ export function CommandPalette({
         keywords: "remote phone qr cloudflared tunnel wifi",
         icon: Smartphone,
         action: () => onNavigate("remote"),
+      },
+      {
+        id: "nav-chat",
+        label: t.commandPalette.openChat,
+        section: t.commandPalette.secAgent,
+        keywords: "chat ai assistant ask question troubleshoot",
+        icon: MessageSquare,
+        action: () => onNavigate("chat"),
+      },
+      {
+        id: "nav-about",
+        label: t.commandPalette.openAbout,
+        section: t.commandPalette.secNav,
+        keywords: "about computer specs hardware cpu ram slots gpu battery bios",
+        icon: Monitor,
+        action: () =>
+          onOpenDetailsSubTab ? onOpenDetailsSubTab("about") : onNavigate("details"),
       },
       {
         id: "nav-plan",

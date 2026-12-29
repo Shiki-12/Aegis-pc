@@ -68,6 +68,7 @@ struct MonitorInner {
     cached_startup_services: Option<(Instant, StartupServicesSnapshot)>,
 }
 
+#[derive(Clone)]
 pub struct MonitorState {
     inner: Arc<Mutex<MonitorInner>>,
 }
@@ -235,10 +236,10 @@ pub async fn get_details_performance(
         let disks_opt = guard.disks.take();
         let mut sys = sys_opt
             .or_else(|| System::new().ok())
-            .ok_or_else(|| "Gagal inisialisasi sysinfo System".to_string())?;
+            .ok_or_else(|| "Failed to initialize sysinfo System".to_string())?;
         let mut disks = disks_opt
             .or_else(|| Disks::new_with_refreshed_list().ok())
-            .ok_or_else(|| "Gagal inisialisasi sysinfo Disks".to_string())?;
+            .ok_or_else(|| "Failed to initialize sysinfo Disks".to_string())?;
 
         let mut last = guard.last_perf_refresh;
         let snap = collect_performance(&mut sys, &mut disks, &mut last, gpus);
@@ -265,7 +266,7 @@ pub async fn get_details_processes(
             .sys
             .take()
             .or_else(|| System::new().ok())
-            .ok_or_else(|| "Gagal inisialisasi sysinfo System".to_string())?;
+            .ok_or_else(|| "Failed to initialize sysinfo System".to_string())?;
         let mut last = guard.last_proc_refresh;
         let snap = collect_processes(&mut sys, &mut last, &net_counts);
         guard.last_proc_refresh = last;
@@ -291,7 +292,7 @@ pub async fn get_grouped_heavy_processes(
             .sys
             .take()
             .or_else(|| System::new().ok())
-            .ok_or_else(|| "Gagal inisialisasi sysinfo System".to_string())?;
+            .ok_or_else(|| "Failed to initialize sysinfo System".to_string())?;
         let mut last = guard.last_proc_refresh;
         let proc_snap = collect_processes(&mut sys, &mut last, &net_counts);
         guard.last_proc_refresh = last;
@@ -329,12 +330,12 @@ pub async fn get_details_network(
             .networks
             .take()
             .or_else(|| Networks::new_with_refreshed_list().ok())
-            .ok_or_else(|| "Gagal inisialisasi sysinfo Networks".to_string())?;
+            .ok_or_else(|| "Failed to initialize sysinfo Networks".to_string())?;
         let sys = guard
             .sys
             .take()
             .or_else(|| System::new().ok())
-            .ok_or_else(|| "Gagal inisialisasi sysinfo System".to_string())?;
+            .ok_or_else(|| "Failed to initialize sysinfo System".to_string())?;
         let mut last = guard.last_net_refresh;
         let mut tracker = std::mem::take(&mut guard.net_tracker);
         let snap = collect_network(&mut networks, &mut last, &sys, &mut tracker);
