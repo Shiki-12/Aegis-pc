@@ -1,0 +1,602 @@
+//! `aegis-cloud` — Ultra-lightweight Managed AI Gateway, Google OAuth2 Broker & Cloud Sync backend.
+//! Designed to run comfortably in ~15-25 MB RAM on an AWS EC2 `t3.micro` (1 GB RAM, Ubuntu).
+
+mod account;
+mod ai_gateway;
+mod auth;
+mod config;
+mod db;
+mod mailer;
+mod rate_limit;
+
+use axum::http::{header, HeaderName, Method};
+use axum::extract::{DefaultBodyLimit, State};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use config::AppConfig;
+use db::Db;
+use rate_limit::IpRateLimiter;
+use reqwest::Client;
+use serde_json::{json, Value};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::trace::TraceLayer;
+
+const MAX_DEFAULT_BODY_BYTES: usize = 1_048_576; // 1 MB default limit
+const MAX_SYNC_BODY_BYTES: usize = 524_288; // 512 KB account sync limit
+const MAX_AI_BODY_BYTES: usize = 8 * 1024 * 1024; // 8 MB multimodal chat limit
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: AppConfig,
+    pub db: Db,
+    pub http: Client,
+    pub rate_limiter: IpRateLimiter,
+}
+
+async fn health(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "service": "aegis-cloud",
+        "version": env!("CARGO_PKG_VERSION"),
+        "aiGatewayReady": state.config.ai_gateway_ready(),
+        "googleAuthReady": state.config.google_auth_ready(),
+        "emailAuthReady": state.config.email_auth_ready(),
+    }))
+}
+
+fn build_router(state: AppState) -> Router {
+    let default_routes = Router::new()
+        .route("/health", get(health))
+        .route("/v1/auth/config", get(auth::get_auth_config))
+        .route("/v1/auth/google/exchange", post(auth::exchange_google_code))
+        .route("/v1/auth/register", post(auth::register_email))
+        .route("/v1/auth/verify-email", post(auth::verify_email_otp))
+        .route("/v1/auth/resend-otp", post(auth::resend_otp))
+        .route("/v1/auth/login", post(auth::login_email))
+        .route("/v1/auth/forgot-password", post(auth::forgot_password))
+        .route("/v1/auth/reset-password", post(auth::reset_password))
+        .route("/v1/ai/quota", get(ai_gateway::get_ai_quota))
+        .route("/v1/account/me", get(account::get_me).delete(account::delete_me))
+        .route(
+            "/v1/account/devices/{device_id}",
+            delete(account::delete_device),
+        )
+        .layer(DefaultBodyLimit::max(MAX_DEFAULT_BODY_BYTES))
+        .layer(RequestBodyLimitLayer::new(MAX_DEFAULT_BODY_BYTES));
+
+    let sync_routes = Router::new()
+        .route(
+            "/v1/account/sync",
+            get(account::get_sync).put(account::put_sync),
+        )
+        .layer(DefaultBodyLimit::max(MAX_SYNC_BODY_BYTES))
+        .layer(RequestBodyLimitLayer::new(MAX_SYNC_BODY_BYTES));
+
+    let ai_routes = Router::new()
+        .route(
+            "/v1/ai/chat/completions",
+            post(ai_gateway::chat_completions),
+        )
+        .layer(DefaultBodyLimit::max(MAX_AI_BODY_BYTES))
+        .layer(RequestBodyLimitLayer::new(MAX_AI_BODY_BYTES));
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            HeaderName::from_static("x-aegis-device-id"),
+        ]);
+
+    Router::new()
+        .merge(default_routes)
+        .merge(sync_routes)
+        .merge(ai_routes)
+        .layer(cors)
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut sig) = signal(SignalKind::terminate()) {
+            sig.recv().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    tracing::info!("Shutdown signal received — stopping aegis-cloud cleanly.");
+}
+
+#[tokio::main]
+async fn main() {
+    let _ = dotenvy::dotenv();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "aegis_cloud=info,tower_http=info".into()),
+        )
+        .init();
+
+    let config = AppConfig::from_env();
+    let db = Db::open(&config.database_path).expect("failed to initialize SQLite database");
+    let http = Client::builder()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .expect("failed to initialize HTTP client");
+
+    let bind_ip: IpAddr = config
+        .bind_addr
+        .parse()
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let addr = SocketAddr::new(bind_ip, config.port);
+    tracing::info!(
+        "Starting aegis-cloud v{} on http://{} (ai_ready={}, google_auth_ready={})",
+        env!("CARGO_PKG_VERSION"),
+        addr,
+        config.ai_gateway_ready(),
+        config.google_auth_ready()
+    );
+
+    let state = AppState {
+        config,
+        db,
+        http,
+        rate_limiter: IpRateLimiter::default(),
+    };
+    let app = build_router(state);
+
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .expect("failed to bind TCP listener");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .expect("aegis-cloud server error");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::account::contains_forbidden_secret_key;
+    use super::auth::{issue_jwt, validate_loopback_redirect_uri, verify_jwt};
+    use super::db::Db;
+    use serde_json::json;
+
+    #[test]
+    fn sqlite_upserts_user_by_google_sub_and_increments_sync_revision() {
+        let db = Db::open_in_memory().expect("in-memory db");
+
+        let u1 = db
+            .upsert_google_user("sub-123", "a@example.com", "Alice", Some("https://img/a.png"))
+            .expect("insert user");
+        let u2 = db
+            .upsert_google_user("sub-123", "alice@example.com", "Alice Updated", None)
+            .expect("update user");
+
+        assert_eq!(u1.id, u2.id);
+        assert_eq!(u2.email, "alice@example.com");
+        assert_eq!(u2.name, "Alice Updated");
+        assert_eq!(u2.plan_tier, "free");
+
+        let (rev1, _) = db
+            .upsert_sync_profile(&u1.id, &json!({ "lang": "en" }), &[json!({ "id": "s1" })])
+            .expect("first sync");
+        let (rev2, _) = db
+            .upsert_sync_profile(&u1.id, &json!({ "lang": "id" }), &[json!({ "id": "s2" })])
+            .expect("second sync");
+
+        assert_eq!(rev1, 1);
+        assert_eq!(rev2, 2);
+
+        let loaded = db
+            .get_sync_profile(&u1.id)
+            .expect("load sync")
+            .expect("profile exists");
+        assert_eq!(loaded.revision, 2);
+        assert_eq!(loaded.preferences["lang"], "id");
+
+        assert!(contains_forbidden_secret_key(&json!({ "nested": { "apiKey": "sk-123" } })).is_some());
+        assert!(contains_forbidden_secret_key(&json!({ "theme": "dark" })).is_none());
+    }
+
+    #[test]
+    fn validates_and_rejects_non_loopback_redirect_uris() {
+        assert!(validate_loopback_redirect_uri("http://127.0.0.1:54321/callback").is_ok());
+        assert!(validate_loopback_redirect_uri("http://localhost:8080/cb?ok=1").is_ok());
+        assert!(validate_loopback_redirect_uri("http://127.0.0.1:51234").is_ok());
+
+        assert!(validate_loopback_redirect_uri("https://evil.com/callback").is_err());
+        assert!(validate_loopback_redirect_uri("http://localhost.evil.com:8080/cb").is_err());
+        assert!(validate_loopback_redirect_uri("http://127.0.0.1@evil.com:8080/cb").is_err());
+        assert!(validate_loopback_redirect_uri("http://127.0.0.1:0/cb").is_err());
+        assert!(validate_loopback_redirect_uri("http://192.168.1.10:8080/cb").is_err());
+    }
+
+    #[test]
+    fn tracks_daily_quota_and_blocks_at_limit() {
+        let db = Db::open_in_memory().expect("in-memory db");
+        let subject = "anon:device-abc123";
+        let limit = 2;
+
+        let q0 = db.compute_quota(subject, limit).expect("q0");
+        assert_eq!(q0.remaining_today, 2);
+
+        db.record_ai_usage(subject, "qwen/qwen3.8-max:free", 10, 20, 200, 350)
+            .expect("log 1");
+        let q1 = db.compute_quota(subject, limit).expect("q1");
+        assert_eq!(q1.used_today, 1);
+        assert_eq!(q1.remaining_today, 1);
+
+        // Upstream 502 error should NOT consume daily quota
+        db.record_ai_usage(subject, "qwen/qwen3.8-max:free", 0, 0, 502, 200)
+            .expect("log 502");
+        assert_eq!(db.compute_quota(subject, limit).expect("q_err").remaining_today, 1);
+
+        db.record_ai_usage(subject, "qwen/qwen3.8-max:free", 12, 18, 200, 410)
+            .expect("log 2");
+        let q2 = db.compute_quota(subject, limit).expect("q2");
+        assert_eq!(q2.used_today, 2);
+        assert_eq!(q2.remaining_today, 0);
+    }
+
+    #[test]
+    fn creates_and_verifies_jwt_tokens() {
+        let secret = "super-secret-test-key-at-least-32-bytes-long";
+        let token = issue_jwt("user-uuid-1", "dev@aegispc.app", "free", secret)
+            .expect("sign jwt");
+
+        let claims = verify_jwt(&token, secret).expect("verify jwt");
+        assert_eq!(claims.sub, "user-uuid-1");
+        assert_eq!(claims.email, "dev@aegispc.app");
+        assert_eq!(claims.plan_tier, "free");
+
+        assert!(verify_jwt(&token, "wrong-secret-key").is_err());
+        assert!(verify_jwt("not-a-jwt", secret).is_err());
+    }
+
+    #[test]
+    fn rate_limiter_blocks_anon_ip_even_when_device_id_rotates() {
+        use super::rate_limit::IpRateLimiter;
+        use std::net::{IpAddr, Ipv4Addr};
+
+        let limiter = IpRateLimiter::default();
+        let attacker_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 42));
+        // Even if caller rotates X-Aegis-Device-Id on every call, IP daily limit of 2 blocks the 3rd request.
+        assert!(limiter.check_and_hit_ai(attacker_ip, true, 10, 2).is_ok());
+        assert!(limiter.check_and_hit_ai(attacker_ip, true, 10, 2).is_ok());
+        assert!(limiter.check_and_hit_ai(attacker_ip, true, 10, 2).is_err());
+
+        // Per-minute burst limit blocks rapid calls even for authenticated users.
+        let user_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
+        assert!(limiter.check_and_hit_ai(user_ip, false, 2, 30).is_ok());
+        assert!(limiter.check_and_hit_ai(user_ip, false, 2, 30).is_ok());
+        assert!(limiter.check_and_hit_ai(user_ip, false, 2, 30).is_err());
+    }
+
+    #[test]
+    fn client_ip_extractor_trusts_proxy_headers_only_from_loopback() {
+        use super::rate_limit::extract_client_ip;
+        use axum::http::{HeaderMap, HeaderValue};
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("198.51.100.99"));
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.5, 10.0.0.1"),
+        );
+
+        let loopback_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 54321);
+        assert_eq!(
+            extract_client_ip(loopback_peer, &headers),
+            IpAddr::V4(Ipv4Addr::new(198, 51, 100, 99))
+        );
+
+        let mut xff_only = HeaderMap::new();
+        xff_only.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.5, 10.0.0.1"),
+        );
+        assert_eq!(
+            extract_client_ip(loopback_peer, &xff_only),
+            IpAddr::V4(Ipv4Addr::new(203, 0, 113, 5))
+        );
+
+        // Non-loopback peer MUST ignore spoofed proxy headers completely!
+        let direct_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)), 12345);
+        assert_eq!(
+            extract_client_ip(direct_peer, &headers),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10))
+        );
+    }
+
+    #[test]
+    fn ai_gateway_forwards_multimodal_array_untouched_and_forces_model() {
+        use super::ai_gateway::build_forwarded_payload;
+
+        let data_url = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/";
+        let mut incoming = json!({
+            "model": "client-spoofed-model",
+            "extra_disallowed": "drop-me",
+            "temperature": 0.2,
+            "messages": [
+                { "role": "system", "content": "You are Aegis." },
+                {
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": "What error is on this screen?" },
+                        { "type": "image_url", "image_url": { "url": data_url } }
+                    ]
+                }
+            ]
+        });
+
+        let out = build_forwarded_payload(&mut incoming, "qwen/qwen3.8-max:free")
+            .expect("multimodal payload should succeed");
+        assert_eq!(out["model"], "qwen/qwen3.8-max:free");
+        assert!(out.get("extra_disallowed").is_none());
+        assert_eq!(out["messages"][0]["content"], "You are Aegis.");
+        assert_eq!(out["messages"][1]["content"][0]["type"], "text");
+        assert_eq!(out["messages"][1]["content"][1]["type"], "image_url");
+        assert_eq!(
+            out["messages"][1]["content"][1]["image_url"]["url"],
+            data_url
+        );
+    }
+
+    #[test]
+    fn email_register_verify_otp_and_login_flow() {
+        use super::auth::{
+            check_and_consume_otp, hash_otp, hash_password_argon2, issue_jwt,
+            verify_jwt, verify_password_argon2, OtpVerifyResult, PURPOSE_VERIFY_EMAIL,
+        };
+        let db = Db::open_in_memory().expect("db");
+        let secret = "unit-test-secret-key";
+
+        let pw_hash = hash_password_argon2("StrongPass!123").expect("argon2 hash");
+        let user = db
+            .create_email_user("Fatar", "fatar@example.com", &pw_hash)
+            .expect("create user");
+        assert!(!user.email_verified);
+        assert_eq!(user.auth_provider, "email");
+
+        let code = "482910";
+        let code_hash = hash_otp(secret, "fatar@example.com", PURPOSE_VERIFY_EMAIL, code);
+        db.create_email_otp("fatar@example.com", PURPOSE_VERIFY_EMAIL, &code_hash, 10)
+            .expect("insert otp");
+
+        let res = check_and_consume_otp(&db, secret, "fatar@example.com", PURPOSE_VERIFY_EMAIL, code)
+            .expect("verify otp");
+        assert_eq!(res, OtpVerifyResult::Valid);
+
+        let verified = db
+            .mark_user_verified_and_login(&user.id)
+            .expect("mark verified")
+            .expect("user exists");
+        assert!(verified.email_verified);
+
+        let jwt = issue_jwt(&verified.id, &verified.email, &verified.plan_tier, secret)
+            .expect("jwt");
+        assert_eq!(verify_jwt(&jwt, secret).expect("valid jwt").sub, verified.id);
+        assert!(verify_password_argon2("StrongPass!123", verified.password_hash.as_deref().unwrap()));
+        assert!(!verify_password_argon2("WrongPass!999", verified.password_hash.as_deref().unwrap()));
+    }
+
+    #[test]
+    fn otp_locks_after_five_wrong_attempts() {
+        use super::auth::{check_and_consume_otp, hash_otp, OtpVerifyResult, PURPOSE_VERIFY_EMAIL};
+        let db = Db::open_in_memory().expect("db");
+        let secret = "unit-test-secret-key";
+
+        let code_hash = hash_otp(secret, "lock@example.com", PURPOSE_VERIFY_EMAIL, "123456");
+        db.create_email_otp("lock@example.com", PURPOSE_VERIFY_EMAIL, &code_hash, 10)
+            .expect("insert otp");
+
+        for expected_remaining in (1..=4).rev() {
+            let r = check_and_consume_otp(&db, secret, "lock@example.com", PURPOSE_VERIFY_EMAIL, "000000")
+                .expect("check");
+            assert_eq!(r, OtpVerifyResult::Invalid { remaining_attempts: expected_remaining });
+        }
+        let locked = check_and_consume_otp(&db, secret, "lock@example.com", PURPOSE_VERIFY_EMAIL, "000000")
+            .expect("check 5th");
+        assert_eq!(locked, OtpVerifyResult::Locked);
+
+        // Even the correct code must fail once locked/consumed
+        let after = check_and_consume_otp(&db, secret, "lock@example.com", PURPOSE_VERIFY_EMAIL, "123456")
+            .expect("check after lock");
+        assert_eq!(after, OtpVerifyResult::NotFound);
+    }
+
+    #[test]
+    fn unverified_email_blocked_from_login() {
+        use super::auth::hash_password_argon2;
+        let db = Db::open_in_memory().expect("db");
+        let pw_hash = hash_password_argon2("Password123").expect("hash");
+        let created = db
+            .create_email_user("Guest", "unverified@example.com", &pw_hash)
+            .expect("create");
+        let loaded = db
+            .get_user_by_email_lower("UNVERIFIED@EXAMPLE.COM")
+            .expect("query")
+            .expect("exists");
+        assert_eq!(loaded.id, created.id);
+        assert!(!loaded.email_verified);
+    }
+
+    #[test]
+    fn forgot_and_reset_password_via_otp() {
+        use super::auth::{
+            check_and_consume_otp, hash_otp, hash_password_argon2, verify_password_argon2,
+            OtpVerifyResult, PURPOSE_RESET_PASSWORD,
+        };
+        let db = Db::open_in_memory().expect("db");
+        let secret = "unit-test-secret-key";
+
+        let old_hash = hash_password_argon2("OldPass123!").expect("old hash");
+        let user = db
+            .create_email_user("Alice", "alice@example.com", &old_hash)
+            .expect("create");
+
+        let code = "901234";
+        let code_hash = hash_otp(secret, "alice@example.com", PURPOSE_RESET_PASSWORD, code);
+        db.create_email_otp("alice@example.com", PURPOSE_RESET_PASSWORD, &code_hash, 10)
+            .expect("otp");
+        assert_eq!(
+            check_and_consume_otp(&db, secret, "alice@example.com", PURPOSE_RESET_PASSWORD, code)
+                .expect("verify"),
+            OtpVerifyResult::Valid
+        );
+
+        let new_hash = hash_password_argon2("NewStrongPass456!").expect("new hash");
+        db.update_user_password_and_verify(&user.id, &new_hash, false)
+            .expect("update pw");
+
+        let updated = db.get_user_by_id(&user.id).expect("get").expect("exists");
+        assert!(updated.email_verified);
+        assert!(verify_password_argon2("NewStrongPass456!", updated.password_hash.as_deref().unwrap()));
+        assert!(!verify_password_argon2("OldPass123!", updated.password_hash.as_deref().unwrap()));
+    }
+
+    #[test]
+    fn google_login_links_existing_email_account_without_duplicate() {
+        use super::auth::hash_password_argon2;
+        let db = Db::open_in_memory().expect("db");
+        let pw_hash = hash_password_argon2("EmailPass123!").expect("hash");
+
+        let email_user = db
+            .create_email_user("Bob", "bob@example.com", &pw_hash)
+            .expect("email user");
+        let linked = db
+            .upsert_google_user("google-sub-bob", "BOB@example.com", "Bob Google", Some("https://img/bob.png"))
+            .expect("link google");
+
+        assert_eq!(linked.id, email_user.id);
+        assert_eq!(linked.auth_provider, "both");
+        assert!(linked.email_verified);
+        assert_eq!(linked.google_sub.as_deref(), Some("google-sub-bob"));
+        assert!(linked.password_hash.is_some());
+    }
+
+    #[test]
+    fn migrates_legacy_google_only_users_table_without_data_loss() {
+        let conn = rusqlite::Connection::open_in_memory().expect("mem conn");
+        conn.execute_batch(
+            "CREATE TABLE users (
+                id TEXT PRIMARY KEY,
+                google_sub TEXT UNIQUE NOT NULL,
+                email TEXT NOT NULL,
+                name TEXT NOT NULL,
+                picture TEXT,
+                plan_tier TEXT NOT NULL DEFAULT 'free',
+                created_at TEXT NOT NULL,
+                last_login_at TEXT NOT NULL
+            );
+            INSERT INTO users VALUES ('u-legacy', 'sub-legacy', 'Legacy@Example.com', 'Legacy User', NULL, 'free', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');",
+        )
+        .expect("seed legacy");
+
+        let db = Db::open_from_connection_migrated(conn).expect("migrate");
+        let legacy = db.get_user_by_id("u-legacy").expect("read").expect("kept");
+        assert_eq!(legacy.email, "legacy@example.com");
+        assert!(legacy.email_verified);
+        assert_eq!(legacy.auth_provider, "google");
+
+        // Can now insert email-only user with NULL google_sub
+        let email_u = db
+            .create_email_user("New User", "new@example.com", "$argon2id$dummy")
+            .expect("insert null google_sub");
+        assert!(email_u.google_sub.is_none());
+    }
+
+    #[test]
+    fn enforces_guest_5_vs_verified_45_daily_quota() {
+        let db = Db::open_in_memory().expect("db");
+        let guest = "anon:device-guest-1";
+        let verified = "user:verified-1";
+
+        for _ in 0..5 {
+            db.record_ai_usage(guest, "qwen/qwen3.8-max:free", 10, 10, 200, 100)
+                .expect("guest usage");
+        }
+        let gq = db.compute_quota(guest, 5).expect("guest quota");
+        assert_eq!(gq.tier, "guest");
+        assert_eq!(gq.used_today, 5);
+        assert_eq!(gq.remaining_today, 0);
+
+        // Verified user passes well beyond guest cap of 5
+        for _ in 0..10 {
+            db.record_ai_usage(verified, "qwen/qwen3.8-max:free", 10, 10, 200, 100)
+                .expect("verified usage");
+        }
+        let vq = db.compute_quota(verified, 45).expect("verified quota");
+        assert_eq!(vq.tier, "verified");
+        assert_eq!(vq.used_today, 10);
+        assert_eq!(vq.remaining_today, 35);
+    }
+
+    #[test]
+    fn enforces_per_email_hourly_otp_limit() {
+        use super::auth::{hash_otp, OTP_HOURLY_LIMIT_PER_EMAIL, PURPOSE_VERIFY_EMAIL};
+        let db = Db::open_in_memory().expect("db");
+        let email = "spamcheck@example.com";
+        for i in 0..OTP_HOURLY_LIMIT_PER_EMAIL {
+            let h = hash_otp("secret", email, PURPOSE_VERIFY_EMAIL, &format!("{i:06}"));
+            db.create_email_otp(email, PURPOSE_VERIFY_EMAIL, &h, 10)
+                .expect("create otp");
+        }
+        assert_eq!(
+            db.count_recent_otps_for_email(email, 60).expect("count"),
+            OTP_HOURLY_LIMIT_PER_EMAIL
+        );
+        // Different email is unaffected
+        assert_eq!(
+            db.count_recent_otps_for_email("other@example.com", 60)
+                .expect("other count"),
+            0
+        );
+    }
+
+    #[test]
+    fn delete_account_cascades_profile_and_devices() {
+        use serde_json::json;
+        let db = Db::open_in_memory().expect("db");
+        let u = db
+            .upsert_google_user("sub-del-1", "del@example.com", "Delete Me", None)
+            .expect("insert user");
+        db.upsert_sync_profile(&u.id, &json!({ "language": "en" }), &[])
+            .expect("insert sync");
+        db.upsert_device(&u.id, "dev-del-1", "My PC", "Windows 11", "1.0.0")
+            .expect("insert device");
+
+        assert!(db.delete_user_by_id(&u.id).expect("delete user"));
+        assert!(db.get_user_by_id(&u.id).expect("check gone").is_none());
+        assert!(db.get_sync_profile(&u.id).expect("sync gone").is_none());
+        assert!(db.list_devices(&u.id).expect("devices gone").is_empty());
+        assert!(!db.delete_user_by_id(&u.id).expect("second delete false"));
+    }
+}

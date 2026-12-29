@@ -212,8 +212,8 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
             }`}
           />
           {status.running
-            ? `Aktif • ${status.connectedClients} HP terhubung`
-            : "Mati (0% Overhead)"}
+            ? `Active • ${status.connectedClients} device(s) connected`
+            : "Off (0% Overhead)"}
         </span>
       </div>
 
@@ -238,7 +238,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                     Local Wi-Fi Server
                   </h3>
                   <p className="aegis-text-muted mt-0.5 text-xs">
-                    Server lokal terenkripsi PIN di jaringan Wi-Fi/LAN rumah yang sama (port{" "}
+                    PIN-protected local server on your Wi-Fi / LAN network (port{" "}
                     <span className="font-mono tabular-nums">{status.port}</span>).
                   </p>
                 </div>
@@ -255,7 +255,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                 }`}
               >
                 <Power className="h-3.5 w-3.5" />
-                {status.running ? "Aktif" : "Aktifkan"}
+                {status.running ? "Active" : "Enable"}
               </button>
             </div>
 
@@ -431,7 +431,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                   className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3.5 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-50"
                 >
                   <Power className="h-3.5 w-3.5" />
-                  Putuskan Semua Sesi
+                  Disconnect All Sessions
                 </button>
               )}
             </div>
@@ -440,9 +440,9 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
           {/* Remote Command Audit Log */}
           <section className="aegis-card flex flex-col gap-3 rounded-[24px] p-5">
             <div className="flex items-center justify-between">
-              <h3 className="aegis-text-primary text-sm font-semibold">Log Perintah Remote</h3>
+              <h3 className="aegis-text-primary text-sm font-semibold">Remote Command Log</h3>
               <span className="aegis-text-muted text-[11px] tabular-nums">
-                {status.recentActions.length} terbaru
+                {status.recentActions.length} latest
               </span>
             </div>
             {status.recentActions.length === 0 ? (
@@ -482,7 +482,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
         {/* Right Column: QR Code & Quick Preview */}
         <section className="aegis-card flex flex-col items-center gap-4 rounded-[24px] p-5 text-center lg:col-span-5">
           <div className="flex w-full items-center justify-between gap-2">
-            <h3 className="aegis-text-primary text-sm font-semibold">Scan QR dari HP</h3>
+            <h3 className="aegis-text-primary text-sm font-semibold">Scan QR from Phone</h3>
             {status.running && status.publicUrlWithToken && (
               <div className="aegis-subtle-surface flex rounded-full p-0.5 text-[10px] font-semibold">
                 <button
@@ -515,15 +515,15 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
             <div
               className="flex h-[228px] w-[228px] items-center justify-center rounded-[20px] border border-zinc-200 bg-white p-2 shadow-sm"
               dangerouslySetInnerHTML={{ __html: qrSvg }}
-              aria-label="QR Code untuk membuka AegisPC Remote Monitor di HP"
+              aria-label="QR Code to open AegisPC Remote Monitor on your phone"
             />
           ) : (
             <div className="aegis-subtle-surface flex h-[228px] w-[228px] flex-col items-center justify-center gap-2 rounded-[20px] p-5">
               <Smartphone className="aegis-text-muted h-9 w-9 opacity-60" />
               <p className="aegis-text-muted text-xs leading-relaxed">
                 {status.running
-                  ? "Menunggu alamat jaringan aktif..."
-                  : "Nyalakan Local Wi-Fi Server untuk membuat QR Code pairing otomatis."}
+                  ? "Waiting for active network address..."
+                  : "Enable Local Wi-Fi Server to generate an automatic pairing QR Code."}
               </p>
             </div>
           )}
@@ -545,7 +545,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                   ) : (
                     <Copy className="h-3.5 w-3.5" />
                   )}
-                  {copiedKey === "qr-url" ? "Tersalin" : "Salin Link"}
+                  {copiedKey === "qr-url" ? "Copied" : "Copy Link"}
                 </button>
 
                 <button
@@ -554,11 +554,11 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                   className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#141416] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-zinc-800"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
-                  Pratinjau PC
+                  PC Preview
                 </button>
               </div>
               <p className="aegis-text-muted text-[10px]">
-                Link QR sudah menyertakan token sesi sementara. Buka tanpa token akan meminta PIN 6 digit.
+                QR link includes a temporary session token. Opening without a token requires the 6-digit PIN.
               </p>
             </div>
           )}

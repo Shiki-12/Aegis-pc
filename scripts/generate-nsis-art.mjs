@@ -9,6 +9,7 @@
  * + crisp anti-aliased AegisPC ShieldCheck emblem & specular grid lines.
  */
 
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -254,9 +255,7 @@ writeBmp24(path.join(OUT_DIR, "sidebar.bmp"), 164, 314, (x, y, w, h) => {
     rgb[2] = lerp(rgb[2], 255, 0.38);
   }
 
-  // Top-center AegisPC ShieldCheck badge
-  compositeAegisBadge(rgb, x, y, w * 0.5, 92, 34);
-
+  // Center badge area left clear for the official logo.png composite below
   // Subtle minimalist horizontal divider bar below badge
   if (y === 146 && x >= 44 && x <= w - 44) {
     const edgeFade = 1 - Math.abs(x - w * 0.5) / ((w - 88) * 0.5);
@@ -316,8 +315,7 @@ writeBmp24(path.join(OUT_DIR, "header.bmp"), 150, 57, (x, y, w, h) => {
     rgb[2] = lerp(rgb[2], b, strength);
   }
 
-  // Crisp mini shield badge on the right side
-  compositeAegisBadge(rgb, x, y, 120, 27, 17);
+  // Right side reserved for the official logo.png composite below
 
   // Subtle top specular hairline
   if (y === 0) {
@@ -328,3 +326,41 @@ writeBmp24(path.join(OUT_DIR, "header.bmp"), 150, 57, (x, y, w, h) => {
 
   return rgb;
 });
+
+// Composite the official AegisPC master logo (`public/logo.png`) onto a clean pearl frosted
+// rounded-square tile so the dark glass infinity mark stays crisp and unaltered on Dark Obsidian.
+const MASTER_LOGO = path.resolve("public/logo.png");
+if (fs.existsSync(MASTER_LOGO)) {
+  const sidebarPath = path.join(OUT_DIR, "sidebar.bmp");
+  const headerPath = path.join(OUT_DIR, "header.bmp");
+
+  // Sidebar badge (68x68 pearl rounded-square centered at x=82, y=92)
+  execFileSync("magick", [
+    sidebarPath,
+    "(",
+    "-size", "68x68", "xc:none",
+    "-fill", "rgba(255,255,255,0.94)",
+    "-draw", "roundrectangle 0,0,67,67,16,16",
+    "(", MASTER_LOGO, "-filter", "Lanczos", "-resize", "54x54", ")",
+    "-gravity", "center", "-composite",
+    ")",
+    "-gravity", "NorthWest", "-geometry", "+48+58", "-composite",
+    "-type", "TrueColor", "-compress", "none", `BMP3:${sidebarPath}`,
+  ]);
+
+  // Header badge (34x34 pearl rounded-square centered at x=120, y=27)
+  execFileSync("magick", [
+    headerPath,
+    "(",
+    "-size", "34x34", "xc:none",
+    "-fill", "rgba(255,255,255,0.94)",
+    "-draw", "roundrectangle 0,0,33,33,9,9",
+    "(", MASTER_LOGO, "-filter", "Lanczos", "-resize", "26x26", ")",
+    "-gravity", "center", "-composite",
+    ")",
+    "-gravity", "NorthWest", "-geometry", "+103+10", "-composite",
+    "-type", "TrueColor", "-compress", "none", `BMP3:${headerPath}`,
+  ]);
+
+  console.log("Composited official AegisPC logo.png onto sidebar.bmp and header.bmp (24-bit BI_RGB BMP3)");
+}

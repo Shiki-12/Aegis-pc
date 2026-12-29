@@ -9,9 +9,10 @@ import { FleetServerDashboard } from "./fleet/FleetServerDashboard";
 interface FleetViewProps {
   status: FleetStatusSnapshot;
   onStatusChange: (next: FleetStatusSnapshot) => void;
+  onRunFleetAiAdvisor?: () => void;
 }
 
-export function FleetView({ status, onStatusChange }: FleetViewProps) {
+export function FleetView({ status, onStatusChange, onRunFleetAiAdvisor }: FleetViewProps) {
   const { t } = useI18n();
   const [serverNameInput, setServerNameInput] = useState("");
   const [clientNameInput, setClientNameInput] = useState("");
@@ -107,6 +108,7 @@ export function FleetView({ status, onStatusChange }: FleetViewProps) {
         onToggleAutoRotate={(enabled) =>
           void aegisBridge.setFleetAutoRotate(enabled).then(onStatusChange)
         }
+        onRunFleetAiAdvisor={onRunFleetAiAdvisor}
         onDispatchCommand={async (payload) => {
           const next = await aegisBridge.dispatchFleetCommand(payload);
           onStatusChange(next);

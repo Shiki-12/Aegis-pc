@@ -21,15 +21,23 @@ export type ActiveView =
   | "details"
   | "maintenance"
   | "fleet"
+  | "chat"
   | "plan"
   | "trace"
   | "rollback"
   | "remote"
+  | "account"
   | "settings";
 
 export type MaintenanceSubTab = "cleaner" | "crashes" | "drivers" | "updates";
 
-export type DetailsSubTab = "performance" | "processes" | "network" | "startup" | "thermal";
+export type DetailsSubTab =
+  | "performance"
+  | "processes"
+  | "network"
+  | "startup"
+  | "thermal"
+  | "about";
 
 export type DaemonStatusMode = "ACTIVE" | "IDLE" | "OFFLINE_DEGRADED";
 
@@ -82,6 +90,81 @@ export interface AppPreferences {
   startMinimized: boolean;
   language?: string;
   autoCheckUpdates?: boolean;
+  glassTheme?: string;
+  deviceId?: string;
+  cloudUrl?: string;
+  autoSync?: boolean;
+}
+
+export interface CloudQuotaInfo {
+  tier?: "guest" | "verified" | string;
+  dailyLimit: number;
+  usedToday: number;
+  remainingToday: number;
+}
+
+export interface EmailAuthStepResponse {
+  ok: boolean;
+  requiresVerification: boolean;
+  email?: string | null;
+  cooldownSecs?: number | null;
+  message?: string | null;
+}
+
+export interface CloudDeviceInfo {
+  id: string;
+  deviceName: string;
+  osVersion: string;
+  appVersion: string;
+  lastSeenAt: string;
+}
+
+export interface AccountStatus {
+  signedIn: boolean;
+  mode: "local" | "google" | "email" | string;
+  oauthConfigured: boolean;
+  configuredClientIdPreview?: string | null;
+  name: string;
+  email?: string | null;
+  picture?: string | null;
+  lastSyncedAt?: string | null;
+  lastSyncStatus?: string | null;
+  provider?: string;
+  planTier?: string;
+  quota?: CloudQuotaInfo | null;
+  syncRevision?: number;
+  cloudUrl?: string | null;
+  deviceId?: string;
+  autoSync?: boolean;
+  emailVerified?: boolean;
+  authProvider?: "google" | "email" | "both" | "local" | string;
+}
+
+export interface AiProviderConfigView {
+  mode: "managed" | "custom" | string;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  apiKeyMasked: string;
+  source: "aegis_cloud" | "env_direct" | "user_config" | "unconfigured" | string;
+  cloudUrl?: string | null;
+  timeoutSecs: number;
+  maxToolIterations: number;
+}
+
+export interface AiConnectionTestResult {
+  ok: boolean;
+  latencyMs: number;
+  modelUsed: string;
+  message: string;
+}
+
+export interface AgentSessionSnapshot {
+  state: AgentState;
+  isSimulation: boolean;
+  activePlan: ActionPlan | null;
+  traceEvents: TraceEvent[];
+  lastError: string | null;
 }
 
 export interface CollectorTiming {
@@ -565,6 +648,43 @@ export interface StorageDriveProfile {
   kind: string;
   totalGb: number;
   freeGb: number;
+  interfaceType?: string | null;
+  healthStatus?: string | null;
+  freePercent?: number | null;
+}
+
+export interface RamModuleInfo {
+  bankLabel: string;
+  capacityGb: number;
+  speedMhz?: number | null;
+  manufacturer: string;
+  formFactor: string;
+}
+
+export interface GpuDeviceProfile {
+  name: string;
+  vramGb?: number | null;
+  driverVersion?: string | null;
+  driverDate?: string | null;
+  videoProcessor?: string | null;
+}
+
+export interface DisplayProfile {
+  name: string;
+  widthPx: number;
+  heightPx: number;
+  refreshRateHz?: number | null;
+  scalePercent?: number | null;
+  orientation?: string | null;
+}
+
+export interface BatteryHealthInfo {
+  status: string;
+  chargePercent?: number | null;
+  designCapacityMwh?: number | null;
+  fullChargeCapacityMwh?: number | null;
+  healthPercent?: number | null;
+  cycleCount?: number | null;
 }
 
 export interface NetworkAdapterProfile {
@@ -606,6 +726,130 @@ export interface HardwareProfile {
   defaultGateway?: string | null;
   dnsServers?: string[];
   networkAdapters?: NetworkAdapterProfile[];
+  systemType?: string;
+  osArchitecture?: string;
+  osDisplayVersion?: string;
+  osVersionFull?: string;
+  osInstallDate?: string | null;
+  uptimeSeconds?: number;
+  motherboardManufacturer?: string;
+  motherboardProduct?: string;
+  biosVendor?: string;
+  biosReleaseDate?: string;
+  cpuMaxMhz?: number | null;
+  cpuL2CacheKb?: number | null;
+  cpuL3CacheKb?: number | null;
+  virtualizationEnabled?: boolean | null;
+  ramInstalledGb?: number | null;
+  ramSlotsTotal?: number | null;
+  ramModules?: RamModuleInfo[];
+  gpus?: GpuDeviceProfile[];
+  displays?: DisplayProfile[];
+  battery?: BatteryHealthInfo | null;
+  primaryAdapterName?: string | null;
+  linkSpeedMbps?: number | null;
+  partialDueToStandardMode?: boolean;
+  deviceId?: string | null;
+  productId?: string | null;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+  lastPreview: string;
+}
+
+export interface ChatToolCallRecord {
+  id: string;
+  toolName: string;
+  tier: string;
+  argsJson: string;
+  outputSummary: string;
+  durationMs: number;
+  success: boolean;
+}
+
+export interface ChatActionPlanCard {
+  status: "AWAITING_HUMAN_APPROVAL" | "EXECUTING" | "COMPLETED" | "REJECTED" | string;
+  plan: ActionPlan;
+}
+
+export type ChatAttachmentKind = "image" | "video" | "document";
+
+export interface ExtractedDocumentDto {
+  fileName: string;
+  extension: string;
+  sizeBytes: number;
+  text: string;
+  preview: string;
+  truncated: boolean;
+  charCount: number;
+  warning?: string | null;
+  detail?: string | null;
+}
+
+export interface ChatAttachmentInput {
+  id: string;
+  kind: ChatAttachmentKind;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  previewDataUrl?: string | null;
+  mediaDataUrls: string[];
+  keyframePreviews?: string[];
+  extractedText?: string | null;
+  extractedPreview?: string | null;
+  warning?: string | null;
+  durationSecs?: number | null;
+}
+
+export interface ChatAttachmentMeta {
+  id: string;
+  kind: ChatAttachmentKind | string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  previewDataUrl?: string | null;
+  keyframePreviews?: string[];
+  extractedPreview?: string | null;
+  warning?: string | null;
+  durationSecs?: number | null;
+  keyframeCount?: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  sessionId: string;
+  role: "user" | "assistant" | "system" | string;
+  content: string;
+  toolCalls: ChatToolCallRecord[];
+  attachments?: ChatAttachmentMeta[];
+  actionPlanId?: string | null;
+  actionPlan?: ChatActionPlanCard | null;
+  createdAt: string;
+}
+
+export interface ChatEventPayload {
+  sessionId: string;
+  kind:
+    | "thinking"
+    | "tool_start"
+    | "tool_done"
+    | "plan_proposed"
+    | "assistant_message"
+    | "error"
+    | string;
+  detail?: string;
+  toolName?: string;
+  argsJson?: string;
+  outputSummary?: string;
+  durationMs?: number;
+  success?: boolean;
+  plan?: ChatActionPlanCard;
+  message?: ChatMessage;
 }
 
 export type FleetRole = "standalone" | "server" | "client";

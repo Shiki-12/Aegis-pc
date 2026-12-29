@@ -29,7 +29,7 @@ export function formatUptime(totalSeconds: number): string {
   const days = Math.floor(totalSeconds / 86_400);
   const hours = Math.floor((totalSeconds % 86_400) / 3600);
   const mins = Math.floor((totalSeconds % 3600) / 60);
-  if (days > 0) return `${days}h ${hours}j ${mins}m`;
-  if (hours > 0) return `${hours}j ${mins}m`;
-  return `${mins} menit`;
+  if (days > 0) return `${days}d ${hours}h ${mins}m`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${mins} min`;
 }

@@ -109,7 +109,7 @@ export function ProcessesSubTab({
   if (!data && !groupedData) {
     return (
       <div className="aegis-card flex min-h-[280px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
-        Membaca daftar proses aktif Windows...
+        Reading active Windows processes...
       </div>
     );
   }
@@ -121,20 +121,20 @@ export function ProcessesSubTab({
   const severityBadge = (severity: string) => {
     if (severity === "HEAVY") {
       return {
-        label: "Berat",
+        label: "Heavy",
         cls: "border border-rose-500/30 bg-rose-500/12 text-rose-600",
         bar: "bg-rose-500",
       };
     }
     if (severity === "MODERATE") {
       return {
-        label: "Sedang",
+        label: "Moderate",
         cls: "border border-amber-500/30 bg-amber-500/14 text-amber-700",
         bar: "bg-amber-500",
       };
     }
     return {
-      label: "Ringan",
+      label: "Light",
       cls: "border border-emerald-500/25 bg-emerald-500/12 text-emerald-700",
       bar: "bg-zinc-500",
     };
@@ -150,7 +150,7 @@ export function ProcessesSubTab({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Cari nama aplikasi, proses (.exe), atau PID..."
+              placeholder="Search app name, process (.exe), or PID..."
               className="aegis-text-primary w-full bg-transparent text-xs outline-none placeholder:text-zinc-400"
             />
           </div>
@@ -215,9 +215,9 @@ export function ProcessesSubTab({
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
-                    { id: "ALL", label: `Semua (${data?.totalCount ?? 0})` },
-                    { id: "APP", label: `Aplikasi (${data?.appCount ?? 0})` },
-                    { id: "BACKGROUND", label: `Latar (${data?.backgroundCount ?? 0})` },
+                    { id: "ALL", label: `All (${data?.totalCount ?? 0})` },
+                    { id: "APP", label: `Apps (${data?.appCount ?? 0})` },
+                    { id: "BACKGROUND", label: `Background (${data?.backgroundCount ?? 0})` },
                     { id: "WINDOWS", label: `Windows (${data?.windowsCount ?? 0})` },
                   ] as const
                 ).map((tab) => (
@@ -236,13 +236,13 @@ export function ProcessesSubTab({
                 ))}
               </div>
               <div className="flex items-center gap-1.5 text-[11px]">
-                <span className="aegis-text-muted">Urut:</span>
+                <span className="aegis-text-muted">Sort:</span>
                 {(
                   [
                     { id: "memoryMb", label: "RAM" },
                     { id: "cpuPercent", label: "CPU" },
                     { id: "disk", label: "Disk" },
-                    { id: "name", label: "Nama" },
+                    { id: "name", label: "Name" },
                   ] as const
                 ).map((s) => (
                   <button
@@ -270,12 +270,12 @@ export function ProcessesSubTab({
             <table className="w-full min-w-[760px] text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-zinc-500/15 bg-zinc-500/10 backdrop-blur-md">
                 <tr className="aegis-text-muted text-[10px] font-bold tracking-wider uppercase">
-                  <th className="px-4 py-3">Aplikasi (Dikelompokkan)</th>
+                  <th className="px-4 py-3">Application (Grouped)</th>
                   <th className="px-3 py-3 text-right">RAM</th>
                   <th className="px-3 py-3 text-right">CPU</th>
                   <th className="px-3 py-3 text-right">Internet</th>
                   <th className="px-3 py-3 text-right">Disk I/O</th>
-                  <th className="px-4 py-3 text-right">Aksi</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-500/10">
@@ -454,8 +454,8 @@ export function ProcessesSubTab({
                                 onClick={() => setConfirmKill(child)}
                                 title={
                                   child.isProtected
-                                    ? "Proses vital Windows tidak dapat dihentikan"
-                                    : "Hentikan PID ini"
+                                    ? "Protected Windows system process cannot be terminated"
+                                    : "End this PID"
                                 }
                                 className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-rose-500/25 bg-rose-500/10 text-rose-500 transition hover:bg-rose-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                               >
@@ -477,14 +477,14 @@ export function ProcessesSubTab({
                 onClick={() => setVisibleLimit((n) => n + 35)}
                 className="aegis-subtle-surface aegis-text-primary rounded-full px-4 py-1.5 text-xs font-semibold transition hover:opacity-85"
               >
-                Tampilkan 35 lagi ({filteredGrouped.length - visibleLimit} tersisa)
+                Show 35 more ({filteredGrouped.length - visibleLimit} remaining)
               </button>
               <button
                 type="button"
                 onClick={() => setVisibleLimit(filteredGrouped.length)}
                 className="aegis-text-secondary rounded-full px-3 py-1.5 text-xs font-semibold hover:underline"
               >
-                Semua
+                All
               </button>
             </div>
           )}
@@ -495,12 +495,12 @@ export function ProcessesSubTab({
             <table className="w-full min-w-[720px] text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-zinc-500/15 bg-zinc-500/10 backdrop-blur-md">
                 <tr className="aegis-text-muted text-[10px] font-bold tracking-wider uppercase">
-                  <th className="px-4 py-3">Aplikasi / Penjelasan Awam</th>
+                  <th className="px-4 py-3">Application / Description</th>
                   <th className="px-3 py-3 text-right">CPU</th>
                   <th className="px-3 py-3 text-right">RAM</th>
                   <th className="px-3 py-3 text-right">Disk I/O</th>
                   <th className="px-3 py-3 text-right">Net</th>
-                  <th className="px-4 py-3 text-right">Aksi Aman</th>
+                  <th className="px-4 py-3 text-right">Safe Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-500/10">
@@ -521,7 +521,7 @@ export function ProcessesSubTab({
                           </span>
                           {proc.isProtected && (
                             <span
-                              title="Dilindungi oleh Protected System Denylist"
+                              title="Protected by Protected System Denylist"
                               className="inline-flex items-center gap-1 rounded-full border border-zinc-500/25 bg-zinc-500/10 px-2 py-0.5 text-[9px] font-bold text-zinc-500"
                             >
                               <Lock className="h-2.5 w-2.5" />
@@ -694,7 +694,7 @@ export function ProcessesSubTab({
                 }}
                 className="rounded-full bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700"
               >
-                Ya, Hentikan Proses
+                Yes, End Task
               </button>
             </div>
           </div>

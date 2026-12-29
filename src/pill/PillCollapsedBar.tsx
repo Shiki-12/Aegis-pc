@@ -1,4 +1,5 @@
-import { Bell, Server, ShieldCheck } from "lucide-react";
+import { Bell, Server } from "lucide-react";
+import { AegisLogo } from "../components/AegisLogo";
 import type { FleetAdminNotice, FleetRole, PillMetricSlot } from "../types/agent";
 
 interface PillCollapsedBarProps {
@@ -120,11 +121,9 @@ export function PillCollapsedBar({
       <div
         data-tauri-drag-region
         title="Drag Floating Pill"
-        className={`flex h-6 w-6 shrink-0 cursor-grab items-center justify-center rounded-full active:cursor-grabbing ${
-          isDark ? "bg-white/10 text-white" : "bg-[#141416] text-white"
-        }`}
+        className="flex h-6 w-6 shrink-0 cursor-grab items-center justify-center rounded-full active:cursor-grabbing"
       >
-        <ShieldCheck className="pointer-events-none h-3.5 w-3.5" />
+        <AegisLogo size={24} className="pointer-events-none rounded-full" paddingClassName="p-0.5" />
       </div>
 
       {/* Clickable Metrics Region */}

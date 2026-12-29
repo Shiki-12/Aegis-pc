@@ -1,0 +1,273 @@
+//! Authenticated Account Profile, Device Management & Cloud Sync endpoints.
+
+use crate::auth::authenticate_request;
+use crate::AppState;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+const MAX_SYNC_PAYLOAD_BYTES: usize = 512 * 1024;
+const FORBIDDEN_SYNC_KEYS: &[&str] = &[
+    "apikey",
+    "api_key",
+    "secret",
+    "clientsecret",
+    "client_secret",
+    "password",
+    "refreshtoken",
+    "refresh_token",
+    "accesstoken",
+    "access_token",
+];
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPutRequest {
+    #[serde(default = "default_empty_obj")]
+    pub preferences: Value,
+    #[serde(default)]
+    pub history: Vec<Value>,
+}
+
+fn default_empty_obj() -> Value {
+    json!({})
+}
+
+/// Recursively checks JSON objects and arrays to ensure clients never upload API keys or secrets.
+pub fn contains_forbidden_secret_key(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                let lower = k.to_ascii_lowercase();
+                if FORBIDDEN_SYNC_KEYS.iter().any(|&f| f == lower) {
+                    return Some(k.clone());
+                }
+                if let Some(hit) = contains_forbidden_secret_key(v) {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        Value::Array(items) => {
+            for item in items {
+                if let Some(hit) = contains_forbidden_secret_key(item) {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// `GET /v1/account/me`
+pub async fn get_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let claims = match authenticate_request(&headers, &state.config.jwt_secret) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+
+    let user = match state.db.get_user_by_id(&claims.sub) {
+        Ok(Some(u)) => u,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "Account not found." })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e })),
+            )
+                .into_response();
+        }
+    };
+
+    let subject_key = format!("user:{}", user.id);
+    let quota = state
+        .db
+        .compute_quota(&subject_key, state.config.free_daily_ai_limit)
+        .unwrap_or(crate::db::QuotaStatus {
+            tier: "verified".to_string(),
+            daily_limit: state.config.free_daily_ai_limit,
+            used_today: 0,
+            remaining_today: state.config.free_daily_ai_limit,
+        });
+    let devices = state.db.list_devices(&user.id).unwrap_or_default();
+    let sync_meta = state.db.get_sync_profile(&user.id).ok().flatten();
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "user": {
+                "id": user.id,
+                "email": user.email,
+                "name": user.name,
+                "picture": user.picture,
+                "planTier": user.plan_tier,
+                "emailVerified": user.email_verified,
+                "authProvider": user.auth_provider,
+                "createdAt": user.created_at,
+                "lastLoginAt": user.last_login_at,
+            },
+            "quota": quota,
+            "devices": devices,
+            "sync": {
+                "revision": sync_meta.as_ref().map(|s| s.revision).unwrap_or(0),
+                "updatedAt": sync_meta.as_ref().map(|s| s.updated_at.clone()),
+            }
+        })),
+    )
+        .into_response()
+}
+
+/// `GET /v1/account/sync`
+pub async fn get_sync(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let claims = match authenticate_request(&headers, &state.config.jwt_secret) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+
+    match state.db.get_sync_profile(&claims.sub) {
+        Ok(Some(profile)) => (StatusCode::OK, Json(profile)).into_response(),
+        Ok(None) => (
+            StatusCode::OK,
+            Json(json!({
+                "preferences": {},
+                "history": [],
+                "revision": 0,
+                "updatedAt": null,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// `PUT /v1/account/sync`
+pub async fn put_sync(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<SyncPutRequest>,
+) -> Response {
+    let claims = match authenticate_request(&headers, &state.config.jwt_secret) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+
+    let estimated_size = serde_json::to_vec(&payload.preferences)
+        .map(|v| v.len())
+        .unwrap_or(0)
+        + serde_json::to_vec(&payload.history)
+            .map(|v| v.len())
+            .unwrap_or(0);
+    if estimated_size > MAX_SYNC_PAYLOAD_BYTES {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "ok": false, "error": "Sync payload exceeds maximum size of 512 KB." })),
+        )
+            .into_response();
+    }
+
+    if let Some(bad_key) = contains_forbidden_secret_key(&payload.preferences) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": format!("Sensitive field '{bad_key}' is not allowed in cloud sync.") })),
+        )
+            .into_response();
+    }
+    for entry in &payload.history {
+        if let Some(bad_key) = contains_forbidden_secret_key(entry) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": format!("Sensitive field '{bad_key}' is not allowed in sync history.") })),
+            )
+                .into_response();
+        }
+    }
+
+    match state
+        .db
+        .upsert_sync_profile(&claims.sub, &payload.preferences, &payload.history)
+    {
+        Ok((revision, updated_at)) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "revision": revision,
+                "updatedAt": updated_at,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// `DELETE /v1/account/me` — Permanently deletes user account (cascades sync profiles & devices).
+pub async fn delete_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let claims = match authenticate_request(&headers, &state.config.jwt_secret) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+
+    match state.db.delete_user_by_id(&claims.sub) {
+        Ok(true) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true })),
+        )
+            .into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Account not found." })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// `DELETE /v1/account/devices/{device_id}`
+pub async fn delete_device(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+) -> Response {
+    let claims = match authenticate_request(&headers, &state.config.jwt_secret) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+
+    match state.db.delete_device(&claims.sub, device_id.trim()) {
+        Ok(true) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "deletedDeviceId": device_id })),
+        )
+            .into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Device not found." })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}

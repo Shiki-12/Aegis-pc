@@ -76,7 +76,7 @@ pub fn launch_elevated_instance() -> Result<(), String> {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    let exe_path = std::env::current_exe().map_err(|e| format!("Gagal membaca path executable: {e}"))?;
+    let exe_path = std::env::current_exe().map_err(|e| format!("Failed to read executable path: {e}"))?;
     let mut wide_path: Vec<u16> = exe_path.as_os_str().encode_wide().collect();
     wide_path.push(0);
 
@@ -100,7 +100,11 @@ pub fn launch_elevated_instance() -> Result<(), String> {
     };
 
     if (instance.0 as isize) <= 32 {
-        return Err("Elevasi Administrator dibatalkan atau ditolak oleh UAC.".to_string());
+        return Err(crate::i18n::tr(
+            "Administrator elevation was canceled or denied by UAC.",
+            "Elevasi Administrator dibatalkan atau ditolak oleh UAC.",
+        )
+        .to_string());
     }
 
     Ok(())
@@ -108,7 +112,7 @@ pub fn launch_elevated_instance() -> Result<(), String> {
 
 #[cfg(not(target_os = "windows"))]
 pub fn launch_elevated_instance() -> Result<(), String> {
-    Err("Elevasi UAC hanya didukung pada Windows.".to_string())
+    Err("UAC elevation is supported on Windows only.".to_string())
 }
 
 #[cfg(test)]

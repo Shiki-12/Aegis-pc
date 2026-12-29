@@ -1,0 +1,11 @@
+# Replace with your domain pointing to your AWS EC2 t3.micro public IP.
+# Caddy automatically provisions and renews Let's Encrypt HTTPS certificates.
+api.aegispc.web.id {
+    reverse_proxy 127.0.0.1:8787
+    encode gzip zstd
+    header {
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy strict-origin-when-cross-origin
+    }
+}

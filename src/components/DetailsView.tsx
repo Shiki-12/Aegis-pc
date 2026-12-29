@@ -3,6 +3,7 @@ import {
   Activity,
   Cpu,
   ListTree,
+  Monitor,
   Network,
   Pause,
   Play,
@@ -13,16 +14,19 @@ import {
 } from "lucide-react";
 import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
+import { agentBridge } from "../services/agentBridge";
 import type {
   DetailsSubTab,
   DiagnosticTriggerContext,
   GroupedProcessesSnapshot,
+  HardwareProfile,
   NetworkSnapshot,
   PerformanceSnapshot,
   ProcessesSnapshot,
   StartupServicesSnapshot,
   ThermalSnapshot,
 } from "../types/agent";
+import { AboutComputerSubTab } from "./details/AboutComputerSubTab";
 import { NetworkSubTab } from "./details/NetworkSubTab";
 import { PerformanceSubTab } from "./details/PerformanceSubTab";
 import { ProcessesSubTab } from "./details/ProcessesSubTab";
@@ -31,18 +35,17 @@ import { ThermalSubTab } from "./details/ThermalSubTab";
 
 interface DetailsViewProps {
   initialSubTab?: DetailsSubTab;
+  onSubTabChange?: (tab: DetailsSubTab) => void;
   onAnalyzeWithAI: (ctx: DiagnosticTriggerContext) => void;
+  onAskAiAboutPc?: (prompt: string) => void;
 }
 
-const SUB_TABS: Array<{ id: DetailsSubTab; label: string; icon: typeof Cpu }> = [
-  { id: "performance", label: "Performance", icon: Cpu },
-  { id: "processes", label: "Processes", icon: ListTree },
-  { id: "network", label: "Network", icon: Network },
-  { id: "startup", label: "Startup & Services", icon: Power },
-  { id: "thermal", label: "Thermal & Power", icon: Thermometer },
-];
-
-export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: DetailsViewProps) {
+export function DetailsView({
+  initialSubTab = "performance",
+  onSubTabChange,
+  onAnalyzeWithAI,
+  onAskAiAboutPc,
+}: DetailsViewProps) {
   const { t } = useI18n();
   const [subTab, setSubTab] = useState<DetailsSubTab>(initialSubTab);
   const [livePaused, setLivePaused] = useState(false);
@@ -55,6 +58,16 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
   const [network, setNetwork] = useState<NetworkSnapshot | null>(null);
   const [thermal, setThermal] = useState<ThermalSnapshot | null>(null);
   const [startupServices, setStartupServices] = useState<StartupServicesSnapshot | null>(null);
+  const [hardwareProfile, setHardwareProfile] = useState<HardwareProfile | null>(null);
+
+  const subTabs: Array<{ id: DetailsSubTab; label: string; icon: typeof Cpu }> = [
+    { id: "performance", label: t.details.tabPerformance, icon: Cpu },
+    { id: "processes", label: t.details.tabProcesses, icon: ListTree },
+    { id: "network", label: t.details.tabNetwork, icon: Network },
+    { id: "startup", label: t.details.tabStartup, icon: Power },
+    { id: "thermal", label: t.details.tabThermal, icon: Thermometer },
+    { id: "about", label: t.details.tabAbout, icon: Monitor },
+  ];
 
   useEffect(() => {
     setSubTab(initialSubTab);
@@ -79,6 +92,11 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
           setThermal(await aegisBridge.getDetailsThermal(force));
         } else if (subTab === "startup") {
           setStartupServices(await aegisBridge.getDetailsStartupServices(force));
+        } else if (subTab === "about") {
+          const prof = force
+            ? await agentBridge.refreshHardwareProfile()
+            : await agentBridge.getHardwareProfile();
+          setHardwareProfile(prof);
         }
       } catch (err) {
         setFeedback({
@@ -107,7 +125,7 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
     };
     void load();
 
-    if (livePaused || subTab === "startup") {
+    if (livePaused || subTab === "startup" || subTab === "about") {
       return () => {
         cancelled = true;
       };
@@ -127,7 +145,7 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
   const handleOpenLocation = async (pid: number) => {
     try {
       const path = await aegisBridge.openProcessLocation(pid);
-      setFeedback({ kind: "ok", message: `Membuka lokasi: ${path}` });
+      setFeedback({ kind: "ok", message: `Opened location: ${path}` });
     } catch (err) {
       setFeedback({ kind: "err", message: String(err) });
     }
@@ -218,7 +236,7 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
         </div>
 
         <div className="flex items-center gap-2">
-          {subTab !== "startup" && (
+          {subTab !== "startup" && subTab !== "about" && (
             <button
               type="button"
               onClick={() => setLivePaused((p) => !p)}
@@ -245,14 +263,17 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
         className="aegis-card flex flex-wrap gap-1.5 rounded-[20px] p-1.5"
         aria-label="Details Monitor Sub-tabs"
       >
-        {SUB_TABS.map((tab) => {
+        {subTabs.map((tab) => {
           const Icon = tab.icon;
           const active = subTab === tab.id;
           return (
             <button
               key={tab.id}
               type="button"
-              onClick={() => setSubTab(tab.id)}
+              onClick={() => {
+                setSubTab(tab.id);
+                onSubTabChange?.(tab.id);
+              }}
               className={`inline-flex items-center gap-2 rounded-2xl px-3.5 py-2 text-xs font-semibold transition ${
                 active
                   ? "bg-[#141416] text-white shadow-xs"
@@ -319,6 +340,15 @@ export function DetailsView({ initialSubTab = "performance", onAnalyzeWithAI }: 
           data={thermal}
           onRestartAsAdmin={() => void aegisBridge.restartAsAdmin()}
           onAnalyzeWithAI={onAnalyzeWithAI}
+        />
+      )}
+      {subTab === "about" && (
+        <AboutComputerSubTab
+          profile={hardwareProfile}
+          refreshing={loading}
+          onRefresh={() => void fetchActiveSubTab(true)}
+          onRestartAsAdmin={() => void aegisBridge.restartAsAdmin()}
+          onAskAiAboutPc={(prompt) => onAskAiAboutPc?.(prompt)}
         />
       )}
     </div>

@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import type {
+  AccountStatus,
   ActionPlan,
   AegisStoreSnapshot,
   AppearanceSettings,
@@ -14,7 +15,10 @@ import type {
   AutoStartStatus,
   CacheTargetItem,
   CleanCacheResult,
+  CloudDeviceInfo,
+  CloudQuotaInfo,
   CrashLogEntry,
+  EmailAuthStepResponse,
   DaemonSettings,
   DbAuditLog,
   DbRollbackSession,
@@ -164,69 +168,69 @@ const SCENARIO_BLUEPRINTS: Record<SimulationScenarioId, ScenarioBlueprint> = {
     tier1Steps: [
       {
         phase: "Event Viewer Scan",
-        thought: "Membaca log Application 24 jam terakhir untuk menangkap kode crash terbaru.",
+        thought: "Reading the last 24 hours of Application logs to capture the latest crash code.",
         toolName: "read_windows_event_logs",
         toolArgsSummary: "hours=24, level='Error'",
         toolOutputSummary:
-          "Event ID 1000: figma.exe fault code 0xc0000005 di modul gpu_render.dll (C:\\Users\\<USER>\\AppData\\Local\\Figma)",
+          "Event ID 1000: figma.exe fault code 0xc0000005 in gpu_render.dll (C:\\Users\\<USER>\\AppData\\Local\\Figma)",
         durationMs: 142,
       },
       {
         phase: "Driver & PnP Health",
-        thought: "Memeriksa status perangkat grafis dan versi driver untuk korelasi konflik akselerasi GPU.",
+        thought: "Checking graphics device status and driver version for GPU acceleration conflicts.",
         toolName: "check_driver_health",
         toolArgsSummary: "none",
         toolOutputSummary:
-          "Display Adapter WDDM driver versi lama terdeteksi + 1 shader cache korup.",
+          "Outdated WDDM Display Adapter driver detected + 1 corrupted shader cache.",
         durationMs: 215,
       },
       {
         phase: "Winget Package Check",
-        thought: "Mengecek pembaruan stabilitas resmi untuk Figma melalui winget (read-only).",
+        thought: "Checking official stability updates for Figma via winget (read-only).",
         toolName: "check_winget_packages",
         toolArgsSummary: "query='Figma'",
-        toolOutputSummary: "Figma.Figma 124.2.1 -> update stabil tersedia: 124.5.4.",
+        toolOutputSummary: "Figma.Figma 124.2.1 -> stable update available: 124.5.4.",
         durationMs: 318,
       },
     ],
     plainSummary:
-      "Aplikasi desain Anda baru saja tertutup mendadak karena error memori grafis (0xc0000005) yang dipicu cache shader korup dan versi aplikasi yang tertinggal.",
+      "Your design app closed unexpectedly due to a graphics memory error (0xc0000005) triggered by a corrupted shader cache and an outdated app version.",
     rootCause:
-      "Log Event ID 1000 di C:\\Users\\<USER>\\AppData\\Local\\Figma mencatat konflik pada modul render GPU saat sisa cache mencapai 1.8 GB serta versi Figma.Figma tertinggal 3 rilis minor.",
-    totalEstimatedSavings: "Stabilitas UI +100% & bebas ruang +1.8 GB",
+      "Event ID 1000 in C:\\Users\\<USER>\\AppData\\Local\\Figma logged a GPU rendering module conflict while cached shaders reached 1.8 GB and Figma.Figma trailed by 3 minor releases.",
+    totalEstimatedSavings: "UI stability restored & +1.8 GB freed",
     items: [
       {
         id: "crash-clean-shader",
-        title: "Bersihkan Shader & GPU Cache Figma yang Korup",
+        title: "Clear Corrupted Figma Shader & GPU Cache",
         whyRecommended:
-          "Menghapus cache render lama di folder AppData lokal agar Figma membangun ulang shader bersih tanpa crash 0xc0000005.",
+          "Removes stale render caches in local AppData so Figma rebuilds clean shaders without crashing on 0xc0000005.",
         riskLevel: "LOW",
-        estimatedImpact: "Bebas ruang +1.8 GB & hilangkan shader korup",
+        estimatedImpact: "Reclaim +1.8 GB & remove corrupted shaders",
         reversible: false,
-        reversibilityLabel: "Permanen (Hapus Cache Aman)",
+        reversibilityLabel: "Permanent (Safe Cache Cleanup)",
         toolName: "clean_temp_cache",
         toolArgs: { targets: ["%LOCALAPPDATA%\\Figma\\GPUCache", "%TEMP%\\figma-crash-dumps"] },
       },
       {
         id: "crash-winget-upgrade",
-        title: "Perbarui Paket Figma ke Versi Stabil Terbaru (winget)",
+        title: "Update Figma to Latest Stable Version (winget)",
         whyRecommended:
-          "Memasang patch stabilitas resmi v124.5.4 melalui Windows Package Manager dengan proteksi Restore Point.",
+          "Installs the official v124.5.4 stability patch through Windows Package Manager with Restore Point protection.",
         riskLevel: "HIGH",
-        estimatedImpact: "Perbaikan bug crash WDDM resmi",
+        estimatedImpact: "Official WDDM crash fix",
         reversible: true,
-        reversibilityLabel: "Dapat di-Rollback (Restore Point)",
+        reversibilityLabel: "Reversible (Restore Point)",
         toolName: "winget_install_or_upgrade",
         toolArgs: { package_id: "Figma.Figma", target_version: "124.5.4" },
       },
       {
         id: "crash-power-profile",
-        title: "Atur Power Profile ke HighPerf Sementara untuk Beban Desain",
-        whyRecommended: "Mencegah throttling GPU mendadak saat rendering canvas berat.",
+        title: "Switch Power Profile to High Performance for Heavy Design",
+        whyRecommended: "Prevents sudden GPU throttling during heavy canvas rendering.",
         riskLevel: "LOW",
-        estimatedImpact: "Responsivitas canvas lebih konsisten",
+        estimatedImpact: "More consistent canvas responsiveness",
         reversible: true,
-        reversibilityLabel: "Dapat di-Rollback (GUID Power Plan)",
+        reversibilityLabel: "Reversible (Power Plan GUID)",
         toolName: "set_power_profile",
         toolArgs: { mode: "HighPerf" },
       },
@@ -236,7 +240,7 @@ const SCENARIO_BLUEPRINTS: Record<SimulationScenarioId, ScenarioBlueprint> = {
   ram_bottleneck_bloat: {
     id: "ram_bottleneck_bloat",
     label: "RAM Bottleneck & Startup Bloat",
-    triggerTitle: "RAM Bottleneck 89% (> 30 dtk) & Startup Bloat Terdeteksi",
+    triggerTitle: "RAM Bottleneck 89% (> 30s) & Startup Bloat Detected",
     anomalyMetrics: {
       cpuPercent: 72,
       ramUsedGb: 14.2,
@@ -246,70 +250,70 @@ const SCENARIO_BLUEPRINTS: Record<SimulationScenarioId, ScenarioBlueprint> = {
     tier1Steps: [
       {
         phase: "System Telemetry Probe",
-        thought: "Mengukur konsumsi RAM, CPU, dan ruang kosong drive sistem C: secara akurat.",
+        thought: "Measuring RAM, CPU, and free space on system drive C: accurately.",
         toolName: "get_system_telemetry",
         toolArgsSummary: "none",
-        toolOutputSummary: "RAM 14.2 / 16.0 GB (89%) bertahan > 30 detik; CPU 72%.",
+        toolOutputSummary: "RAM 14.2 / 16.0 GB (89%) sustained > 30s; CPU 72%.",
         durationMs: 48,
       },
       {
         phase: "Top Process Inspection",
-        thought: "Mengidentifikasi proses non-esensial penguras memori sambil melewati Protected System Denylist.",
+        thought: "Identifying non-essential memory-heavy processes while skipping Protected System Denylist.",
         toolName: "list_top_processes",
         toolArgsSummary: "limit=8",
         toolOutputSummary:
-          "Spotify.exe (1.1 GB), Discord.exe (1.3 GB), OneDriveUpdater.exe (0.7 GB). System/csrss/lsass dilewati.",
+          "Spotify.exe (1.1 GB), Discord.exe (1.3 GB), OneDriveUpdater.exe (0.7 GB). System/csrss/lsass skipped.",
         durationMs: 74,
       },
       {
         phase: "Startup & Cache Audit",
-        thought: "Mengaudit HKCU Run entries dan memindai ukuran folder temporary aman.",
+        thought: "Auditing HKCU Run entries and scanning safe temporary folder sizes.",
         toolName: "audit_startup_items",
         toolArgsSummary: "none",
         toolOutputSummary:
-          "6 aplikasi auto-start aktif (3 berdampak tinggi) + 3.4 GB file temporary aman di C:\\Users\\<USER>\\AppData\\Local\\Temp.",
+          "6 active auto-start apps (3 high impact) + 3.4 GB safe temp files in C:\\Users\\<USER>\\AppData\\Local\\Temp.",
         durationMs: 129,
       },
     ],
     plainSummary:
-      "Laptop melambat tajam karena memori RAM terpakai 89% oleh aplikasi latar belakang yang otomatis menyala saat booting, ditambah penumpukan 3.4 GB berkas sementara.",
+      "Your PC is slowing down because 89% of RAM is occupied by background apps that launch at boot, alongside 3.4 GB of accumulated temporary files.",
     rootCause:
-      "Tiga aplikasi non-esensial (Spotify, Discord, Background Updater) menahan 3.1 GB RAM sejak startup dan %TEMP% di C:\\Users\\<USER>\\AppData\\Local\\Temp membengkak hingga 3.4 GB.",
-    totalEstimatedSavings: "Estimasi bebas RAM: +3.1 GB | Disk: +3.4 GB",
+      "Three non-essential apps (Spotify, Discord, Background Updater) are holding 3.1 GB of RAM since startup and %TEMP% in C:\\Users\\<USER>\\AppData\\Local\\Temp grew to 3.4 GB.",
+    totalEstimatedSavings: "Est. RAM freed: +3.1 GB | Disk: +3.4 GB",
     items: [
       {
         id: "ram-clean-temp",
-        title: "Bersihkan 3.4 GB Cache & File Temporary Aman",
+        title: "Clean 3.4 GB of Safe Cache & Temporary Files",
         whyRecommended:
-          "Membebaskan ruang disk C: dan mempercepat indexing Windows tanpa menyentuh dokumen pribadi.",
+          "Frees disk space on drive C: and speeds up Windows indexing without touching personal documents.",
         riskLevel: "LOW",
-        estimatedImpact: "Estimasi ruang kosong: +3.4 GB",
+        estimatedImpact: "Est. space freed: +3.4 GB",
         reversible: false,
-        reversibilityLabel: "Permanen (Hapus Temp Aman)",
+        reversibilityLabel: "Permanent (Safe Temp Cleanup)",
         toolName: "clean_temp_cache",
         toolArgs: { targets: ["%TEMP%", "%LOCALAPPDATA%\\Temp\\AegisSafe"] },
       },
       {
         id: "ram-terminate-bloat",
-        title: "Hentikan Proses Latar Non-Sistem (Spotify & Updater)",
+        title: "Stop Non-System Background Processes (Spotify & Updater)",
         whyRecommended:
-          "Langsung membebaskan RAM yang terkunci di latar belakang; proses vital Windows dilindungi denylist.",
+          "Immediately frees RAM held in the background; critical Windows processes remain protected by the denylist.",
         riskLevel: "MEDIUM",
-        estimatedImpact: "Estimasi bebas RAM: +1.8 GB",
+        estimatedImpact: "Est. RAM freed: +1.8 GB",
         reversible: true,
-        reversibilityLabel: "Dapat di-Rollback (Simpan Path Eksekusi)",
+        reversibilityLabel: "Reversible (Save Executable Path)",
         toolName: "terminate_user_process",
         toolArgs: { pid: 18420, name: "Spotify.exe", secondary: "OneDriveUpdater.exe" },
       },
       {
         id: "ram-disable-startup",
-        title: "Matikan Auto-Start untuk Spotify & Discord",
+        title: "Disable Auto-Start for Spotify & Discord",
         whyRecommended:
-          "Mengurangi beban RAM saat Windows pertama kali dinyalakan; tetap bisa dibuka manual kapan saja.",
+          "Reduces RAM pressure when Windows boots; you can still open both apps manually anytime.",
         riskLevel: "MEDIUM",
-        estimatedImpact: "Estimasi bebas RAM boot: +1.3 GB",
+        estimatedImpact: "Est. boot RAM saved: +1.3 GB",
         reversible: true,
-        reversibilityLabel: "Dapat di-Rollback (Snapshot Registry HKCU)",
+        reversibilityLabel: "Reversible (HKCU Registry Snapshot)",
         toolName: "disable_startup_item",
         toolArgs: { item_id: "HKCU\\Run\\Spotify;HKCU\\Run\\Discord" },
       },
@@ -319,7 +323,7 @@ const SCENARIO_BLUEPRINTS: Record<SimulationScenarioId, ScenarioBlueprint> = {
   outdated_driver_winget: {
     id: "outdated_driver_winget",
     label: "Outdated App & Driver Anomaly",
-    triggerTitle: "Anomali Perangkat WMI & Paket Aplikasi Usang (Winget)",
+    triggerTitle: "WMI Device Anomaly & Outdated App Packages (Winget)",
     anomalyMetrics: {
       cpuPercent: 51,
       ramUsedGb: 10.6,
@@ -329,58 +333,58 @@ const SCENARIO_BLUEPRINTS: Record<SimulationScenarioId, ScenarioBlueprint> = {
     tier1Steps: [
       {
         phase: "WMI Device Audit",
-        thought: "Mengecek ConfigManagerErrorCode != 0 pada perangkat PnP dan status driver.",
+        thought: "Checking ConfigManagerErrorCode != 0 on PnP devices and driver status.",
         toolName: "check_driver_health",
         toolArgsSummary: "none",
         toolOutputSummary:
-          "1 adaptor jaringan melaporkan timeout DNS berulang; driver audio/chipset valid.",
+          "1 network adapter reported repeated DNS timeouts; audio/chipset drivers healthy.",
         durationMs: 264,
       },
       {
         phase: "Winget Upgrade Scan",
-        thought: "Memeriksa daftar aplikasi produktivitas yang memiliki pembaruan keamanan/stabilitas.",
+        thought: "Checking productivity apps with available security or stability updates.",
         toolName: "check_winget_packages",
         toolArgsSummary: "query='upgrade-available'",
         toolOutputSummary:
-          "2 paket butuh perbaikan/pembaruan: Microsoft.VCRedist.2015+.x64 & Mozilla.Firefox.",
+          "2 packages need repair/update: Microsoft.VCRedist.2015+.x64 & Mozilla.Firefox.",
         durationMs: 390,
       },
       {
         phase: "Event Log Correlation",
-        thought: "Memverifikasi apakah error jaringan tercatat di Windows System Event Log.",
+        thought: "Verifying whether network errors were logged in the Windows System Event Log.",
         toolName: "read_windows_event_logs",
         toolArgsSummary: "hours=12, level='Error'",
-        toolOutputSummary: "Ditemukan 4 event DNS Client Timeout (ID 1014) di log System.",
+        toolOutputSummary: "Found 4 DNS Client Timeout events (ID 1014) in System log.",
         durationMs: 112,
       },
     ],
     plainSummary:
-      "Koneksi rapat daring sempat tersendat akibat cache DNS bermasalah dan dua komponen runtime aplikasi berada pada versi usang.",
+      "Video calls stuttered briefly due to a stale DNS cache and two outdated application runtime components.",
     rootCause:
-      "Windows Event Log mencatat 4 kali DNS Timeout (Event ID 1014) sementara pemeriksaan winget menemukan runtime C++ dan browser perlu perbaikan/pembaruan.",
-    totalEstimatedSavings: "Perbaikan stabilitas jaringan & 2 paket aplikasi",
+      "Windows Event Log recorded 4 DNS Timeouts (Event ID 1014) while winget detected C++ runtime and browser packages needing repair/update.",
+    totalEstimatedSavings: "Network stability restored & 2 packages fixed",
     items: [
       {
         id: "drv-flush-dns",
-        title: "Segarkan Cache Jaringan & DNS Resolver Windows",
+        title: "Flush Windows Network & DNS Resolver Cache",
         whyRecommended:
-          "Menghapus entri resolusi DNS yang macet tanpa mengubah pengaturan Wi-Fi atau VPN Anda.",
+          "Clears stuck DNS entries without changing your Wi-Fi or VPN configuration.",
         riskLevel: "LOW",
-        estimatedImpact: "Pulihkan resolusi DNS (< 1 detik)",
+        estimatedImpact: "Restores DNS resolution (< 1 second)",
         reversible: true,
-        reversibilityLabel: "Otomatis Pulih oleh Windows",
+        reversibilityLabel: "Auto-Rebuilt by Windows",
         toolName: "flush_network_and_dns",
         toolArgs: {},
       },
       {
         id: "drv-repair-vcredist",
-        title: "Perbaiki Runtime Visual C++ Redistributable (winget)",
+        title: "Repair Visual C++ Redistributable Runtime (winget)",
         whyRecommended:
-          "Menghilangkan error DLL hilang saat membuka aplikasi editing dan rapat video.",
+          "Fixes missing DLL errors when launching editing apps and video conferencing tools.",
         riskLevel: "HIGH",
-        estimatedImpact: "Integritas runtime aplikasi pulih",
+        estimatedImpact: "Application runtime integrity restored",
         reversible: true,
-        reversibilityLabel: "Dapat di-Rollback (Restore Point)",
+        reversibilityLabel: "Reversible (Restore Point)",
         toolName: "winget_repair_package",
         toolArgs: { package_id: "Microsoft.VCRedist.2015+.x64" },
       },
@@ -416,7 +420,7 @@ function loadAppearance(): AppearanceSettings {
     material: "acrylic",
     opacity: 68,
     contrast: "balanced",
-    glassTheme: "light",
+    glassTheme: "dark",
     reduceMotion: false,
     supportsNativeMica: false,
   };
@@ -432,7 +436,7 @@ function loadAppearance(): AppearanceSettings {
         typeof parsed.opacity === "number" ? Math.min(95, Math.max(15, parsed.opacity)) : 68,
       contrast:
         parsed.contrast === "soft" || parsed.contrast === "high" ? parsed.contrast : "balanced",
-      glassTheme: parsed.glassTheme === "dark" ? "dark" : "light",
+      glassTheme: parsed.glassTheme === "light" ? "light" : "dark",
       reduceMotion: Boolean(parsed.reduceMotion),
       supportsNativeMica: Boolean(parsed.supportsNativeMica),
     };
@@ -575,7 +579,7 @@ class AegisBridgeService {
       cacheScore: 78,
       reclaimableGb: 1.9,
       healthScore: 92,
-      lastScannedAt: "Baru saja",
+      lastScannedAt: "Just now",
     },
     activePlan: null,
     traceEvents: [
@@ -584,16 +588,16 @@ class AegisBridgeService {
         timestamp: nowTimeStr(),
         phase: "Daemon Init",
         state: "MONITORING",
-        thought: "Background daemon aktif memantau CPU, RAM, Disk C:, dan Event Viewer.",
+        thought: "Background daemon actively monitoring CPU, RAM, Drive C:, and Event Viewer.",
         status: "INFO",
       },
     ],
     rollbackHistory: [
       {
         id: "sess-seed-1",
-        executedAt: "Hari ini, 10:15 WIB",
-        triggerTitle: "Pembersihan Cache Browser & Startup Discord",
-        summaryBeforeAfter: "RAM 78% -> 58% | Disk +2.1 GB bebas",
+        executedAt: "Today, 10:15",
+        triggerTitle: "Browser Cache & Discord Startup Cleanup",
+        summaryBeforeAfter: "RAM 78% -> 58% | Disk +2.1 GB freed",
         savedRamGb: 2.3,
         savedDiskGb: 2.1,
         actionsCount: 2,
@@ -603,9 +607,9 @@ class AegisBridgeService {
       },
       {
         id: "sess-seed-2",
-        executedAt: "Kemarin, 19:40 WIB",
-        triggerTitle: "DNS Flush & Profil Daya Balanced",
-        summaryBeforeAfter: "Latensi DNS pulih | Power Plan -> Balanced",
+        executedAt: "Yesterday, 19:40",
+        triggerTitle: "DNS Flush & Balanced Power Plan",
+        summaryBeforeAfter: "DNS latency restored | Power Plan -> Balanced",
         savedRamGb: 0.4,
         savedDiskGb: 0.0,
         actionsCount: 2,
@@ -883,7 +887,7 @@ class AegisBridgeService {
   async restartAsAdmin(): Promise<void> {
     if (!this.state.isTauriRuntime) {
       this.state.statusBanner =
-        "Elevasi Administrator UAC hanya tersedia saat aplikasi dijalankan di desktop Windows.";
+        "UAC Administrator elevation is only available in the Windows desktop app.";
       this.emit();
       return;
     }
@@ -891,7 +895,7 @@ class AegisBridgeService {
     try {
       await invoke("restart_as_admin");
     } catch (err) {
-      this.state.statusBanner = typeof err === "string" ? err : "Gagal meminta elevasi Administrator.";
+      this.state.statusBanner = typeof err === "string" ? err : "Failed to request Administrator elevation.";
       this.emit();
     }
   }
@@ -913,7 +917,7 @@ class AegisBridgeService {
       await invoke("close_to_tray");
     } else {
       this.state.statusBanner =
-        "Mode Preview: di desktop Windows, tombol ini menutup WebView ke System Tray untuk hemat RAM.";
+        "Preview Mode: on Windows desktop, this closes WebView to the System Tray to save RAM.";
       this.emit();
     }
   }
@@ -933,8 +937,8 @@ class AegisBridgeService {
       phase: "Simulation Mode",
       state: this.state.agentState,
       thought: enabled
-        ? "Judge Simulation Mode diaktifkan (skenario demo aman tanpa mutasi OS produksi)."
-        : "Judge Simulation Mode dimatikan; kembali menampilkan telemetri Windows nyata.",
+        ? "Judge Simulation Mode enabled (safe demo scenario with no OS mutations)."
+        : "Judge Simulation Mode disabled; returning to live Windows telemetry.",
       status: "INFO",
     });
     this.emit();
@@ -950,8 +954,8 @@ class AegisBridgeService {
       phase: "Network State",
       state: this.state.agentState,
       thought: offline
-        ? "Offline — AI Analysis Paused. Pemantauan & rollback lokal tetap beroperasi normal."
-        : "Koneksi pulih — analisis AI kembali siap.",
+        ? "Offline — AI Analysis Paused. Local monitoring and rollback remain active."
+        : "Connection restored — AI analysis is ready.",
       status: offline ? "WARNING" : "SUCCESS",
     });
     this.emit();
@@ -987,7 +991,7 @@ class AegisBridgeService {
     this.pushTrace({
       phase: "Quick Hygiene Scan",
       state: this.state.agentState,
-      thought: "Pemindaian cepat Tier-1 selesai tanpa mutasi sistem.",
+      thought: "Quick Tier-1 scan completed with no system changes.",
       toolName: "scan_reclaimable_cache",
       toolTier: "TIER_1",
       toolArgsSummary: "none",
@@ -1001,11 +1005,11 @@ class AegisBridgeService {
   async triggerScenario(scenarioId: SimulationScenarioId): Promise<void> {
     if (this.state.offlineMode) {
       this.state.statusBanner =
-        "Offline — Analisis AI dijeda. Matikan Simulate Offline Mode di Settings untuk melanjutkan.";
+        "Offline — AI analysis paused. Disable Simulate Offline Mode in Settings to continue.";
       this.pushTrace({
         phase: "Offline Guard",
         state: this.state.agentState,
-        thought: "Analisis AI dibatalkan karena status Offline — AI Analysis Paused.",
+        thought: "AI analysis canceled because Offline Mode is active.",
         status: "WARNING",
       });
       this.emit();
@@ -1048,7 +1052,7 @@ class AegisBridgeService {
     this.pushTrace({
       phase: "2. TRIGGER",
       state: "TRIGGERED",
-      thought: `Anomali terdeteksi: ${blueprint.triggerTitle}`,
+      thought: `Anomaly detected: ${blueprint.triggerTitle}`,
       status: "WARNING",
     });
     this.emit();
@@ -1060,7 +1064,7 @@ class AegisBridgeService {
     this.pushTrace({
       phase: "3. INVESTIGATE",
       state: "DIAGNOSING",
-      thought: "Memecah investigasi menjadi sub-tugas Tier-1 Read-Only secara otonom.",
+      thought: "Splitting investigation into autonomous read-only Tier-1 sub-tasks.",
       status: "RUNNING",
     });
     this.emit();
@@ -1090,7 +1094,7 @@ class AegisBridgeService {
       phase: "4. SYNTHESIZE",
       state: "PLANNING",
       thought:
-        "Mengorelasikan hasil tool -> menerjemahkan ke Bahasa Awam -> menyusun JSON Action Plan via Xkiro.",
+        "Correlating tool evidence -> translating to plain language -> building JSON Action Plan.",
       status: "RUNNING",
     });
     this.emit();
@@ -1120,7 +1124,7 @@ class AegisBridgeService {
       phase: "5. HITL GATE",
       state: "AWAITING_HUMAN_APPROVAL",
       thought:
-        "BERHENTI TOTAL: Menunggu persetujuan manusia. Tidak ada Tier-2 tool yang berjalan tanpa approval_token.",
+        "HARD STOP: Awaiting human approval. No Tier-2 tool executes without an approval_token.",
       status: "GATE",
     });
     this.emit();
@@ -1147,7 +1151,7 @@ class AegisBridgeService {
     this.pushTrace({
       phase: "HITL Rejected",
       state: "MONITORING",
-      thought: "Pengguna menolak Action Plan. Tidak ada mutasi sistem yang dijalankan.",
+      thought: "User rejected the Action Plan. No system mutations were executed.",
       status: "WARNING",
     });
     this.state.activePlan = null;
@@ -1187,7 +1191,7 @@ class AegisBridgeService {
     this.pushTrace({
       phase: "6a. SNAPSHOTTING",
       state: "SNAPSHOTTING",
-      thought: `Approval token '${approvalToken}' diterbitkan. Menyimpan snapshot '${snapshotId}' ke SQLite lokal.`,
+      thought: `Approval token '${approvalToken}' issued. Saving snapshot '${snapshotId}' to local SQLite.`,
       status: "INFO",
     });
     this.emit();
@@ -1218,7 +1222,7 @@ class AegisBridgeService {
       this.pushTrace({
         phase: "6b. EXECUTING",
         state: "EXECUTING",
-        thought: `Menjalankan Tier-2 tool tervalidasi dengan token '${approvalToken}'.`,
+        thought: `Executing validated Tier-2 tool with token '${approvalToken}'.`,
         toolName: item.toolName,
         toolTier: "TIER_2",
         toolArgsSummary: JSON.stringify(item.toolArgs),
@@ -1250,7 +1254,7 @@ class AegisBridgeService {
     this.pushTrace({
       phase: "6c. VERIFYING",
       state: "VERIFYING",
-      thought: "Memanggil ulang Tier-1 telemetry untuk memverifikasi kondisi Before vs After.",
+      thought: "Re-running Tier-1 telemetry to verify Before vs After results.",
       toolName: "get_system_telemetry",
       toolTier: "TIER_1",
       toolArgsSummary: "none",
@@ -1294,7 +1298,7 @@ class AegisBridgeService {
       healthBefore,
       healthAfter,
       verificationNote:
-        "Verifikasi pasca-eksekusi lulus. Tidak ada error baru pada Windows Event Log.",
+        "Post-execution verification passed. No new errors found in Windows Event Log.",
     };
 
     this.state.activePlan = {
@@ -1305,9 +1309,9 @@ class AegisBridgeService {
     const hasReversible = selectedItems.some((item) => item.reversible);
     const session: RollbackSession = {
       id: `sess-${Date.now().toString(36)}`,
-      executedAt: `Hari ini, ${nowTimeStr()}`,
+      executedAt: `Today, ${nowTimeStr()}`,
       triggerTitle: plan.triggerTitle,
-      summaryBeforeAfter: `RAM ${ramBeforePercent}% -> ${ramAfterPercent}% | Disk +${diskSavedGb} GB | Skor ${healthBefore} -> ${healthAfter}`,
+      summaryBeforeAfter: `RAM ${ramBeforePercent}% -> ${ramAfterPercent}% | Disk +${diskSavedGb} GB | Score ${healthBefore} -> ${healthAfter}`,
       savedRamGb: ramSavedGb,
       savedDiskGb: diskSavedGb,
       actionsCount: selectedItems.length,
@@ -1321,7 +1325,7 @@ class AegisBridgeService {
     this.pushTrace({
       phase: "6d. COMPLETED",
       state: "COMPLETED",
-      thought: `Pemulihan selesai & dicatat ke audit log. Snapshot '${snapshotId}' tersedia untuk one-click rollback.`,
+      thought: `Recovery completed & logged to audit history. Snapshot '${snapshotId}' is ready for one-click rollback.`,
       status: "SUCCESS",
     });
     this.emit();
@@ -1350,7 +1354,7 @@ class AegisBridgeService {
     this.pushTrace({
       phase: "ROLLBACK",
       state: "ROLLED_BACK",
-      thought: `Snapshot '${target.snapshotId}' dipulihkan. Konfigurasi kembali ke kondisi awal.`,
+      thought: `Snapshot '${target.snapshotId}' restored. Configuration reverted to previous state.`,
       status: "ROLLED_BACK",
     });
     this.emit();
@@ -1544,7 +1548,7 @@ class AegisBridgeService {
     if (this.state.isTauriRuntime) {
       return await invoke<string>("open_process_location", { pid });
     }
-    return "Mode Preview: explorer.exe /select hanya tersedia di desktop Windows.";
+    return "Preview Mode: explorer.exe /select is only available on Windows desktop.";
   }
 
   async terminateProcessSafe(pid: number, name: string): Promise<string> {
@@ -1572,7 +1576,7 @@ class AegisBridgeService {
     if (this.state.isTauriRuntime) {
       return await invoke<string>("toggle_startup_app", { id, enabled });
     }
-    return `Mode Preview: Startup '${id}' disimulasikan ${enabled ? "diaktifkan" : "dinonaktifkan"}.`;
+    return `Preview Mode: Startup '${id}' simulated as ${enabled ? "enabled" : "disabled"}.`;
   }
 
   async controlWindowsService(
@@ -1582,7 +1586,7 @@ class AegisBridgeService {
     if (this.state.isTauriRuntime) {
       return await invoke<string>("control_windows_service", { serviceName, action });
     }
-    return `Mode Preview: Layanan '${serviceName}' disimulasikan ${action}.`;
+    return `Preview Mode: Service '${serviceName}' simulated ${action}.`;
   }
 
   async getAppNetworkLeaderboard(): Promise<AppNetworkLeaderboard> {
@@ -1611,7 +1615,7 @@ class AegisBridgeService {
       this.pushTrace({
         phase: "Focus Boost",
         state: this.state.agentState,
-        thought: `Safe RAM Trim selesai pada ${result.trimmedProcesses} proses pengguna (+${result.freedMb.toFixed(0)} MB bebas).`,
+        thought: `Safe RAM Trim completed across ${result.trimmedProcesses} user processes (+${result.freedMb.toFixed(0)} MB freed).`,
         status: "SUCCESS",
       });
       this.emit();
@@ -1621,7 +1625,7 @@ class AegisBridgeService {
     this.pushTrace({
       phase: "Focus Boost (Preview)",
       state: this.state.agentState,
-      thought: `Mode Preview: simulasi RAM trim membebaskan +${result.freedMb.toFixed(0)} MB.`,
+      thought: `Preview Mode: simulated RAM trim freed +${result.freedMb.toFixed(0)} MB.`,
       status: "SUCCESS",
     });
     this.emit();
@@ -1716,9 +1720,9 @@ class AegisBridgeService {
             ? err.message
             : typeof err === "string"
               ? err
-              : "Gagal membuka Floating Pill.";
+              : "Failed to open Floating Pill.";
         console.error("[AegisBridge] toggleFloatingPill failed:", err);
-        this.reportBanner(`Floating Pill gagal dibuka: ${message}`);
+        this.reportBanner(`Floating Pill failed to open: ${message}`);
         throw err;
       }
     }
@@ -1752,7 +1756,7 @@ class AegisBridgeService {
             ? err.message
             : typeof err === "string"
               ? err
-              : "Gagal menyimpan pengaturan Floating Pill.";
+              : "Failed to save Floating Pill settings.";
         console.error("[AegisBridge] updatePillConfig failed:", err);
         this.reportBanner(`Floating Pill config error: ${message}`);
         throw err;
@@ -1768,7 +1772,7 @@ class AegisBridgeService {
   async analyzeSystemDiagnostic(ctx: DiagnosticTriggerContext): Promise<void> {
     if (this.state.offlineMode) {
       this.state.statusBanner =
-        "Offline — Analisis AI dijeda. Matikan Simulate Offline Mode di Settings untuk melanjutkan.";
+        "Offline — AI analysis paused. Disable Simulate Offline Mode in Settings to continue.";
       this.emit();
       return;
     }
@@ -1780,7 +1784,7 @@ class AegisBridgeService {
     this.pushTrace({
       phase: "2. TRIGGER (Details)",
       state: "TRIGGERED",
-      thought: `Analisis dipicu dari System Monitor (${ctx.sourceTab}): ${ctx.title}`,
+      thought: `Analysis triggered from System Monitor (${ctx.sourceTab}): ${ctx.title}`,
       status: "WARNING",
     });
     this.emit();
@@ -1792,7 +1796,7 @@ class AegisBridgeService {
     this.pushTrace({
       phase: "3. INVESTIGATE",
       state: "DIAGNOSING",
-      thought: "Mengumpulkan bukti tambahan Tier-1 Read-Only sebelum menyusun Action Plan.",
+      thought: "Collecting additional read-only Tier-1 evidence before building the Action Plan.",
       toolName:
         ctx.sourceTab === "network"
           ? "read_windows_event_logs"
@@ -1814,7 +1818,7 @@ class AegisBridgeService {
     this.pushTrace({
       phase: "4. SYNTHESIZE",
       state: "PLANNING",
-      thought: "Menyusun Action Plan terstruktur dengan validasi Denylist & HITL Gate.",
+      thought: "Building structured Action Plan with Denylist & HITL Gate validation.",
       status: "RUNNING",
     });
     this.emit();
@@ -1826,15 +1830,15 @@ class AegisBridgeService {
     if (ctx.sourceTab === "processes" && ctx.targetProcessName && ctx.targetPid) {
       items.push({
         id: `diag-kill-${ctx.targetPid}`,
-        title: `Hentikan Proses Non-Sistem: ${ctx.targetProcessName}`,
+        title: `Stop Non-System Process: ${ctx.targetProcessName}`,
         whyRecommended:
-          "Membebaskan memori dan siklus CPU yang sedang ditahan oleh proses ini tanpa menyentuh proses vital Windows.",
+          "Frees memory and CPU cycles held by this process without touching vital Windows processes.",
         riskLevel: "MEDIUM",
         estimatedImpact: ctx.targetMemoryMb
-          ? `Estimasi bebas RAM: +${(ctx.targetMemoryMb / 1024).toFixed(2)} GB`
-          : "Bebaskan RAM & CPU segera",
+          ? `Est. RAM freed: +${(ctx.targetMemoryMb / 1024).toFixed(2)} GB`
+          : "Free RAM & CPU immediately",
         reversible: true,
-        reversibilityLabel: "Dapat di-Rollback (Simpan Path Eksekusi)",
+        reversibilityLabel: "Reversible (Save Executable Path)",
         toolName: "terminate_user_process",
         toolArgs: { pid: ctx.targetPid, name: ctx.targetProcessName },
         selected: true,
@@ -1845,13 +1849,13 @@ class AegisBridgeService {
     if (ctx.sourceTab === "startup") {
       items.push({
         id: "diag-startup-trim",
-        title: "Nonaktifkan Aplikasi Auto-Start Berdampak Tinggi",
+        title: "Disable High-Impact Auto-Start Apps",
         whyRecommended:
-          "Mengurangi beban RAM dan waktu booting Windows dengan backup entri StartupApproved.",
+          "Reduces RAM load and Windows boot time with StartupApproved entry backup.",
         riskLevel: "MEDIUM",
-        estimatedImpact: "Boot lebih cepat & hemat RAM awal",
+        estimatedImpact: "Faster boot & lower startup RAM usage",
         reversible: true,
-        reversibilityLabel: "Dapat di-Rollback (StartupApproved)",
+        reversibilityLabel: "Reversible (StartupApproved)",
         toolName: "disable_startup_item",
         toolArgs: { item_id: "HKCU\\Run\\HighImpactEntries" },
         selected: true,
@@ -1862,13 +1866,13 @@ class AegisBridgeService {
     if (ctx.sourceTab === "network") {
       items.push({
         id: "diag-flush-dns",
-        title: "Segarkan Cache DNS & Socket Jaringan Windows",
+        title: "Flush Windows DNS Cache & Network Sockets",
         whyRecommended:
-          "Membersihkan entri resolusi domain yang macet untuk menstabilkan koneksi aktif.",
+          "Clears stuck domain resolution entries to stabilize active connections.",
         riskLevel: "LOW",
-        estimatedImpact: "Resolusi DNS pulih < 1 detik",
+        estimatedImpact: "DNS resolution restored < 1 second",
         reversible: true,
-        reversibilityLabel: "Otomatis Pulih oleh Windows",
+        reversibilityLabel: "Auto-Rebuilt by Windows",
         toolName: "flush_network_and_dns",
         toolArgs: {},
         selected: true,
@@ -1879,13 +1883,13 @@ class AegisBridgeService {
     if (ctx.sourceTab === "thermal" || ctx.sourceTab === "performance") {
       items.push({
         id: "diag-power-balanced",
-        title: "Terapkan Power Plan Balanced untuk Menurunkan Suhu & Beban",
+        title: "Apply Balanced Power Plan to Lower Thermals & Load",
         whyRecommended:
-          "Menyeimbangkan clock CPU dan konsumsi daya agar suhu perangkat lebih stabil.",
+          "Balances CPU clock speeds and power draw to keep device temperatures steady.",
         riskLevel: "LOW",
-        estimatedImpact: "Beban termal & daya lebih terkendali",
+        estimatedImpact: "More controlled thermal & power load",
         reversible: true,
-        reversibilityLabel: "Dapat di-Rollback (GUID Power Plan)",
+        reversibilityLabel: "Reversible (Power Plan GUID)",
         toolName: "set_power_profile",
         toolArgs: { mode: "Balanced" },
         selected: true,
@@ -1895,13 +1899,13 @@ class AegisBridgeService {
 
     items.push({
       id: "diag-clean-temp",
-      title: "Bersihkan Berkas Temporary Aman (%TEMP%)",
+      title: "Clean Safe Temporary Files (%TEMP%)",
       whyRecommended:
-        "Mengurangi beban indeks disk dan membebaskan ruang drive C: secara aman.",
+        "Reduces disk indexing overhead and safely frees space on drive C:.",
       riskLevel: "LOW",
-      estimatedImpact: `Estimasi ruang bebas: +${Math.max(0.4, this.state.hygiene.reclaimableGb)} GB`,
+      estimatedImpact: `Est. free space: +${Math.max(0.4, this.state.hygiene.reclaimableGb)} GB`,
       reversible: false,
-      reversibilityLabel: "Permanen (Hapus Temp Aman)",
+      reversibilityLabel: "Permanent (Safe Temp Cleanup)",
       toolName: "clean_temp_cache",
       toolArgs: { targets: ["%TEMP%"] },
       selected: items.length === 0,
@@ -1913,11 +1917,11 @@ class AegisBridgeService {
       createdAt: nowTimeStr(),
       triggerTitle: ctx.title,
       plainSummary: ctx.summary,
-      rootCause: `Hasil pemindaian langsung dari System Monitor (${ctx.sourceTab}): ${ctx.summary}`,
+      rootCause: `Live scan result from System Monitor (${ctx.sourceTab}): ${ctx.summary}`,
       totalEstimatedSavings:
         ctx.targetMemoryMb && ctx.targetMemoryMb > 128
-          ? `Estimasi bebas RAM: +${(ctx.targetMemoryMb / 1024).toFixed(2)} GB`
-          : "Optimasi aman & terverifikasi",
+          ? `Est. RAM freed: +${(ctx.targetMemoryMb / 1024).toFixed(2)} GB`
+          : "Safe & verified optimization",
       autoSnapshotReady: true,
       items,
     };
@@ -1927,7 +1931,7 @@ class AegisBridgeService {
       phase: "5. HITL GATE",
       state: "AWAITING_HUMAN_APPROVAL",
       thought:
-        "BERHENTI TOTAL: Action Plan siap ditinjau di console. Menunggu approval_token pengguna.",
+        "HARD STOP: Action Plan ready for review in console. Awaiting user approval_token.",
       status: "GATE",
     });
     this.emit();
@@ -1955,7 +1959,7 @@ class AegisBridgeService {
     if (this.state.isTauriRuntime) {
       return await invoke<string>("execute_rollback_session", { sessionId });
     }
-    return "Mode Preview: rollback disimulasikan.";
+    return "Preview Mode: rollback simulated.";
   }
 
   async scanReclaimableCache(): Promise<CacheTargetItem[]> {
@@ -1965,8 +1969,8 @@ class AegisBridgeService {
     return [
       {
         id: "user_temp",
-        label: "Temporary Files Pengguna (%TEMP%)",
-        plainDescription: "File sementara aplikasi yang aman dihapus.",
+        label: "User Temporary Files (%TEMP%)",
+        plainDescription: "Safe-to-remove temporary application files.",
         pathSanitized: "C:\\Users\\<USER>\\AppData\\Local\\Temp",
         sizeMb: 412.6,
         fileCount: 184,
@@ -1977,8 +1981,8 @@ class AegisBridgeService {
       },
       {
         id: "shader_cache",
-        label: "Cache Shader GPU (DirectX / NVIDIA)",
-        plainDescription: "Cache kompilasi grafis; sering membantu atasi crash UI.",
+        label: "GPU Shader Cache (DirectX / NVIDIA)",
+        plainDescription: "Compiled graphics cache; clearing often fixes UI crashes.",
         pathSanitized: "C:\\Users\\<USER>\\AppData\\Local\\D3DSCache",
         sizeMb: 196.2,
         fileCount: 42,
@@ -2032,7 +2036,7 @@ class AegisBridgeService {
     return {
       checkedAt: nowTimeStr(),
       updates: [],
-      statusMessage: "Mode Preview Browser: pemeriksaan Windows Update tersedia di aplikasi desktop.",
+      statusMessage: "Preview Mode: Windows Update check is available in the desktop app.",
       timedOut: false,
     };
   }
@@ -2047,14 +2051,14 @@ class AegisBridgeService {
     if (this.state.isTauriRuntime) {
       return await invoke<string>("restart_problem_device", { instanceId, deviceClass });
     }
-    return "Mode Preview: restart perangkat hanya aktif di desktop Administrator.";
+    return "Preview Mode: device restart is only active on Administrator desktop.";
   }
 
   async rescanHardwareDevices(): Promise<string> {
     if (this.state.isTauriRuntime) {
       return await invoke<string>("rescan_hardware_devices");
     }
-    return "Mode Preview: rescan hardware tersedia di desktop Administrator.";
+    return "Preview Mode: hardware rescan is available on Administrator desktop.";
   }
 
   async checkWingetPackages(): Promise<WingetCheckReport> {
@@ -2064,7 +2068,7 @@ class AegisBridgeService {
     return {
       wingetAvailable: false,
       items: [],
-      statusMessage: "Mode Preview Browser: winget hanya berjalan di desktop Windows.",
+      statusMessage: "Preview Mode: winget only runs on Windows desktop.",
     };
   }
 
@@ -2072,14 +2076,14 @@ class AegisBridgeService {
     if (this.state.isTauriRuntime) {
       return await invoke<string>("winget_upgrade_package", { packageId });
     }
-    return `Mode Preview: simulasi upgrade ${packageId}.`;
+    return `Preview Mode: simulated upgrade for ${packageId}.`;
   }
 
   async wingetRepairPackage(packageId: string): Promise<string> {
     if (this.state.isTauriRuntime) {
       return await invoke<string>("winget_repair_package", { packageId });
     }
-    return `Mode Preview: simulasi repair ${packageId}.`;
+    return `Preview Mode: simulated repair for ${packageId}.`;
   }
 
   async getPowerPlans(): Promise<PowerPlanInfo[]> {
@@ -2090,21 +2094,21 @@ class AegisBridgeService {
       {
         guid: "a1841308-3541-4fab-bc81-f71556f20b4a",
         rawName: "Power saver",
-        friendlyName: "Hemat Baterai",
+        friendlyName: "Battery Saver",
         modeKey: "saver",
         active: false,
       },
       {
         guid: "381b4222-f694-41f0-9685-ff5bb260df2e",
         rawName: "Balanced",
-        friendlyName: "Seimbang",
+        friendlyName: "Balanced",
         modeKey: "balanced",
         active: true,
       },
       {
         guid: "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
         rawName: "High performance",
-        friendlyName: "Performa Tinggi",
+        friendlyName: "High Performance",
         modeKey: "performance",
         active: false,
       },
@@ -2120,10 +2124,10 @@ class AegisBridgeService {
       rawName: modeOrGuid,
       friendlyName:
         modeOrGuid === "saver"
-          ? "Hemat Baterai"
+          ? "Battery Saver"
           : modeOrGuid === "performance"
-            ? "Performa Tinggi"
-            : "Seimbang",
+            ? "High Performance"
+            : "Balanced",
       modeKey: modeOrGuid,
       active: true,
     };
@@ -2133,7 +2137,7 @@ class AegisBridgeService {
     if (this.state.isTauriRuntime) {
       return await invoke<string>("create_windows_restore_point", { description });
     }
-    return "Mode Preview: Windows Restore Point hanya tersedia di desktop Administrator.";
+    return "Preview Mode: Windows Restore Point is only available on Administrator desktop.";
   }
 
   async getAppVersionInfo(): Promise<AppVersionInfo> {
@@ -2141,7 +2145,7 @@ class AegisBridgeService {
       return await invoke<AppVersionInfo>("get_app_version_info");
     }
     return {
-      currentVersion: "0.9.3",
+      currentVersion: "1.0.0",
       isInstalledBuild: false,
       uninstallerPath: null,
       autoUpdaterConfigured: false,
@@ -2157,15 +2161,15 @@ class AegisBridgeService {
       return await invoke<AppUpdateCheckResult>("check_and_prepare_update");
     }
     return {
-      currentVersion: "0.9.3",
-      latestVersion: "0.9.3",
+      currentVersion: "1.0.0",
+      latestVersion: "1.0.0",
       updateAvailable: false,
       canAutoInstall: false,
       source: "github_api",
       releaseUrl: null,
       downloadUrl: null,
       notes: null,
-      summary: "Preview Mode: You are viewing v0.9.3.",
+      summary: "Preview Mode: You are viewing v1.0.0.",
       checkedAt: nowTimeStr(),
     };
   }
@@ -2372,6 +2376,222 @@ class AegisBridgeService {
       return await invoke<string>("export_audit_logs_file", { format, limit });
     }
     return `Preview Mode: audit-logs.${format}`;
+  }
+
+  async getAccountStatus(): Promise<AccountStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AccountStatus>("get_account_status");
+    }
+    return {
+      signedIn: false,
+      mode: "local",
+      oauthConfigured: false,
+      configuredClientIdPreview: null,
+      name: "Local Profile",
+      email: null,
+      picture: null,
+      lastSyncedAt: null,
+      lastSyncStatus: null,
+      provider: "local",
+      planTier: "free",
+      quota: null,
+      syncRevision: 0,
+      cloudUrl: null,
+      deviceId: "preview-device",
+      autoSync: true,
+    };
+  }
+
+  async saveCloudServerUrl(cloudUrl: string): Promise<AccountStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AccountStatus>("save_cloud_server_url", { cloudUrl });
+    }
+    return {
+      ...(await this.getAccountStatus()),
+      cloudUrl: cloudUrl.trim() || null,
+    };
+  }
+
+  async getCloudDevices(): Promise<CloudDeviceInfo[]> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<CloudDeviceInfo[]>("get_cloud_devices");
+    }
+    return [];
+  }
+
+  async removeCloudDevice(deviceId: string): Promise<boolean> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<boolean>("remove_cloud_device", { deviceId });
+    }
+    return true;
+  }
+
+  async deleteCloudAccount(): Promise<AccountStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AccountStatus>("delete_cloud_account");
+    }
+    return await this.getAccountStatus();
+  }
+
+  async saveGoogleOAuthConfig(clientId: string, clientSecret?: string): Promise<AccountStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AccountStatus>("save_google_oauth_config", {
+        clientId,
+        clientSecret: clientSecret ?? null,
+      });
+    }
+    return {
+      ...(await this.getAccountStatus()),
+      oauthConfigured: Boolean(clientId.trim()),
+      configuredClientIdPreview: clientId.trim() ? `${clientId.slice(0, 8)}...` : null,
+    };
+  }
+
+  async signInWithGoogle(): Promise<AccountStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AccountStatus>("sign_in_with_google");
+    }
+    return {
+      signedIn: true,
+      mode: "google",
+      oauthConfigured: true,
+      configuredClientIdPreview: "preview...",
+      name: "Demo User",
+      email: "demo@example.com",
+      picture: null,
+      lastSyncedAt: nowTimeStr(),
+      lastSyncStatus: "Connected",
+      provider: "aegis_cloud",
+      planTier: "free",
+      quota: { dailyLimit: 40, usedToday: 3, remainingToday: 37 },
+      syncRevision: 1,
+      cloudUrl: "https://cloud.aegispc.app",
+      deviceId: "preview-device",
+      autoSync: true,
+    };
+  }
+
+  async cancelGoogleSignIn(): Promise<void> {
+    if (this.state.isTauriRuntime) {
+      await invoke("cancel_google_sign_in");
+    }
+  }
+
+  async signOutAccount(): Promise<AccountStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AccountStatus>("sign_out_account");
+    }
+    return await this.getAccountStatus();
+  }
+
+  async syncAccountCloud(): Promise<AccountStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AccountStatus>("sync_account_cloud");
+    }
+    return {
+      ...(await this.getAccountStatus()),
+      lastSyncedAt: nowTimeStr(),
+      lastSyncStatus: "Synced",
+    };
+  }
+
+  async exportLocalProfileJson(): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("export_local_profile_json");
+    }
+    return "Preview Mode: aegispc-profile.json";
+  }
+
+  async importLocalProfileJson(jsonContent: string): Promise<string> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<string>("import_local_profile_json", { jsonContent });
+    }
+    return "Preview Mode: Profile imported.";
+  }
+
+  async registerWithEmail(
+    name: string,
+    email: string,
+    password: string,
+  ): Promise<EmailAuthStepResponse> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<EmailAuthStepResponse>("register_with_email", {
+        name,
+        email,
+        password,
+      });
+    }
+    return { ok: true, requiresVerification: true, email, cooldownSecs: 60 };
+  }
+
+  async verifyEmailOtp(email: string, code: string): Promise<AccountStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AccountStatus>("verify_email_otp", { email, code });
+    }
+    return {
+      ...(await this.getAccountStatus()),
+      signedIn: true,
+      mode: "email",
+      email,
+      name: email.split("@")[0],
+      provider: "aegis_cloud",
+      emailVerified: true,
+      authProvider: "email",
+      quota: { tier: "verified", dailyLimit: 45, usedToday: 0, remainingToday: 45 },
+    };
+  }
+
+  async resendEmailOtp(email: string, purpose: "verify_email" | "reset_password"): Promise<EmailAuthStepResponse> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<EmailAuthStepResponse>("resend_email_otp", { email, purpose });
+    }
+    return { ok: true, requiresVerification: true, email, cooldownSecs: 60 };
+  }
+
+  async signInWithEmail(email: string, password: string): Promise<AccountStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<AccountStatus>("sign_in_with_email", { email, password });
+    }
+    return {
+      ...(await this.getAccountStatus()),
+      signedIn: true,
+      mode: "email",
+      email,
+      name: email.split("@")[0],
+      provider: "aegis_cloud",
+      emailVerified: true,
+      authProvider: "email",
+      quota: { tier: "verified", dailyLimit: 45, usedToday: 0, remainingToday: 45 },
+    };
+  }
+
+  async requestPasswordReset(email: string): Promise<EmailAuthStepResponse> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<EmailAuthStepResponse>("request_password_reset", { email });
+    }
+    return { ok: true, requiresVerification: true, email, cooldownSecs: 60 };
+  }
+
+  async confirmPasswordReset(
+    email: string,
+    code: string,
+    newPassword: string,
+  ): Promise<EmailAuthStepResponse> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<EmailAuthStepResponse>("confirm_password_reset", {
+        email,
+        code,
+        newPassword,
+      });
+    }
+    return { ok: true, requiresVerification: false, email, message: "Password updated." };
+  }
+
+  async getAiQuotaStatus(): Promise<CloudQuotaInfo | null> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<CloudQuotaInfo | null>("get_ai_quota_status");
+    }
+    return { tier: "guest", dailyLimit: 5, usedToday: 1, remainingToday: 4 };
   }
 
   async dispatchFleetCommand(payload: {

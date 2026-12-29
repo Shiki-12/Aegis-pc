@@ -277,7 +277,7 @@ fn write_hkcu_run_and_enable_approved(command: &str) -> Result<(), String> {
             None,
         )
         .ok()
-        .map_err(|e| format!("Gagal membuka Registry Run key: {e}"))?;
+        .map_err(|e| format!("Failed to open Registry Run key: {e}"))?;
 
         let set_res = RegSetValueExW(
             hkey,
@@ -290,7 +290,7 @@ fn write_hkcu_run_and_enable_approved(command: &str) -> Result<(), String> {
 
         set_res
             .ok()
-            .map_err(|e| format!("Gagal menulis Registry Run '{RUN_VALUE_NAME}': {e}"))?;
+            .map_err(|e| format!("Failed to write Registry Run '{RUN_VALUE_NAME}': {e}"))?;
 
         // Ensure Task Manager StartupApproved\Run marks AegisPC as Enabled (0x02)
         let mut app_key = HKEY::default();
@@ -323,7 +323,7 @@ fn write_hkcu_run_and_enable_approved(command: &str) -> Result<(), String> {
 
 #[cfg(not(target_os = "windows"))]
 fn write_hkcu_run_and_enable_approved(_command: &str) -> Result<(), String> {
-    Err("Hanya didukung di Windows.".to_string())
+    Err("Supported on Windows only.".to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -413,7 +413,7 @@ pub fn apply_autostart(
 
     let exe_path = current_exe_string();
     if exe_path.is_empty() {
-        return Err("Tidak dapat menemukan path executable AegisPC saat ini.".to_string());
+        return Err("Unable to locate the current AegisPC executable path.".to_string());
     }
 
     // Layer 1: Always register HKCU Run + StartupApproved so AegisPC appears in Task Manager Startup tab
@@ -424,7 +424,7 @@ pub fn apply_autostart(
     if run_as_admin {
         if !is_current_process_elevated() {
             return Err(
-                "Auto-Start sebagai Administrator memerlukan hak akses Admin. Klik 'Elevasi & Aktifkan Auto-Start Admin'.".to_string(),
+                "Administrator Auto-Start requires elevated privileges. Click 'Elevate & Enable Admin Auto-Start'.".to_string(),
             );
         }
 
@@ -443,12 +443,12 @@ pub fn apply_autostart(
                 &task_cmd,
             ])
             .output()
-            .map_err(|e| format!("Gagal menjalankan schtasks.exe: {e}"))?;
+            .map_err(|e| format!("Failed to run schtasks.exe: {e}"))?;
 
         if !output.status.success() {
             let err_text = String::from_utf8_lossy(&output.stderr).trim().to_string();
             return Err(format!(
-                "Gagal mendaftarkan Task Scheduler Auto-Start: {err_text}"
+                "Failed to register Task Scheduler Auto-Start: {err_text}"
             ));
         }
     } else if is_current_process_elevated() {

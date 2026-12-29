@@ -53,17 +53,17 @@ const SIMULATION_SCENARIOS: Array<{
   {
     id: "app_crash_0xc0000005",
     title: "App Crash 0xc0000005",
-    description: "Simulasi crash Figma, cache shader korup 1.8 GB, dan pembaruan aplikasi.",
+    description: "Simulates Figma crash, 1.8 GB corrupted shader cache, and app update.",
   },
   {
     id: "ram_bottleneck_bloat",
     title: "RAM Bottleneck & Startup Bloat",
-    description: "Simulasi memori 89%, aplikasi startup berat, dan 3.4 GB berkas sementara.",
+    description: "Simulates 89% memory load, heavy startup apps, and 3.4 GB temp files.",
   },
   {
     id: "outdated_driver_winget",
     title: "Outdated App & Network Anomaly",
-    description: "Simulasi timeout DNS berulang dan perbaikan paket runtime sistem.",
+    description: "Simulates repeated DNS timeouts and system runtime package repair.",
   },
 ];
 
@@ -256,7 +256,7 @@ export function HealthDashboard({
             <button
               type="button"
               onClick={() => setInspectorMetric("cpu")}
-              title="Klik untuk melihat proses CPU tertinggi"
+              title={t.dashboard.cpuClickHint}
               className="aegis-obsidian-pill group min-w-0 rounded-2xl px-3 py-2.5 text-left transition hover:-translate-y-0.5"
             >
               <div className="aegis-obsidian-pill-muted flex items-center gap-1 text-[10px] font-semibold">
@@ -267,7 +267,7 @@ export function HealthDashboard({
                 {telemetry.cpuPercent}%
               </p>
               <span className="aegis-obsidian-pill-muted block truncate text-[11px]">
-                Lihat proses
+                {t.dashboard.viewProcesses}
               </span>
               <div className="aegis-obsidian-track mt-2 h-[3px] w-full overflow-hidden rounded-full">
                 <div
@@ -280,7 +280,7 @@ export function HealthDashboard({
             <button
               type="button"
               onClick={() => setInspectorMetric("ram")}
-              title="Klik untuk melihat proses RAM tertinggi"
+              title={t.dashboard.ramClickHint}
               className="aegis-obsidian-pill group min-w-0 rounded-2xl px-3 py-2.5 text-left transition hover:-translate-y-0.5"
             >
               <div className="aegis-obsidian-pill-muted flex items-center gap-1 text-[10px] font-semibold">
@@ -310,7 +310,7 @@ export function HealthDashboard({
                 {telemetry.diskFreeGb}G
               </p>
               <span className="aegis-obsidian-pill-muted block truncate text-[11px] tabular-nums">
-                {telemetry.diskFreePercent}% bebas
+                {telemetry.diskFreePercent}% {t.dashboard.freeLabel}
               </span>
               <div className="aegis-obsidian-track mt-2 h-[3px] w-full overflow-hidden rounded-full">
                 <div
@@ -417,7 +417,7 @@ export function HealthDashboard({
           <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
             {topFourHeavy.length === 0 ? (
               <p className="aegis-text-muted col-span-full py-4 text-center text-xs">
-                Membaca aplikasi terberat...
+                {lang === "en" ? "Scanning heaviest apps..." : "Membaca aplikasi terberat..."}
               </p>
             ) : (
               topFourHeavy.map((app) => {

@@ -93,9 +93,9 @@ pub fn build_sensor_diagnostics(snapshot: &ThermalSnapshot) -> Vec<SensorSourceD
             status: if lhm > 0 { "OK" } else { "N/A" }.to_string(),
             sensors_found: lhm,
             detail: if lhm > 0 {
-                format!("{lhm} sensor aktif dari WMI bridge.")
+                format!("{lhm} active sensors from WMI bridge.")
             } else {
-                "Aplikasi bridge belum berjalan di latar belakang.".to_string()
+                "Bridge app is not running in the background.".to_string()
             },
         },
         SensorSourceDiagnostic {
@@ -103,9 +103,9 @@ pub fn build_sensor_diagnostics(snapshot: &ThermalSnapshot) -> Vec<SensorSourceD
             status: if nvml > 0 { "OK" } else { "N/A" }.to_string(),
             sensors_found: nvml,
             detail: if nvml > 0 {
-                format!("{nvml} GPU NVIDIA terbaca langsung.")
+                format!("{nvml} NVIDIA GPU detected directly.")
             } else {
-                "GPU NVIDIA / nvidia-smi tidak terdeteksi.".to_string()
+                "NVIDIA GPU / nvidia-smi not detected.".to_string()
             },
         },
         SensorSourceDiagnostic {
@@ -113,9 +113,9 @@ pub fn build_sensor_diagnostics(snapshot: &ThermalSnapshot) -> Vec<SensorSourceD
             status: if wmi_tz > 0 { "OK" } else { "N/A" }.to_string(),
             sensors_found: wmi_tz,
             detail: if wmi_tz > 0 {
-                format!("{wmi_tz} zona termal Windows aktif.")
+                format!("{wmi_tz} Windows thermal zone(s) active.")
             } else {
-                "Counter ThermalZone tidak diekspos firmware.".to_string()
+                "ThermalZone counter is not exposed by firmware.".to_string()
             },
         },
         SensorSourceDiagnostic {
@@ -130,11 +130,11 @@ pub fn build_sensor_diagnostics(snapshot: &ThermalSnapshot) -> Vec<SensorSourceD
             .to_string(),
             sensors_found: acpi,
             detail: if acpi > 0 {
-                format!("{acpi} sensor ACPI aktif.")
+                format!("{acpi} ACPI sensor(s) active.")
             } else if !snapshot.is_admin {
-                "Memerlukan mode Administrator untuk membaca ACPI.".to_string()
+                "Administrator mode is required to read ACPI sensors.".to_string()
             } else {
-                "Motherboard tidak mengekspos register ACPI CPU.".to_string()
+                "Motherboard does not expose CPU ACPI registers.".to_string()
             },
         },
         SensorSourceDiagnostic {
@@ -149,11 +149,11 @@ pub fn build_sensor_diagnostics(snapshot: &ThermalSnapshot) -> Vec<SensorSourceD
             .to_string(),
             sensors_found: smart,
             detail: if smart > 0 {
-                format!("{smart} penyimpanan melaporkan suhu SMART.")
+                format!("{smart} drive(s) reporting SMART temperature.")
             } else if !snapshot.is_admin {
-                "Memerlukan mode Administrator untuk membaca SMART.".to_string()
+                "Administrator mode is required to read SMART data.".to_string()
             } else {
-                "Controller penyimpanan tidak melaporkan suhu SMART.".to_string()
+                "Storage controller does not report SMART temperature.".to_string()
             },
         },
     ]
@@ -274,7 +274,7 @@ pub fn probe_thermal_blocking(
     let admin_recommended_reason =
         if !is_admin && (cpu_temp_c.is_none() && system_temp_c.is_none() || disk_temp_c.is_none()) {
             Some(
-                "Sensor ACPI dan suhu SMART SSD/NVMe Windows memerlukan hak akses Administrator untuk dibaca secara langsung."
+                "Windows ACPI and SSD/NVMe SMART temperature sensors require Administrator privileges to read directly."
                     .to_string(),
             )
         } else {
@@ -283,7 +283,7 @@ pub fn probe_thermal_blocking(
 
     let hardware_bridge_hint = if is_admin && cpu_temp_c.is_none() {
         Some(
-            "Opsional: jalankan LibreHardwareMonitor di latar belakang jika ingin membaca suhu inti CPU per-core selain zona termal ACPI standar."
+            "Optional: run LibreHardwareMonitor in the background to read per-core CPU temperatures alongside standard ACPI thermal zones."
                 .to_string(),
         )
     } else {
@@ -590,19 +590,19 @@ fn build_thermal_insight(system_or_cpu: Option<f32>, disk: Option<f32>) -> Optio
         (Some(sys), Some(ssd)) => {
             if sys >= 85.0 || ssd >= 68.0 {
                 Some(format!(
-                    "Suhu sistem {} & SSD {} tergolong tinggi. Kurangi beban berat atau pastikan ventilasi udara tidak terhalang.",
+                    "System temperature {} & SSD {} are running hot. Reduce heavy load or ensure vents are unobstructed.",
                     fmt_c(sys),
                     fmt_c(ssd)
                 ))
             } else if sys >= 68.0 || ssd >= 55.0 {
                 Some(format!(
-                    "Suhu sistem {} & SSD {} tergolong hangat. Pastikan sirkulasi udara laptop lancar jika sedang menjalankan tugas berat.",
+                    "System temperature {} & SSD {} are warm. Keep laptop airflow clear during heavy workloads.",
                     fmt_c(sys),
                     fmt_c(ssd)
                 ))
             } else {
                 Some(format!(
-                    "Suhu sistem {} & SSD {} berada dalam rentang normal dan aman untuk aktivitas harian.",
+                    "System temperature {} & SSD {} are within normal, safe ranges for daily use.",
                     fmt_c(sys),
                     fmt_c(ssd)
                 ))
@@ -611,17 +611,17 @@ fn build_thermal_insight(system_or_cpu: Option<f32>, disk: Option<f32>) -> Optio
         (Some(sys), None) => {
             if sys >= 85.0 {
                 Some(format!(
-                    "Suhu sistem {} tergolong tinggi. Pertimbangkan menutup aplikasi berat atau memeriksa sirkulasi udara.",
+                    "System temperature {} is running hot. Consider closing heavy apps or checking airflow.",
                     fmt_c(sys)
                 ))
             } else if sys >= 68.0 {
                 Some(format!(
-                    "Suhu sistem {} tergolong hangat. Pastikan ventilasi udara laptop lancar saat beban kerja meningkat.",
+                    "System temperature {} is warm. Ensure good ventilation as workload increases.",
                     fmt_c(sys)
                 ))
             } else {
                 Some(format!(
-                    "Suhu sistem {} tergolong normal dan stabil.",
+                    "System temperature {} is normal and stable.",
                     fmt_c(sys)
                 ))
             }
@@ -629,12 +629,12 @@ fn build_thermal_insight(system_or_cpu: Option<f32>, disk: Option<f32>) -> Optio
         (None, Some(ssd)) => {
             if ssd >= 65.0 {
                 Some(format!(
-                    "Suhu SSD {} tergolong hangat/tinggi. Pastikan aliran udara di area penyimpanan lancar.",
+                    "SSD temperature {} is warm/hot. Check airflow near the storage drive.",
                     fmt_c(ssd)
                 ))
             } else {
                 Some(format!(
-                    "Suhu SSD {} berada dalam kondisi normal.",
+                    "SSD temperature {} is normal.",
                     fmt_c(ssd)
                 ))
             }

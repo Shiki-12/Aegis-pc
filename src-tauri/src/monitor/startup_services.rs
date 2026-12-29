@@ -288,11 +288,11 @@ pub fn toggle_startup_app_impl(id: &str, enabled: bool) -> Result<String, String
         (HKEY_CURRENT_USER, name, "HKCU")
     } else if let Some(name) = id.strip_prefix("hklm:") {
         if !is_current_process_elevated() {
-            return Err("Mengubah Startup HKLM memerlukan hak akses Administrator.".to_string());
+            return Err("Modifying HKLM startup entries requires Administrator privileges.".to_string());
         }
         (HKEY_LOCAL_MACHINE, name, "HKLM")
     } else {
-        return Err("Item startup berbasis folder tidak mendukung toggle registry otomatis.".to_string());
+        return Err("Folder-based startup items do not support automatic registry toggling.".to_string());
     };
 
     let mut wide_name: Vec<u16> = std::ffi::OsStr::new(key_name).encode_wide().collect();
@@ -316,7 +316,7 @@ pub fn toggle_startup_app_impl(id: &str, enabled: bool) -> Result<String, String
             None,
         );
         if err.is_err() {
-            return Err(format!("Gagal membuka StartupApproved registry ({scope_label})."));
+            return Err(format!("Failed to open StartupApproved registry ({scope_label})."));
         }
 
         let set_err = RegSetValueExW(
@@ -329,19 +329,19 @@ pub fn toggle_startup_app_impl(id: &str, enabled: bool) -> Result<String, String
         let _ = RegCloseKey(hkey);
 
         if set_err.is_err() {
-            return Err(format!("Gagal memperbarui status startup untuk '{key_name}'."));
+            return Err(format!("Failed to update startup status for '{key_name}'."));
         }
     }
 
     Ok(format!(
-        "Startup '{key_name}' ({scope_label}) berhasil {}.",
-        if enabled { "diaktifkan" } else { "dinonaktifkan" }
+        "Startup '{key_name}' ({scope_label}) {}.",
+        if enabled { "enabled" } else { "disabled" }
     ))
 }
 
 #[cfg(not(target_os = "windows"))]
 pub fn toggle_startup_app_impl(_id: &str, _enabled: bool) -> Result<String, String> {
-    Err("Hanya didukung di Windows.".to_string())
+    Err("Supported on Windows only.".to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -504,14 +504,14 @@ pub fn control_windows_service_impl(service_name: &str, action: &str) -> Result<
 
     if !is_current_process_elevated() {
         return Err(
-            "Mengontrol Windows Service (Start/Stop/Restart) memerlukan hak akses Administrator. Gunakan 'Restart as Administrator' di Settings."
+            "Controlling Windows Services (Start/Stop/Restart) requires Administrator privileges. Use 'Restart as Administrator' in Settings."
                 .to_string(),
         );
     }
 
     let normalized_action = action.trim().to_ascii_lowercase();
     if !matches!(normalized_action.as_str(), "start" | "stop" | "restart") {
-        return Err(format!("Aksi layanan tidak dikenal: {action}"));
+        return Err(format!("Unknown service action: {action}"));
     }
 
     let mut wide_name: Vec<u16> = std::ffi::OsStr::new(service_name).encode_wide().collect();
@@ -519,33 +519,33 @@ pub fn control_windows_service_impl(service_name: &str, action: &str) -> Result<
 
     unsafe {
         let scm = OpenSCManagerW(None, None, SC_MANAGER_CONNECT)
-            .map_err(|e| format!("Gagal membuka Service Control Manager: {e}"))?;
+            .map_err(|e| format!("Failed to open Service Control Manager: {e}"))?;
         let access = SERVICE_START | SERVICE_STOP;
         let svc = match OpenServiceW(scm, PCWSTR(wide_name.as_ptr()), access) {
             Ok(h) => h,
             Err(e) => {
                 let _ = CloseServiceHandle(scm);
-                return Err(format!("Gagal membuka layanan '{service_name}': {e}"));
+                return Err(format!("Failed to open service '{service_name}': {e}"));
             }
         };
 
         let result = match normalized_action.as_str() {
             "start" => StartServiceW(svc, None)
-                .map(|_| format!("Layanan '{service_name}' berhasil dijalankan."))
-                .map_err(|e| format!("Gagal menjalankan '{service_name}': {e}")),
+                .map(|_| format!("Service '{service_name}' started successfully."))
+                .map_err(|e| format!("Failed to start '{service_name}': {e}")),
             "stop" => {
                 let mut status = SERVICE_STATUS::default();
                 ControlService(svc, SERVICE_CONTROL_STOP, &mut status)
-                    .map(|_| format!("Layanan '{service_name}' berhasil dihentikan."))
-                    .map_err(|e| format!("Gagal menghentikan '{service_name}': {e}"))
+                    .map(|_| format!("Service '{service_name}' stopped successfully."))
+                    .map_err(|e| format!("Failed to stop '{service_name}': {e}"))
             }
             "restart" => {
                 let mut status = SERVICE_STATUS::default();
                 let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut status);
                 std::thread::sleep(std::time::Duration::from_millis(650));
                 StartServiceW(svc, None)
-                    .map(|_| format!("Layanan '{service_name}' berhasil di-restart."))
-                    .map_err(|e| format!("Gagal me-restart '{service_name}': {e}"))
+                    .map(|_| format!("Service '{service_name}' restarted successfully."))
+                    .map_err(|e| format!("Failed to restart '{service_name}': {e}"))
             }
             _ => unreachable!(),
         };
@@ -558,7 +558,7 @@ pub fn control_windows_service_impl(service_name: &str, action: &str) -> Result<
 
 #[cfg(not(target_os = "windows"))]
 pub fn control_windows_service_impl(_service_name: &str, _action: &str) -> Result<String, String> {
-    Err("Hanya didukung di Windows.".to_string())
+    Err("Supported on Windows only.".to_string())
 }
 
 unsafe fn pwstr_to_string(ptr: *const u16) -> String {
@@ -609,18 +609,18 @@ fn estimate_startup_impact(name: &str, command: &str) -> String {
 fn describe_service_plainly(service_name: &str, display_name: &str) -> String {
     let lower = service_name.to_ascii_lowercase();
     match lower.as_str() {
-        "wuauserv" => "Mengelola pengunduhan dan pemasangan Windows Update.".to_string(),
-        "windefend" => "Layanan perlindungan antivirus bawaan Microsoft Defender.".to_string(),
-        "spooler" => "Mengelola antrean pencetakan printer dan PDF.".to_string(),
-        "wsearch" => "Mengindeks file agar pencarian di File Explorer instan.".to_string(),
-        "audiosrv" | "audioendpointbuilder" => "Mengelola perangkat dan output suara Windows.".to_string(),
-        "dnscache" => "Menyimpan cache alamat domain internet untuk koneksi lebih cepat.".to_string(),
-        "dhcp" => "Mengambil alamat IP jaringan otomatis dari router/Wi-Fi.".to_string(),
-        "sysmain" => "Memuat ulang aplikasi yang sering dipakai ke RAM (bisa membebani HDD).".to_string(),
-        "diagtrack" => "Telemetri diagnostik penggunaan Windows ke Microsoft.".to_string(),
-        "bthserv" => "Mengelola koneksi perangkat Bluetooth.".to_string(),
-        "bits" => "Transfer berkas latar belakang saat koneksi idle.".to_string(),
-        _ => format!("Layanan Windows: {display_name}."),
+        "wuauserv" => "Manages downloading and installing Windows Updates.".to_string(),
+        "windefend" => "Built-in Microsoft Defender antivirus protection service.".to_string(),
+        "spooler" => "Manages print and PDF job queues.".to_string(),
+        "wsearch" => "Indexes files for fast File Explorer search.".to_string(),
+        "audiosrv" | "audioendpointbuilder" => "Manages Windows audio devices and sound output.".to_string(),
+        "dnscache" => "Caches internet domain lookups for faster connections.".to_string(),
+        "dhcp" => "Automatically obtains IP addresses from your router/Wi-Fi.".to_string(),
+        "sysmain" => "Preloads frequently used apps into RAM (can stress HDDs).".to_string(),
+        "diagtrack" => "Windows diagnostic usage telemetry service.".to_string(),
+        "bthserv" => "Manages Bluetooth device connections.".to_string(),
+        "bits" => "Background file transfer service when network is idle.".to_string(),
+        _ => format!("Windows Service: {display_name}."),
     }
 }
 

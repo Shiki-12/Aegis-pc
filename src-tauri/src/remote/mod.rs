@@ -445,22 +445,22 @@ pub fn validate_terminate_request(
     if !allow_remote_control {
         return Err((
             StatusCode::FORBIDDEN,
-            "Mode Read-Only aktif di PC. Aktifkan izin Remote Control di aplikasi AegisPC.",
+            "Read-Only mode is active on the PC. Enable Remote Control inside AegisPC.",
         ));
     }
     if process_name.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "Nama proses tidak valid."));
+        return Err((StatusCode::BAD_REQUEST, "Invalid process name."));
     }
     if is_protected_process(process_name) {
         return Err((
             StatusCode::FORBIDDEN,
-            "Proses vital Windows dilindungi oleh AegisPC Denylist.",
+            "Critical Windows processes are protected by the AegisPC Denylist.",
         ));
     }
     if pids.iter().any(|&pid| pid <= 4 || pid == self_pid) {
         return Err((
             StatusCode::FORBIDDEN,
-            "PID sistem inti atau AegisPC tidak dapat dihentikan dari jarak jauh.",
+            "Core system PIDs and AegisPC cannot be terminated remotely.",
         ));
     }
     Ok(())
@@ -559,7 +559,7 @@ fn pick_available_port(preferred: u16) -> Result<u16, String> {
     TcpListener::bind(("0.0.0.0", 0))
         .and_then(|l| l.local_addr())
         .map(|a| a.port())
-        .map_err(|e| format!("Tidak dapat membuka port HTTP lokal: {e}"))
+        .map_err(|e| format!("Unable to open local HTTP port: {e}"))
 }
 
 fn build_snapshot(shared: &RemoteSharedContext) -> RemoteSnapshotPayload {
@@ -775,6 +775,26 @@ async fn index_handler(
     Html(MOBILE_HTML).into_response()
 }
 
+async fn favicon_handler() -> Response {
+    const FAVICON_ICO: &[u8] = include_bytes!("../../icons/icon.ico");
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "image/x-icon"), (header::CACHE_CONTROL, "public, max-age=86400")],
+        FAVICON_ICO,
+    )
+        .into_response()
+}
+
+async fn logo_handler() -> Response {
+    const LOGO_PNG: &[u8] = include_bytes!("../../icons/128x128.png");
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "public, max-age=86400")],
+        LOGO_PNG,
+    )
+        .into_response()
+}
+
 async fn auth_handler(
     State(shared): State<Arc<RemoteSharedContext>>,
     Json(req): Json<AuthRequest>,
@@ -802,7 +822,7 @@ async fn auth_handler(
         StatusCode::UNAUTHORIZED,
         Json(serde_json::json!({
             "ok": false,
-            "error": "PIN salah. Periksa 6-digit PIN di layar AegisPC pada PC Anda."
+            "error": "Incorrect PIN. Check the 6-digit PIN shown in AegisPC on your PC."
         })),
     )
         .into_response()
@@ -885,7 +905,7 @@ fn ensure_remote_control_allowed(shared: &RemoteSharedContext) -> Option<Respons
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({
                     "ok": false,
-                    "error": "Mode Read-Only aktif di PC. Aktifkan izin Remote Control di aplikasi AegisPC."
+                    "error": "Read-Only mode is active on the PC. Enable Remote Control inside AegisPC."
                 })),
             )
                 .into_response(),
@@ -924,7 +944,7 @@ async fn action_terminate_app(
     let target_name = req.process_name.to_ascii_lowercase();
     let target_pids = req.pids.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<usize, String> {
-        let mut sys = System::new().map_err(|e| format!("Gagal akses proses Windows: {e}"))?;
+        let mut sys = System::new().map_err(|e| format!("Failed to access Windows processes: {e}"))?;
         sys.refresh_processes(ProcessesToUpdate::All, true);
         let self_pid = std::process::id();
 
@@ -961,9 +981,9 @@ async fn action_terminate_app(
     match result {
         Ok(Ok(count)) => {
             let msg = if count > 0 {
-                format!("{label} berhasil ditutup ({count} proses).")
+                format!("{label} closed ({count} process(es)).")
             } else {
-                format!("Tidak ada proses {label} yang dapat dihentikan (mungkin sudah tertutup atau butuh Admin).")
+                format!("No {label} process could be stopped (it may have exited or require Administrator privileges).")
             };
             push_remote_action_log(&shared, "TERMINATE_APP", &label, count > 0, &msg);
             (
@@ -1012,16 +1032,16 @@ async fn action_focus_boost(
         Ok(Ok(res)) => {
             let msg = if res.freed_mb >= 10.0 {
                 format!(
-                    "+{:.0} MB RAM dibebaskan ({} proses).",
+                    "+{:.0} MB RAM freed ({} processes).",
                     res.freed_mb, res.trimmed_processes
                 )
             } else {
                 format!(
-                    "RAM sudah optimal ({} proses diperiksa).",
+                    "RAM is already optimal ({} processes checked).",
                     res.trimmed_processes
                 )
             };
-            push_remote_action_log(&shared, "FOCUS_BOOST", "Memori RAM", true, &msg);
+            push_remote_action_log(&shared, "FOCUS_BOOST", "RAM Memory", true, &msg);
             (
                 StatusCode::OK,
                 Json(serde_json::json!({
@@ -1036,7 +1056,7 @@ async fn action_focus_boost(
                 .into_response()
         }
         Ok(Err(e)) => {
-            push_remote_action_log(&shared, "FOCUS_BOOST", "Memori RAM", false, &e);
+            push_remote_action_log(&shared, "FOCUS_BOOST", "RAM Memory", false, &e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "ok": false, "error": e })),
@@ -1071,13 +1091,13 @@ async fn action_flush_dns(
         hidden_command("ipconfig")
             .arg("/flushdns")
             .output()
-            .map_err(|e| format!("Gagal menjalankan ipconfig: {e}"))
+            .map_err(|e| format!("Failed to run ipconfig: {e}"))
     })
     .await;
 
     match out {
         Ok(Ok(output)) if output.status.success() => {
-            let msg = "Cache DNS Windows berhasil disegarkan.".to_string();
+            let msg = "Windows DNS cache flushed successfully.".to_string();
             push_remote_action_log(&shared, "FLUSH_DNS", "DNS Resolver", true, &msg);
             (
                 StatusCode::OK,
@@ -1086,7 +1106,7 @@ async fn action_flush_dns(
                 .into_response()
         }
         Ok(Ok(_)) => {
-            let msg = "Gagal menyegarkan cache DNS.".to_string();
+            let msg = "Failed to flush DNS cache.".to_string();
             push_remote_action_log(&shared, "FLUSH_DNS", "DNS Resolver", false, &msg);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1113,12 +1133,12 @@ async fn action_flush_dns(
 #[cfg(target_os = "windows")]
 fn lock_windows_workstation() -> Result<(), String> {
     use windows::Win32::System::Shutdown::LockWorkStation;
-    unsafe { LockWorkStation() }.map_err(|e| format!("Gagal mengunci layar Windows: {e}"))
+    unsafe { LockWorkStation() }.map_err(|e| format!("Failed to lock Windows screen: {e}"))
 }
 
 #[cfg(not(target_os = "windows"))]
 fn lock_windows_workstation() -> Result<(), String> {
-    Err("LockWorkStation hanya didukung di Windows.".to_string())
+    Err("LockWorkStation is supported on Windows only.".to_string())
 }
 
 async fn action_lock_pc(
@@ -1139,7 +1159,7 @@ async fn action_lock_pc(
 
     match tokio::task::spawn_blocking(lock_windows_workstation).await {
         Ok(Ok(())) => {
-            let msg = "Layar PC berhasil dikunci.".to_string();
+            let msg = "PC screen locked.".to_string();
             push_remote_action_log(&shared, "LOCK_PC", "Windows Session", true, &msg);
             (
                 StatusCode::OK,
@@ -1188,7 +1208,7 @@ async fn action_trigger_audit(
         .app_handle
         .emit(EVENT_REMOTE_TRIGGER_AUDIT, serde_json::json!({ "symptom": symptom }));
 
-    let msg = "Deep Audit AI dipicu di PC. Rencana akan berhenti aman menunggu persetujuan di PC.".to_string();
+    let msg = "AI Deep Audit triggered on PC. The plan will pause safely for your approval on the PC.".to_string();
     push_remote_action_log(&shared, "TRIGGER_AUDIT", "Aegis Agent", true, &msg);
 
     (
@@ -1218,7 +1238,7 @@ async fn action_power_profile(
     let Some(db_state) = shared.app_handle.try_state::<crate::db::DbState>() else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "error": "Database lokal tidak tersedia." })),
+            Json(serde_json::json!({ "ok": false, "error": "Local database is unavailable." })),
         )
             .into_response();
     };
@@ -1273,7 +1293,7 @@ fn spawn_cloudflared_tunnel(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Gagal menjalankan cloudflared: {e}"))?;
+        .map_err(|e| format!("Failed to start cloudflared: {e}"))?;
 
     if let Ok(mut ts) = tunnel_state_arc.lock() {
         *ts = "STARTING".to_string();
@@ -1381,6 +1401,8 @@ pub async fn start_remote_monitor(
 
     let router = Router::new()
         .route("/", get(index_handler))
+        .route("/favicon.ico", get(favicon_handler))
+        .route("/logo.png", get(logo_handler))
         .route("/api/auth", post(auth_handler))
         .route("/api/logout", post(logout_handler))
         .route("/api/snapshot", get(snapshot_handler))
@@ -1395,7 +1417,7 @@ pub async fn start_remote_monitor(
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
         .await
-        .map_err(|e| format!("Gagal mengikat server pada port {port}: {e}"))?;
+        .map_err(|e| format!("Failed to bind server on port {port}: {e}"))?;
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     tauri::async_runtime::spawn(async move {

@@ -4,7 +4,6 @@ import {
   Moon,
   PanelRight,
   PictureInPicture2,
-  Search,
   Smartphone,
   Square,
   Sun,
@@ -14,6 +13,7 @@ import {
 import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import type { ActiveView, AgentState, GlassTheme } from "../types/agent";
+import { AegisLogo } from "./AegisLogo";
 import { AgentStatePill } from "./ui/StateBadge";
 
 interface TitleBarProps {
@@ -27,7 +27,6 @@ interface TitleBarProps {
   pillOpen: boolean;
   traceOpen: boolean;
   traceCount: number;
-  onOpenCommandPalette: () => void;
   onOpenRemote: () => void;
   onTogglePill: () => void;
   onToggleTheme: () => void;
@@ -45,7 +44,6 @@ export function TitleBar({
   pillOpen,
   traceOpen,
   traceCount,
-  onOpenCommandPalette,
   onOpenRemote,
   onTogglePill,
   onToggleTheme,
@@ -59,16 +57,19 @@ export function TitleBar({
     details: t.titleBar.details,
     maintenance: t.titleBar.maintenance,
     fleet: t.titleBar.fleet,
+    chat: t.titleBar.chat,
     plan: t.titleBar.plan,
     trace: t.titleBar.trace,
     rollback: t.titleBar.rollback,
     remote: t.titleBar.remote,
+    account: t.titleBar.account,
     settings: t.titleBar.settings,
   };
 
   return (
     <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-zinc-500/12 px-4 md:px-5">
       <div className="flex min-w-0 items-center gap-2.5">
+        <AegisLogo size={20} className="pointer-events-none" />
         <span
           data-tauri-drag-region
           className="aegis-glass-heading cursor-default truncate text-sm font-semibold tracking-tight select-none"
@@ -117,19 +118,6 @@ export function TitleBar({
       />
 
       <div className="relative z-20 flex shrink-0 items-center gap-1.5">
-        <button
-          type="button"
-          onClick={onOpenCommandPalette}
-          title={t.titleBar.commandPaletteTooltip}
-          className="aegis-subtle-surface aegis-text-secondary inline-flex h-8 items-center gap-2 rounded-full px-2.5 text-xs font-medium transition hover:opacity-85"
-        >
-          <Search className="h-3.5 w-3.5" />
-          <span className="hidden md:inline">{t.titleBar.searchBtn}</span>
-          <kbd className="hidden rounded bg-zinc-500/15 px-1.5 py-0.5 font-mono text-[10px] md:inline">
-            Ctrl K
-          </kbd>
-        </button>
-
         <button
           type="button"
           onClick={onTogglePill}

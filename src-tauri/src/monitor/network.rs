@@ -652,25 +652,25 @@ fn describe_network_app(name: &str) -> (String, String) {
         "cargo" | "rustc" => ("Rust Toolchain".to_string(), "Pengembangan".to_string()),
         "figma" | "figma_agent" => ("Figma".to_string(), "Desain".to_string()),
         "onedrive" | "onedriveupdater" => ("OneDrive".to_string(), "Sinkronisasi Cloud".to_string()),
-        "googledrivefs" => ("Google Drive".to_string(), "Sinkronisasi Cloud".to_string()),
+        "googledrivefs" => ("Google Drive".to_string(), "Cloud Sync".to_string()),
         "svchost" | "system" | "msmpeng" | "tiworker" | "backgroundtaskhost" => {
-            (name.trim_end_matches(".exe").to_string(), "Sistem".to_string())
+            (name.trim_end_matches(".exe").to_string(), "System".to_string())
         }
-        _ => (name.trim_end_matches(".exe").to_string(), "Aplikasi".to_string()),
+        _ => (name.trim_end_matches(".exe").to_string(), "Application".to_string()),
     }
 }
 
 fn classify_network_status(dl_mbps: f64, ul_mbps: f64, active_conns: usize) -> String {
     if dl_mbps >= 10.0 {
-        "Sedang mengunduh cepat".to_string()
+        "Downloading fast".to_string()
     } else if ul_mbps >= 4.0 {
-        "Mengunggah data besar".to_string()
+        "Heavy upload".to_string()
     } else if dl_mbps >= 1.5 || ul_mbps >= 0.8 {
-        "Streaming / panggilan aktif".to_string()
+        "Active stream / call".to_string()
     } else if dl_mbps >= 0.08 || ul_mbps >= 0.05 {
-        "Sinkronisasi latar belakang".to_string()
+        "Background sync".to_string()
     } else if active_conns > 0 {
-        "Siaga".to_string()
+        "Standby".to_string()
     } else {
         "Idle".to_string()
     }
@@ -678,27 +678,27 @@ fn classify_network_status(dl_mbps: f64, ul_mbps: f64, active_conns: usize) -> S
 
 pub fn port_service_hint(port: u16, protocol: &str) -> &'static str {
     match port {
-        443 => "HTTPS (Web Terenkripsi)",
+        443 => "HTTPS (Encrypted Web)",
         80 => "HTTP (Web)",
-        53 => "DNS (Resolusi Domain)",
+        53 => "DNS (Domain Resolution)",
         22 => "SSH (Remote Terminal)",
-        21 => "FTP (Transfer Berkas)",
-        25 | 587 | 465 => "SMTP (Email Keluar)",
-        993 | 143 => "IMAP (Email Masuk)",
+        21 => "FTP (File Transfer)",
+        25 | 587 | 465 => "SMTP (Outgoing Mail)",
+        993 | 143 => "IMAP (Incoming Mail)",
         3389 => "Remote Desktop (RDP)",
-        445 => "SMB (Berbagi Berkas Windows)",
-        135 | 139 => "RPC / NetBIOS Windows",
-        3306 => "Database MySQL",
-        5432 => "Database PostgreSQL",
+        445 => "SMB (Windows File Sharing)",
+        135 | 139 => "Windows RPC / NetBIOS",
+        3306 => "MySQL Database",
+        5432 => "PostgreSQL Database",
         6379 => "Redis Cache",
-        27017 => "Database MongoDB",
-        1420 | 3000 | 4173 | 5173 | 8000 | 8080 | 8443 | 19420 => "Server Pengembangan / Aegis",
-        5353 => "mDNS (Penemuan Perangkat Lokal)",
-        1900 => "SSDP / UPnP Jaringan Lokal",
-        123 => "NTP (Sinkronisasi Waktu)",
-        3478..=3497 | 19302 => "WebRTC / Panggilan Suara & Video",
-        _ if protocol == "UDP" => "Lalu Lintas UDP",
-        _ => "Koneksi Aplikasi",
+        27017 => "MongoDB Database",
+        1420 | 3000 | 4173 | 5173 | 8000 | 8080 | 8443 | 19420 => "Dev Server / Aegis",
+        5353 => "mDNS (Local Device Discovery)",
+        1900 => "SSDP / UPnP Local Network",
+        123 => "NTP (Time Sync)",
+        3478..=3497 | 19302 => "WebRTC / Voice & Video Call",
+        _ if protocol == "UDP" => "UDP Traffic",
+        _ => "App Connection",
     }
 }
 
@@ -885,9 +885,9 @@ mod tests {
 
     #[test]
     fn maps_common_ports_to_plain_language_hints() {
-        assert_eq!(port_service_hint(443, "TCP"), "HTTPS (Web Terenkripsi)");
-        assert_eq!(port_service_hint(53, "UDP"), "DNS (Resolusi Domain)");
-        assert_eq!(port_service_hint(5173, "TCP"), "Server Pengembangan / Aegis");
+        assert_eq!(port_service_hint(443, "TCP"), "HTTPS (Encrypted Web)");
+        assert_eq!(port_service_hint(53, "UDP"), "DNS (Domain Resolution)");
+        assert_eq!(port_service_hint(5173, "TCP"), "Dev Server / Aegis");
     }
 
     #[test]

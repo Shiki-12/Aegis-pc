@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Check, Lock, ShieldCheck, X } from "lucide-react";
+import { Check, Lock, X } from "lucide-react";
+import { AegisLogo } from "./AegisLogo";
 import { useI18n } from "../i18n/I18nContext";
 
 interface OnboardingConsentModalProps {
@@ -33,9 +34,7 @@ export function OnboardingConsentModal({
       <div className="aegis-sticky-glass flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-[26px] p-6">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#141416] text-white shadow-sm">
-              <ShieldCheck className="h-5.5 w-5.5" />
-            </div>
+            <AegisLogo size={44} className="shadow-sm" />
             <div>
               <h2
                 id="onboarding-title"

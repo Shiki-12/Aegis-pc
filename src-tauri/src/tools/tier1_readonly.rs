@@ -2,7 +2,7 @@
 //! Directly powers both the Non-AI Maintenance UI and upcoming AI Agent Tool Calling.
 
 use crate::db::DbState;
-use crate::i18n::{active_lang, tr, tr_owned};
+use crate::i18n::{tr, tr_owned};
 use crate::monitor::hidden_command;
 use crate::privilege::is_current_process_elevated;
 use crate::tools::denylist::sanitize_user_path;
@@ -15,12 +15,191 @@ pub fn list_tier1_tools() -> Vec<&'static str> {
         "get_system_metrics",
         "list_top_processes",
         "scan_reclaimable_cache",
+        "inspect_safe_folders",
+        "get_thermal_and_power",
         "read_windows_event_logs",
         "check_driver_health",
         "check_windows_driver_updates",
         "check_winget_packages",
         "get_power_plans",
     ]
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafeFolderEntry {
+    pub name: String,
+    pub path_sanitized: String,
+    pub size_mb: f64,
+    pub file_count: u64,
+    pub modified: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafeFolderReport {
+    pub scope: String,
+    pub total_size_mb: f64,
+    pub entries: Vec<SafeFolderEntry>,
+    pub note: String,
+}
+
+/// Strictly whitelisted safe folder metadata inspector for Aegis AI Agent.
+/// Allowed scopes ONLY: `"crash_dumps"`, `"temp_breakdown"`, `"app_caches"`.
+/// NEVER reads personal document contents; ALL paths are sanitized with `<USER>`.
+pub fn inspect_safe_folders_impl(scope: &str) -> Result<SafeFolderReport, String> {
+    let normalized = scope.trim().to_ascii_lowercase();
+    let local_app_data = dirs::cache_dir().or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from));
+    let mut entries: Vec<SafeFolderEntry> = Vec::new();
+
+    match normalized.as_str() {
+        "crash_dumps" => {
+            let mut dirs_to_check = vec![PathBuf::from(r"C:\Windows\Minidump")];
+            if let Some(ref lad) = local_app_data {
+                dirs_to_check.push(lad.join("CrashDumps"));
+            }
+            for d in dirs_to_check {
+                if !d.exists() {
+                    continue;
+                }
+                if let Ok(rd) = std::fs::read_dir(&d) {
+                    for entry in rd.flatten().take(25) {
+                        let p = entry.path();
+                        if let Ok(meta) = entry.metadata() {
+                            if meta.is_file() {
+                                let modified = meta.modified().ok().map(|t| {
+                                    chrono::DateTime::<chrono::Local>::from(t)
+                                        .format("%Y-%m-%d %H:%M")
+                                        .to_string()
+                                });
+                                entries.push(SafeFolderEntry {
+                                    name: entry.file_name().to_string_lossy().into_owned(),
+                                    path_sanitized: sanitize_user_path(&p.to_string_lossy()),
+                                    size_mb: ((meta.len() as f64 / 1_048_576.0) * 100.0).round() / 100.0,
+                                    file_count: 1,
+                                    modified,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            entries.sort_by(|a, b| b.size_mb.partial_cmp(&a.size_mb).unwrap_or(std::cmp::Ordering::Equal));
+            entries.truncate(15);
+            let total_size_mb = ((entries.iter().map(|e| e.size_mb).sum::<f64>()) * 10.0).round() / 10.0;
+            Ok(SafeFolderReport {
+                scope: normalized,
+                total_size_mb,
+                entries,
+                note: "Metadata only (CrashDumps & Minidump). No personal files accessed.".to_string(),
+            })
+        }
+        "temp_breakdown" => {
+            let roots = vec![std::env::temp_dir(), PathBuf::from(r"C:\Windows\Temp")];
+            for root in roots {
+                if !root.exists() {
+                    continue;
+                }
+                if let Ok(rd) = std::fs::read_dir(&root) {
+                    for entry in rd.flatten().take(60) {
+                        let p = entry.path();
+                        if let Ok(meta) = entry.metadata() {
+                            let (bytes, files) = if meta.is_dir() {
+                                let (b, f, _) = scan_dir_stats(&p, 2, 1_500);
+                                (b, f)
+                            } else {
+                                (meta.len(), 1)
+                            };
+                            if bytes < 1_048_576 {
+                                continue;
+                            }
+                            let modified = meta.modified().ok().map(|t| {
+                                chrono::DateTime::<chrono::Local>::from(t)
+                                    .format("%Y-%m-%d %H:%M")
+                                    .to_string()
+                            });
+                            entries.push(SafeFolderEntry {
+                                name: entry.file_name().to_string_lossy().into_owned(),
+                                path_sanitized: sanitize_user_path(&p.to_string_lossy()),
+                                size_mb: ((bytes as f64 / 1_048_576.0) * 10.0).round() / 10.0,
+                                file_count: files,
+                                modified,
+                            });
+                        }
+                    }
+                }
+            }
+            entries.sort_by(|a, b| b.size_mb.partial_cmp(&a.size_mb).unwrap_or(std::cmp::Ordering::Equal));
+            entries.truncate(12);
+            let total_size_mb = ((entries.iter().map(|e| e.size_mb).sum::<f64>()) * 10.0).round() / 10.0;
+            Ok(SafeFolderReport {
+                scope: normalized,
+                total_size_mb,
+                entries,
+                note: "Largest entries in %TEMP% and Windows\\Temp (>= 1 MB).".to_string(),
+            })
+        }
+        "app_caches" => {
+            let mut targets = Vec::new();
+            if let Some(ref lad) = local_app_data {
+                targets.push(("Chrome Cache", lad.join(r"Google\Chrome\User Data\Default\Cache\Cache_Data")));
+                targets.push(("Edge Cache", lad.join(r"Microsoft\Edge\User Data\Default\Cache\Cache_Data")));
+                targets.push(("Discord Cache", lad.join(r"Discord\Cache\Cache_Data")));
+                targets.push(("DirectX Shader Cache", lad.join("D3DSCache")));
+                targets.push(("NVIDIA DXCache", lad.join(r"NVIDIA\DXCache")));
+            }
+            for (label, p) in targets {
+                if !p.exists() {
+                    continue;
+                }
+                let (bytes, files, _) = scan_dir_stats(&p, 3, 5_000);
+                entries.push(SafeFolderEntry {
+                    name: label.to_string(),
+                    path_sanitized: sanitize_user_path(&p.to_string_lossy()),
+                    size_mb: ((bytes as f64 / 1_048_576.0) * 10.0).round() / 10.0,
+                    file_count: files,
+                    modified: None,
+                });
+            }
+            entries.sort_by(|a, b| b.size_mb.partial_cmp(&a.size_mb).unwrap_or(std::cmp::Ordering::Equal));
+            let total_size_mb = ((entries.iter().map(|e| e.size_mb).sum::<f64>()) * 10.0).round() / 10.0;
+            Ok(SafeFolderReport {
+                scope: normalized,
+                total_size_mb,
+                entries,
+                note: "Whitelisted browser/Discord/GPU caches only. Cookies & logins never touched.".to_string(),
+            })
+        }
+        other => Err(format!(
+            "SECURITY BLOCK: Scope '{other}' is not allowed. Permitted scopes: crash_dumps, temp_breakdown, app_caches."
+        )),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThermalAndPowerSummary {
+    pub sensors: Vec<crate::monitor::thermal::ThermalSensor>,
+    pub power: crate::monitor::thermal::PowerStatusInfo,
+    pub active_power_plan: Option<String>,
+    pub note: String,
+}
+
+pub fn get_thermal_and_power_impl() -> ThermalAndPowerSummary {
+    let snap = crate::monitor::thermal::probe_thermal_blocking(&[], Vec::new());
+    let plans = get_power_plans_impl();
+    let active_plan = plans.into_iter().find(|p| p.active).map(|p| p.friendly_name);
+    let note = if snap.sensors.is_empty() {
+        "No thermal sensors exposed (may require Administrator mode or supported hardware).".to_string()
+    } else {
+        format!("{} thermal sensor(s) read.", snap.sensors.len())
+    };
+    ThermalAndPowerSummary {
+        sensors: snap.sensors,
+        power: snap.power,
+        active_power_plan: active_plan,
+        note,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -835,7 +1014,7 @@ $cs = Get-CimInstance Win32_ComputerSystem | Select-Object -First 1
 $all = @(Get-CimInstance Win32_PnPEntity)
 $problems = @($all | Where-Object { $_.ConfigManagerErrorCode -ne 0 } | ForEach-Object {
     [PSCustomObject]@{
-        name = if ($_.Name) { $_.Name } else { 'Perangkat Tidak Dikenal' }
+        name = if ($_.Name) { $_.Name } else { 'Unknown Device' }
         instance_id = $_.DeviceID
         device_class = if ($_.PNPClass) { $_.PNPClass } else { 'Unknown' }
         error_code = [uint32]$_.ConfigManagerErrorCode
@@ -873,7 +1052,7 @@ $drivers = @(Get-CimInstance Win32_PnPSignedDriver | Where-Object {
     let is_admin = is_current_process_elevated();
     let Ok(out) = out else {
         return DriverHealthReport {
-            manufacturer: "Tidak terbaca".to_string(),
+            manufacturer: "Unavailable".to_string(),
             model: "Windows PC".to_string(),
             total_devices: 0,
             healthy_devices: 0,
@@ -912,7 +1091,7 @@ $drivers = @(Get-CimInstance Win32_PnPSignedDriver | Where-Object {
             let instance_id = p.instance_id.unwrap_or_default();
             let code = p.error_code.unwrap_or(0);
             ProblemDeviceInfo {
-                name: p.name.unwrap_or_else(|| "Perangkat Error".to_string()),
+                name: p.name.unwrap_or_else(|| "Problem Device".to_string()),
                 can_restart_safely: !is_critical_device_class(&class, &instance_id) && !instance_id.is_empty(),
                 instance_id,
                 device_class: class,
@@ -934,7 +1113,7 @@ $drivers = @(Get-CimInstance Win32_PnPSignedDriver | Where-Object {
                 "NET" => "Wi-Fi / LAN",
                 "MEDIA" => "Audio",
                 "BLUETOOTH" => "Bluetooth",
-                _ => "Perangkat",
+                _ => "Device",
             }
             .to_string();
             let name = d.device_name.unwrap_or_default();
@@ -1003,7 +1182,7 @@ $items | ConvertTo-Json -Compress -Depth 3
             return WindowsDriverUpdateReport {
                 checked_at: chrono::Local::now().format("%H:%M:%S").to_string(),
                 updates: Vec::new(),
-                status_message: format!("Tidak dapat memulai pemeriksaan Windows Update: {e}"),
+                status_message: format!("Unable to start Windows Update check: {e}"),
                 timed_out: false,
             };
         }
@@ -1299,19 +1478,18 @@ pub fn parse_powercfg_list(output: &str) -> Vec<PowerPlanInfo> {
         };
 
         let name_lower = raw_name.to_ascii_lowercase();
-        let is_id = active_lang().is_id();
         let (mode_key, friendly_name) = if name_lower.contains("saver") || name_lower.contains("hemat") {
-            ("saver", if is_id { "Hemat Baterai" } else { "Power Saver" })
+            ("saver", tr("Power Saver", "Hemat Baterai"))
         } else if name_lower.contains("high") || name_lower.contains("ultimate") || name_lower.contains("tinggi") || name_lower.contains("maksimal") {
-            ("performance", if is_id { "Performa Tinggi" } else { "High Performance" })
+            ("performance", tr("High Performance", "Performa Tinggi"))
         } else if name_lower.contains("balanced") || name_lower.contains("seimbang") {
-            ("balanced", if is_id { "Seimbang" } else { "Balanced" })
+            ("balanced", tr("Balanced", "Seimbang"))
         } else if lower.contains("381b4222") {
-            ("balanced", if is_id { "Seimbang" } else { "Balanced" })
+            ("balanced", tr("Balanced", "Seimbang"))
         } else if lower.contains("a1841308") {
-            ("saver", if is_id { "Hemat Baterai" } else { "Power Saver" })
+            ("saver", tr("Power Saver", "Hemat Baterai"))
         } else if lower.contains("8c5e7fda") {
-            ("performance", if is_id { "Performa Tinggi" } else { "High Performance" })
+            ("performance", tr("High Performance", "Performa Tinggi"))
         } else {
             ("custom", raw_name.as_str())
         };

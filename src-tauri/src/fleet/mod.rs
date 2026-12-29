@@ -731,6 +731,7 @@ pub fn build_preview_nodes(watchlist: &[String]) -> Vec<FleetNodeSnapshot> {
                             kind: "NVMe".to_string(),
                             total_gb: 512.0,
                             free_gb: disk_free,
+                            ..Default::default()
                         }],
                         local_ipv4: Some(ip.to_string()),
                         is_admin: idx % 3 != 1,
@@ -762,6 +763,7 @@ pub fn build_preview_nodes(watchlist: &[String]) -> Vec<FleetNodeSnapshot> {
                             dns_servers: vec!["1.1.1.1".to_string(), "8.8.8.8".to_string()],
                             is_up: !offline,
                         }],
+                        ..Default::default()
                     },
                     top_heavy_apps: heavy,
                     top_network_apps: net_apps,
@@ -814,6 +816,122 @@ impl FleetState {
                 guard.command_logs.pop_back();
             }
         }
+    }
+
+    pub fn dispatch_command_internal(
+        &self,
+        db: Option<&DbState>,
+        target_node_id: &str,
+        action_type: &str,
+        process_name: Option<String>,
+        friendly_name: Option<String>,
+        pids: Option<Vec<u32>>,
+        reason: Option<String>,
+        title: Option<String>,
+        message: Option<String>,
+        power_mode: Option<String>,
+    ) -> Result<String, String> {
+        let reason_text = reason.unwrap_or_else(|| {
+            tr("AI Fleet Advisor action", "Tindakan AI Fleet Advisor").to_string()
+        });
+        let cmd_id = format!("fcmd-{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let now = Local::now().format("%H:%M:%S").to_string();
+
+        let mut preview_handled = false;
+        let mut queued_name = String::new();
+        let target_label = friendly_name
+            .clone()
+            .or_else(|| process_name.clone())
+            .or_else(|| title.clone())
+            .unwrap_or_else(|| action_type.to_string());
+
+        if let Ok(mut guard) = self.inner.lock() {
+            let admin_name = guard
+                .server
+                .as_ref()
+                .map(|s| s.server_name.clone())
+                .unwrap_or_else(|| "Admin".to_string());
+
+            if let Some(pnode) = guard
+                .preview_nodes
+                .iter_mut()
+                .find(|n| n.node_id == target_node_id)
+            {
+                queued_name = pnode.display_name.clone();
+                if action_type == "terminate_app" {
+                    let proc_n = process_name.clone().unwrap_or_default();
+                    if is_protected_process(&proc_n) {
+                        return Err(tr(
+                            "Protected Windows system process cannot be terminated.",
+                            "Process vital Windows dilindungi dan tidak dapat dihentikan.",
+                        )
+                        .to_string());
+                    }
+                    pnode.top_heavy_apps.retain(|a| a.process_name != proc_n);
+                    pnode.top_network_apps.retain(|a| a.process_name != proc_n);
+                    pnode.flags.retain(|f| f.process_name != proc_n);
+                } else if action_type == "focus_boost" {
+                    pnode.ram_percent = pnode.ram_percent.saturating_sub(14).max(24);
+                }
+                preview_handled = true;
+            } else if let Some(ref mut srv) = guard.server {
+                if let Some(node) = srv.nodes.get_mut(target_node_id) {
+                    queued_name = node.snapshot.display_name.clone();
+                    let cmd = FleetCommand {
+                        id: cmd_id.clone(),
+                        action_type: action_type.to_string(),
+                        target_node_id: target_node_id.to_string(),
+                        process_name,
+                        friendly_name,
+                        pids: pids.unwrap_or_default(),
+                        reason: reason_text.clone(),
+                        admin_name,
+                        title,
+                        message,
+                        power_mode,
+                        created_at: now.clone(),
+                    };
+                    node.pending_commands.push_back(cmd);
+                } else {
+                    return Err(tr(
+                        "Target PC not found in Fleet.",
+                        "PC target tidak ditemukan di Fleet.",
+                    )
+                    .to_string());
+                }
+            } else {
+                return Err(tr("Fleet Server is not running.", "Fleet Server belum aktif.").to_string());
+            }
+        }
+
+        let status = if preview_handled { "DONE" } else { "QUEUED" };
+        let msg = if preview_handled {
+            tr_owned(
+                format!("[Preview] {action_type} simulated on {queued_name}."),
+                format!("[Preview] {action_type} disimulasikan di {queued_name}."),
+            )
+        } else {
+            tr_owned(
+                format!("Queued {action_type} for {queued_name} (next heartbeat <= 3s)."),
+                format!("Mengantrekan {action_type} untuk {queued_name} (heartbeat <= 3 dtk)."),
+            )
+        };
+
+        self.push_command_log(
+            db,
+            FleetCommandLog {
+                id: cmd_id,
+                created_at: now,
+                node_id: target_node_id.to_string(),
+                node_name: queued_name,
+                action_type: action_type.to_string(),
+                target_label,
+                reason: reason_text,
+                status: status.to_string(),
+                result_message: msg.clone(),
+            },
+        );
+        Ok(msg)
     }
 
     pub fn snapshot(&self) -> FleetStatusSnapshot {

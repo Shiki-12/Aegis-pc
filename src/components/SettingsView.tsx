@@ -8,7 +8,6 @@ import {
   FileText,
   FlaskConical,
   Globe,
-  Info,
   Keyboard,
   Layers,
   Moon,
@@ -24,6 +23,8 @@ import {
 } from "lucide-react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { AegisLogo } from "./AegisLogo";
+import { AiProviderCard } from "./AiProviderCard";
 import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import type {
@@ -72,21 +73,6 @@ interface SettingsViewProps {
   onTriggerScenario: (scenarioId: SimulationScenarioId) => void;
   onToggleOffline: (offline: boolean) => void;
 }
-
-const PILL_SLOT_OPTIONS: Array<{ id: PillMetricSlot; label: string }> = [
-  { id: "clock", label: "Waktu" },
-  { id: "cpu", label: "CPU" },
-  { id: "ram", label: "RAM" },
-  { id: "network", label: "Network" },
-  { id: "thermal", label: "Temp" },
-];
-
-const PILL_ANCHOR_OPTIONS: Array<{ id: PillAnchor; label: string }> = [
-  { id: "top-center", label: "Atas Tengah" },
-  { id: "top-right", label: "Atas Kanan" },
-  { id: "bottom-right", label: "Bawah Kanan" },
-  { id: "free", label: "Bebas Geser" },
-];
 
 const CONTRAST_OPTIONS: Array<{ id: SurfaceContrast; label: string }> = [
   { id: "soft", label: "Soft" },
@@ -138,7 +124,7 @@ export function SettingsView({
   const [perfDiagOpen, setPerfDiagOpen] = useState(false);
   const [perfDiag, setPerfDiag] = useState<PerfDiagnosticsSnapshot | null>(null);
   const [versionInfo, setVersionInfo] = useState<AppVersionInfo>({
-    currentVersion: "0.9.3",
+    currentVersion: "1.0.0",
     isInstalledBuild: false,
     uninstallerPath: null,
     autoUpdaterConfigured: false,
@@ -291,14 +277,29 @@ export function SettingsView({
       onChangePillConfig({ ...pillConfig, slots: [...pillConfig.slots, slot] });
     }
   };
+  const pillSlotOptions: Array<{ id: PillMetricSlot; label: string }> = [
+    { id: "clock", label: t.settings.slotClock },
+    { id: "cpu", label: t.settings.slotCpu },
+    { id: "ram", label: t.settings.slotRam },
+    { id: "network", label: t.settings.slotNetwork },
+    { id: "thermal", label: t.settings.slotThermal },
+  ];
+
+  const pillAnchorOptions: Array<{ id: PillAnchor; label: string }> = [
+    { id: "top-center", label: t.settings.anchorTopCenter },
+    { id: "top-right", label: t.settings.anchorTopRight },
+    { id: "bottom-right", label: t.settings.anchorBottomRight },
+    { id: "free", label: t.settings.anchorFree },
+  ];
+
   const materialOptions: Array<{ id: WindowMaterial; label: string; desc: string }> = [
     { id: "acrylic", label: "Acrylic", desc: "Apple Deep Frost" },
     {
       id: "mica",
       label: "Mica / Soft Blur",
       desc: privilege.supportsNativeMica
-        ? "Native Windows 11 Mica"
-        : "Mode Blur Halus di Windows 10",
+        ? t.settings.mica
+        : t.settings.micaWin10Hint,
     },
     { id: "solid", label: "Solid", desc: "Opaque Minimal" },
   ];
@@ -311,6 +312,9 @@ export function SettingsView({
         </h2>
         <p className="aegis-glass-label text-xs">{t.settings.appearanceSub}</p>
       </div>
+
+      {/* AI Engine & API Provider */}
+      <AiProviderCard />
 
       {/* 0. Language / Bahasa Switcher */}
       <section className="aegis-card flex flex-wrap items-center justify-between gap-3 rounded-[24px] p-5">
@@ -475,11 +479,7 @@ export function SettingsView({
             <p className="aegis-text-primary text-xs font-semibold">
               {t.settings.reduceMotion}
             </p>
-            <p className="aegis-text-muted text-[11px]">
-              {lang === "en"
-                ? "Disable extra CSS transitions and blur overlays on low-spec hardware."
-                : "Nonaktifkan transisi animasi & blur CSS tambahan untuk PC spek minimal."}
-            </p>
+            <p className="aegis-text-muted text-[11px]">{t.settings.reduceMotionSub}</p>
           </div>
           <button
             type="button"
@@ -490,7 +490,7 @@ export function SettingsView({
                 : "aegis-subtle-surface aegis-text-secondary"
             }`}
           >
-            {appearance.reduceMotion ? "Aktif" : "Mati"}
+            {appearance.reduceMotion ? t.settings.onLabel : t.settings.offLabel}
           </button>
         </div>
       </section>
@@ -502,10 +502,10 @@ export function SettingsView({
             <PictureInPicture2 className="aegis-text-primary h-4 w-4" />
             <div>
               <h3 className="aegis-text-primary text-sm font-semibold">
-                Floating Pill (Dynamic HUD)
+                {t.settings.pillTitle}
               </h3>
               <p className="aegis-text-muted text-[11px]">
-                Kapsul mengambang always-on-top ala Dynamic Island — WebView dihancurkan saat OFF.
+                {t.settings.pillSub}
               </p>
             </div>
           </div>
@@ -519,20 +519,20 @@ export function SettingsView({
                 : "aegis-subtle-surface aegis-text-primary"
             }`}
           >
-            {pillOpen ? "Pill Aktif" : "Aktifkan Pill"}
+            {pillOpen ? t.settings.pillActive : t.settings.pillEnable}
           </button>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="aegis-subtle-surface rounded-2xl p-3.5">
             <div className="mb-2 flex items-center justify-between text-xs">
-              <span className="aegis-text-primary font-medium">Slot Metrik Default (1–4)</span>
+              <span className="aegis-text-primary font-medium">{t.settings.pillSlots}</span>
               <span className="aegis-text-muted text-[10px] tabular-nums">
                 {pillConfig.slots.length}/4
               </span>
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {PILL_SLOT_OPTIONS.map((opt) => {
+              {pillSlotOptions.map((opt) => {
                 const active = pillConfig.slots.includes(opt.id);
                 const disabled = !active && pillConfig.slots.length >= 4;
                 return (
@@ -556,9 +556,9 @@ export function SettingsView({
           </div>
 
           <div className="aegis-subtle-surface rounded-2xl p-3.5">
-            <p className="aegis-text-primary mb-2 text-xs font-medium">Posisi Jangkar</p>
+            <p className="aegis-text-primary mb-2 text-xs font-medium">{t.settings.pillAnchor}</p>
             <div className="grid grid-cols-2 gap-1.5">
-              {PILL_ANCHOR_OPTIONS.map((opt) => {
+              {pillAnchorOptions.map((opt) => {
                 const active = pillConfig.anchor === opt.id;
                 return (
                   <button
@@ -582,10 +582,10 @@ export function SettingsView({
         <div className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
           <div>
             <p className="aegis-text-primary text-xs font-semibold">
-              Auto-Collapse saat klik di luar
+              {t.settings.pillAutoCollapse}
             </p>
             <p className="aegis-text-muted text-[11px]">
-              Panel yang terbuka otomatis menciut kembali saat jendela kehilangan fokus.
+              {t.settings.pillAutoCollapseSub}
             </p>
           </div>
           <button
@@ -599,17 +599,17 @@ export function SettingsView({
                 : "aegis-subtle-surface aegis-text-secondary"
             }`}
           >
-            {pillConfig.autoCollapse ? "Aktif" : "Manual"}
+            {pillConfig.autoCollapse ? t.settings.onLabel : t.settings.manualLabel}
           </button>
         </div>
 
         <div className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
           <div>
             <p className="aegis-text-primary text-xs font-semibold">
-              Auto-Hide saat Fullscreen
+              {t.settings.pillAutoHideFs}
             </p>
             <p className="aegis-text-muted text-[11px]">
-              Otomatis bersembunyi saat menonton video layar penuh, presentasi, atau bermain game.
+              {t.settings.pillAutoHideFsSub}
             </p>
           </div>
           <button
@@ -626,7 +626,7 @@ export function SettingsView({
                 : "aegis-subtle-surface aegis-text-secondary"
             }`}
           >
-            {pillConfig.autoHideFullscreen ? "Aktif" : "Mati"}
+            {pillConfig.autoHideFullscreen ? t.settings.onLabel : t.settings.offLabel}
           </button>
         </div>
       </section>
@@ -733,7 +733,7 @@ export function SettingsView({
                     : "aegis-subtle-surface aegis-text-secondary"
                 }`}
               >
-                {autostart.enabled && autostart.runAsAdmin ? "Aktif" : "Aktifkan"}
+                {autostart.enabled && autostart.runAsAdmin ? t.settings.onLabel : t.common.enabled}
               </button>
             ) : (
               <button
@@ -741,7 +741,7 @@ export function SettingsView({
                 onClick={onElevateAndEnableAdminAutostart}
                 className="shrink-0 rounded-full bg-[#141416] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-zinc-800"
               >
-                Elevasi &amp; Aktifkan Auto-Start Admin
+                {t.settings.autoStartAdminBtn}
               </button>
             )}
           </div>
@@ -749,10 +749,10 @@ export function SettingsView({
           <div className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
             <div>
               <p className="aegis-text-primary text-xs font-semibold">
-                Mulai Senyap di System Tray (<code>--minimized</code>)
+                {t.settings.startMinimized}
               </p>
               <p className="aegis-text-muted text-[11px]">
-                Tidak membuka jendela WebView saat login agar RAM boot &lt; 20 MB.
+                {t.settings.startMinimizedSub}
               </p>
             </div>
             <button
@@ -771,7 +771,7 @@ export function SettingsView({
                   : "aegis-subtle-surface aegis-text-secondary"
               }`}
             >
-              {autostart.startMinimized ? "Aktif" : "Buka UI"}
+              {autostart.startMinimized ? t.settings.onLabel : t.settings.showUiLabel}
             </button>
           </div>
         </div>
@@ -785,7 +785,7 @@ export function SettingsView({
           >
             <span className="inline-flex items-center gap-2">
               <Thermometer className="h-3.5 w-3.5" />
-              Status Sumber Sensor (5-Lapis)
+              {t.settings.sensorDiagTitle}
             </span>
             {sensorDiagOpen ? (
               <ChevronUp className="h-4 w-4" />
@@ -831,7 +831,7 @@ export function SettingsView({
           >
             <span className="inline-flex items-center gap-2">
               <Activity className="h-3.5 w-3.5" />
-              Diagnostik Performa AegisPC
+              {t.settings.perfDiagTitle}
             </span>
             {perfDiagOpen ? (
               <ChevronUp className="h-4 w-4" />
@@ -991,17 +991,14 @@ export function SettingsView({
                       : "aegis-text-secondary"
                   }`}
                 >
-                  {sec} detik
+                  {sec} {t.settings.seconds}
                 </button>
               ))}
             </div>
           </div>
         </div>
 
-        <p className="aegis-text-muted text-[11px]">
-          Proteksi aktif: Auto-Snapshot sebelum eksekusi, Protected Process Denylist, dan masking
-          path pengguna (<code>C:\Users\&lt;USER&gt;\...</code>).
-        </p>
+        <p className="aegis-text-muted text-[11px]">{t.settings.guardrailsNote}</p>
       </section>
 
       {/* 4. Demo & Testing */}
@@ -1014,7 +1011,7 @@ export function SettingsView({
                 Demo &amp; Testing (Judge Simulation Mode)
               </h3>
               <p className="aegis-text-muted text-[11px]">
-                Saat OFF, dashboard membaca metrik Windows nyata 1:1 dengan Task Manager.
+                {t.settings.demoSub}
               </p>
             </div>
           </div>
@@ -1040,7 +1037,7 @@ export function SettingsView({
               onClick={() => onTriggerScenario(sc.id)}
               className="aegis-subtle-surface aegis-text-primary rounded-full px-3.5 py-1.5 text-xs font-medium transition hover:opacity-80"
             >
-              Uji: {sc.label}
+              {t.settings.testPrefix} {sc.label}
             </button>
           ))}
         </div>
@@ -1072,8 +1069,8 @@ export function SettingsView({
         }`}
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Info className="aegis-text-primary h-4 w-4" />
+          <div className="flex items-center gap-3">
+            <AegisLogo size="md" />
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="aegis-text-primary text-sm font-semibold">

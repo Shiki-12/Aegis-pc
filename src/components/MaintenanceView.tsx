@@ -33,16 +33,22 @@ import type {
 interface MaintenanceViewProps {
   initialSubTab?: MaintenanceSubTab;
   isAdmin: boolean;
+  onSubTabChange?: (tab: MaintenanceSubTab) => void;
   onAnalyzeWithAI: (ctx: DiagnosticTriggerContext) => void;
 }
 
 export function MaintenanceView({
   initialSubTab = "cleaner",
   isAdmin,
+  onSubTabChange,
   onAnalyzeWithAI,
 }: MaintenanceViewProps) {
   const { lang, t } = useI18n();
   const [subTab, setSubTab] = useState<MaintenanceSubTab>(initialSubTab);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
 
   const subTabs: Array<{ id: MaintenanceSubTab; label: string; icon: typeof Trash2 }> = [
     { id: "cleaner", label: t.maintenance.tabCleaner, icon: Trash2 },
@@ -278,7 +284,10 @@ export function MaintenanceView({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setSubTab(item.id)}
+                onClick={() => {
+                  setSubTab(item.id);
+                  onSubTabChange?.(item.id);
+                }}
                 className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
                   active
                     ? "bg-[#141416] text-white shadow-sm"

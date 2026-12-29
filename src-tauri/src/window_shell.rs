@@ -103,7 +103,7 @@ impl Default for AppearanceConfig {
             material: WindowMaterial::Acrylic,
             opacity: 68,
             contrast: SurfaceContrast::Balanced,
-            glass_theme: GlassTheme::Light,
+            glass_theme: GlassTheme::Dark,
             supports_native_mica: win11,
             is_windows_11: win11,
         }

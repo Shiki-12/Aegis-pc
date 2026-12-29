@@ -1,0 +1,21 @@
+[Unit]
+Description=AegisPC Cloud Backend (AI Gateway, Google OAuth2 Broker & Sync)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/aegis-cloud
+EnvironmentFile=/opt/aegis-cloud/.env
+ExecStart=/opt/aegis-cloud/aegis-cloud
+Restart=always
+RestartSec=3
+MemoryMax=128M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/aegis-cloud/data
+
+[Install]
+WantedBy=multi-user.target

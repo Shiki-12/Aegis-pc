@@ -100,14 +100,14 @@ export function StartupServicesSubTab({
           onClick={() =>
             onAnalyzeWithAI({
               sourceTab: "startup",
-              title: `Audit Startup Apps (${data.enabledStartupCount} aktif)`,
-              summary: `Terdapat ${data.enabledStartupCount} aplikasi auto-start aktif dan ${data.runningServicesCount} layanan Windows berjalan.`,
+              title: `Startup Apps Audit (${data.enabledStartupCount} enabled)`,
+              summary: `${data.enabledStartupCount} startup apps enabled and ${data.runningServicesCount} Windows services running.`,
             })
           }
           className="inline-flex items-center gap-1.5 rounded-full bg-[#141416] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
         >
           <Sparkles className="h-3.5 w-3.5" />
-          Analisis dengan Aegis AI
+          Analyze with Aegis AI
         </button>
       </div>
 
@@ -116,8 +116,8 @@ export function StartupServicesSubTab({
           <div className="flex items-center gap-2 text-amber-700">
             <Shield className="h-4 w-4 shrink-0" />
             <span>
-              Mode Standar: Startup user (HKCU) dapat diubah langsung. Mengubah HKLM atau
-              Start/Stop Windows Service memerlukan hak Administrator.
+              Standard Mode: User startup apps (HKCU) can be toggled directly. Changing HKLM or
+              starting/stopping Windows Services requires Administrator Mode.
             </span>
           </div>
           <button
@@ -134,7 +134,7 @@ export function StartupServicesSubTab({
         <div className="aegis-card overflow-hidden rounded-[24px]">
           {data.startupApps.length === 0 ? (
             <p className="aegis-text-muted py-12 text-center text-xs">
-              Tidak ditemukan aplikasi startup di HKCU / HKLM / Startup Folder.
+              No startup apps found in HKCU / HKLM / Startup Folder.
             </p>
           ) : (
             <div className="divide-y divide-zinc-500/10">
@@ -172,8 +172,8 @@ export function StartupServicesSubTab({
                     onClick={() => setConfirmStartup(app)}
                     title={
                       app.canToggle
-                        ? "Klik untuk mengubah status Startup (StartupApproved)"
-                        : "Memerlukan Administrator atau startup berbasis folder"
+                        ? "Click to toggle Startup status (StartupApproved)"
+                        : "Requires Administrator or folder-based startup"
                     }
                     className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
                       app.enabled
@@ -338,12 +338,12 @@ export function StartupServicesSubTab({
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="aegis-text-primary text-sm font-bold">
-              {confirmStartup.enabled ? "Nonaktifkan" : "Aktifkan"} Startup:{" "}
+              {confirmStartup.enabled ? "Disable" : "Enable"} Startup:{" "}
               {confirmStartup.name}
             </h3>
             <p className="aegis-text-secondary mt-1.5 text-xs leading-relaxed">
-              Status di <code>StartupApproved\Run</code> ({confirmStartup.location}) akan diubah
-              secara aman dan dapat dikembalikan kapan saja.
+              Entry in <code>StartupApproved\Run</code> ({confirmStartup.location}) will be updated
+              safely and can be reverted anytime.
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button
