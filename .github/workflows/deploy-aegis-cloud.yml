@@ -1,0 +1,118 @@
+name: Deploy aegis-cloud to AWS
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "aegis-cloud/**"
+      - ".github/workflows/deploy-aegis-cloud.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-aegis-cloud
+  cancel-in-progress: false
+
+jobs:
+  test-build-deploy:
+    name: Test, Build & Deploy aegis-cloud
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install musl build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Install Rust toolchain (stable + musl target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: aegis-cloud
+          key: musl-release
+
+      - name: Run unit tests
+        run: cargo test --manifest-path aegis-cloud/Cargo.toml --locked
+
+      - name: Build static release binary (x86_64-unknown-linux-musl)
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: |
+          cargo build --manifest-path aegis-cloud/Cargo.toml --locked --release --target x86_64-unknown-linux-musl
+          ls -lh aegis-cloud/target/x86_64-unknown-linux-musl/release/aegis-cloud
+
+      - name: Prepare SSH key
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" | tr -d '\r' > ~/.ssh/aegis_deploy.pem
+          chmod 600 ~/.ssh/aegis_deploy.pem
+
+      - name: Upload binary and perform atomic deploy with rollback
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          set -euo pipefail
+          SSH_OPTS="-i $HOME/.ssh/aegis_deploy.pem -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o BatchMode=yes"
+          scp $SSH_OPTS \
+            aegis-cloud/target/x86_64-unknown-linux-musl/release/aegis-cloud \
+            "${VPS_USER}@${VPS_HOST}:/home/${VPS_USER}/aegis-cloud/aegis-cloud.new"
+
+          ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" 'bash -s' <<'EOF'
+          set -euo pipefail
+          cd /home/ubuntu/aegis-cloud
+          chmod +x aegis-cloud.new
+          if [ -f aegis-cloud ]; then cp aegis-cloud aegis-cloud.prev; fi
+          mv -f aegis-cloud.new aegis-cloud
+          sudo -n systemctl restart aegis-cloud
+          sleep 2
+          HEALTH_OK=0
+          for i in 1 2 3 4 5; do
+            if curl -fsS http://127.0.0.1:8787/health >/dev/null; then
+              HEALTH_OK=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$HEALTH_OK" -ne 1 ]; then
+            echo "Healthcheck failed! Rolling back to previous binary..."
+            if [ -f aegis-cloud.prev ]; then
+              mv -f aegis-cloud.prev aegis-cloud
+              sudo -n systemctl restart aegis-cloud
+            fi
+            sudo -n journalctl -u aegis-cloud -n 30 --no-pager || true
+            exit 1
+          fi
+          rm -f aegis-cloud.prev
+          echo "Local healthcheck passed:"
+          curl -fsS http://127.0.0.1:8787/health
+          echo ""
+          EOF
+
+      - name: Verify public HTTPS endpoint
+        run: |
+          set -euo pipefail
+          echo "Public health:"
+          curl -fsS https://api.aegispc.web.id/health
+          echo ""
+          echo "Public auth config:"
+          curl -fsS https://api.aegispc.web.id/v1/auth/config
+          echo ""
+
+      - name: Clean up SSH key
+        if: always()
+        run: rm -f ~/.ssh/aegis_deploy.pem

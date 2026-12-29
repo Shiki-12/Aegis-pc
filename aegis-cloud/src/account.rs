@@ -63,7 +63,7 @@ pub fn contains_forbidden_secret_key(value: &Value) -> Option<String> {
     }
 }
 
-/// `GET /v1/account/me`
+/// `GET /v1/account/me` & `GET /v1/account/overview`
 pub async fn get_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let claims = match authenticate_request(&headers, &state.config.jwt_secret) {
         Ok(c) => c,
@@ -99,7 +99,10 @@ pub async fn get_me(State(state): State<AppState>, headers: HeaderMap) -> Respon
             remaining_today: state.config.free_daily_ai_limit,
         });
     let devices = state.db.list_devices(&user.id).unwrap_or_default();
+    let device_count = devices.len();
     let sync_meta = state.db.get_sync_profile(&user.id).ok().flatten();
+    let sync_revision = sync_meta.as_ref().map(|s| s.revision).unwrap_or(0);
+    let sync_updated_at = sync_meta.as_ref().map(|s| s.updated_at.clone());
 
     (
         StatusCode::OK,
@@ -116,14 +119,45 @@ pub async fn get_me(State(state): State<AppState>, headers: HeaderMap) -> Respon
                 "lastLoginAt": user.last_login_at,
             },
             "quota": quota,
+            "syncRevision": sync_revision,
+            "deviceCount": device_count,
             "devices": devices,
             "sync": {
-                "revision": sync_meta.as_ref().map(|s| s.revision).unwrap_or(0),
-                "updatedAt": sync_meta.as_ref().map(|s| s.updated_at.clone()),
+                "revision": sync_revision,
+                "updatedAt": sync_updated_at,
             }
         })),
     )
         .into_response()
+}
+
+/// `GET /v1/account/overview` — Alias for dashboard summary payload.
+pub async fn get_overview(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    get_me(State(state), headers).await
+}
+
+/// `GET /v1/account/devices` — Lists devices linked to the authenticated account.
+pub async fn list_devices(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let claims = match authenticate_request(&headers, &state.config.jwt_secret) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+
+    match state.db.list_devices(&claims.sub) {
+        Ok(devices) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "devices": devices,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
 }
 
 /// `GET /v1/account/sync`
