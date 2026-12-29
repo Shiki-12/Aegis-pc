@@ -43,6 +43,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "aiGatewayReady": state.config.ai_gateway_ready(),
         "googleAuthReady": state.config.google_auth_ready(),
+        "googleWebAuthReady": state.config.google_web_auth_ready(),
         "emailAuthReady": state.config.email_auth_ready(),
     }))
 }
@@ -52,6 +53,7 @@ fn build_router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/v1/auth/config", get(auth::get_auth_config))
         .route("/v1/auth/google/exchange", post(auth::exchange_google_code))
+        .route("/v1/auth/google/web-signin", post(auth::google_web_signin))
         .route("/v1/auth/register", post(auth::register_email))
         .route("/v1/auth/verify-email", post(auth::verify_email_otp))
         .route("/v1/auth/resend-otp", post(auth::resend_otp))
@@ -60,6 +62,8 @@ fn build_router(state: AppState) -> Router {
         .route("/v1/auth/reset-password", post(auth::reset_password))
         .route("/v1/ai/quota", get(ai_gateway::get_ai_quota))
         .route("/v1/account/me", get(account::get_me).delete(account::delete_me))
+        .route("/v1/account/overview", get(account::get_overview))
+        .route("/v1/account/devices", get(account::list_devices))
         .route(
             "/v1/account/devices/{device_id}",
             delete(account::delete_device),
@@ -598,5 +602,158 @@ mod tests {
         assert!(db.get_sync_profile(&u.id).expect("sync gone").is_none());
         assert!(db.list_devices(&u.id).expect("devices gone").is_empty());
         assert!(!db.delete_user_by_id(&u.id).expect("second delete false"));
+    }
+
+    #[tokio::test]
+    async fn auth_config_exposes_optional_google_web_client_id() {
+        use super::auth::get_auth_config;
+        use super::config::AppConfig;
+        use super::rate_limit::IpRateLimiter;
+        use super::AppState;
+        use axum::extract::State;
+        use reqwest::Client;
+
+        let make_state = |web_id: Option<&str>| AppState {
+            config: AppConfig {
+                bind_addr: "127.0.0.1".to_string(),
+                port: 0,
+                database_path: ":memory:".to_string(),
+                jwt_secret: "test-secret".to_string(),
+                google_client_id: Some("desktop-client-id.apps.googleusercontent.com".to_string()),
+                google_client_secret: Some("desktop-secret".to_string()),
+                google_web_client_id: web_id.map(|s| s.to_string()),
+                resend_api_key: None,
+                email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
+                otp_ttl_minutes: 10,
+                otp_resend_cooldown_secs: 60,
+                xkiro_base_url: "https://api.xkiro.com/v1/chat/completions".to_string(),
+                xkiro_api_key: None,
+                xkiro_model: "qwen/qwen3.8-max:free".to_string(),
+                free_daily_ai_limit: 45,
+                anon_daily_ai_limit: 5,
+                ai_ip_per_minute_limit: 12,
+                ai_anon_ip_daily_limit: 10,
+                auth_ip_per_minute_limit: 10,
+            },
+            db: Db::open_in_memory().expect("db"),
+            http: Client::new(),
+            rate_limiter: IpRateLimiter::default(),
+        };
+
+        let axum::Json(unset_val) = get_auth_config(State(make_state(None))).await;
+        assert!(unset_val.get("googleWebClientId").is_some());
+        assert!(unset_val["googleWebClientId"].is_null());
+
+        let axum::Json(set_val) =
+            get_auth_config(State(make_state(Some("web-client.apps.googleusercontent.com")))).await;
+        assert_eq!(
+            set_val["googleWebClientId"],
+            "web-client.apps.googleusercontent.com"
+        );
+    }
+
+    #[tokio::test]
+    async fn web_google_signin_rejects_when_unconfigured_or_invalid_token() {
+        use super::auth::{
+            google_web_signin, validate_google_tokeninfo, GoogleTokenInfo, GoogleWebSignInRequest,
+        };
+        use super::config::AppConfig;
+        use super::rate_limit::IpRateLimiter;
+        use super::AppState;
+        use axum::extract::{ConnectInfo, State};
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::Json;
+        use reqwest::Client;
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        let make_state = |web_id: Option<&str>| AppState {
+            config: AppConfig {
+                bind_addr: "127.0.0.1".to_string(),
+                port: 0,
+                database_path: ":memory:".to_string(),
+                jwt_secret: "test-secret".to_string(),
+                google_client_id: None,
+                google_client_secret: None,
+                google_web_client_id: web_id.map(|s| s.to_string()),
+                resend_api_key: None,
+                email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
+                otp_ttl_minutes: 10,
+                otp_resend_cooldown_secs: 60,
+                xkiro_base_url: "https://api.xkiro.com/v1/chat/completions".to_string(),
+                xkiro_api_key: None,
+                xkiro_model: "qwen/qwen3.8-max:free".to_string(),
+                free_daily_ai_limit: 45,
+                anon_daily_ai_limit: 5,
+                ai_ip_per_minute_limit: 12,
+                ai_anon_ip_daily_limit: 10,
+                auth_ip_per_minute_limit: 10,
+            },
+            db: Db::open_in_memory().expect("db"),
+            http: Client::new(),
+            rate_limiter: IpRateLimiter::default(),
+        };
+
+        let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40000);
+
+        // Unconfigured GOOGLE_WEB_CLIENT_ID -> 503
+        let resp_unconf = google_web_signin(
+            State(make_state(None)),
+            ConnectInfo(peer),
+            HeaderMap::new(),
+            Json(GoogleWebSignInRequest {
+                credential: "fake.jwt.token".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(resp_unconf.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // Empty credential when configured -> 400
+        let resp_empty = google_web_signin(
+            State(make_state(Some("web-client.apps.googleusercontent.com"))),
+            ConnectInfo(peer),
+            HeaderMap::new(),
+            Json(GoogleWebSignInRequest {
+                credential: "   ".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(resp_empty.status(), StatusCode::BAD_REQUEST);
+
+        // Pure tokeninfo validation rejects wrong audience, unverified email, and bad issuer
+        let bad_aud = GoogleTokenInfo {
+            sub: Some("sub-1".to_string()),
+            aud: Some("other-client.apps.googleusercontent.com".to_string()),
+            iss: Some("https://accounts.google.com".to_string()),
+            email: Some("user@example.com".to_string()),
+            email_verified: Some(json!("true")),
+            name: Some("Alice".to_string()),
+            picture: None,
+        };
+        assert!(validate_google_tokeninfo(&bad_aud, "web-client.apps.googleusercontent.com").is_err());
+
+        let unverified = GoogleTokenInfo {
+            aud: Some("web-client.apps.googleusercontent.com".to_string()),
+            email_verified: Some(json!("false")),
+            ..bad_aud
+        };
+        assert!(validate_google_tokeninfo(&unverified, "web-client.apps.googleusercontent.com").is_err());
+
+        let bad_iss = GoogleTokenInfo {
+            iss: Some("https://evil.example.com".to_string()),
+            email_verified: Some(json!("true")),
+            ..unverified
+        };
+        assert!(validate_google_tokeninfo(&bad_iss, "web-client.apps.googleusercontent.com").is_err());
+
+        let valid = GoogleTokenInfo {
+            iss: Some("accounts.google.com".to_string()),
+            ..bad_iss
+        };
+        let (sub, email, name, _) =
+            validate_google_tokeninfo(&valid, "web-client.apps.googleusercontent.com")
+                .expect("valid tokeninfo");
+        assert_eq!(sub, "sub-1");
+        assert_eq!(email, "user@example.com");
+        assert_eq!(name, "Alice");
     }
 }

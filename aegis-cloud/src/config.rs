@@ -24,6 +24,7 @@ pub struct AppConfig {
     pub jwt_secret: String,
     pub google_client_id: Option<String>,
     pub google_client_secret: Option<String>,
+    pub google_web_client_id: Option<String>,
     pub resend_api_key: Option<String>,
     pub email_from: String,
     pub otp_ttl_minutes: i64,
@@ -65,6 +66,7 @@ impl AppConfig {
 
         let google_client_id = non_empty_env("GOOGLE_CLIENT_ID");
         let google_client_secret = non_empty_env("GOOGLE_CLIENT_SECRET");
+        let google_web_client_id = non_empty_env("GOOGLE_WEB_CLIENT_ID");
 
         let resend_api_key = non_empty_env("RESEND_API_KEY");
         let email_from =
@@ -113,6 +115,7 @@ impl AppConfig {
             jwt_secret,
             google_client_id,
             google_client_secret,
+            google_web_client_id,
             resend_api_key,
             email_from,
             otp_ttl_minutes,
@@ -134,6 +137,10 @@ impl AppConfig {
 
     pub fn google_auth_ready(&self) -> bool {
         self.google_client_id.is_some() && self.google_client_secret.is_some()
+    }
+
+    pub fn google_web_auth_ready(&self) -> bool {
+        self.google_web_client_id.is_some()
     }
 
     pub fn email_auth_ready(&self) -> bool {

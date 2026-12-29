@@ -22,6 +22,7 @@ use std::net::SocketAddr;
 
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GOOGLE_USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v3/userinfo";
+const GOOGLE_TOKENINFO_URL: &str = "https://oauth2.googleapis.com/tokeninfo";
 const JWT_EXPIRY_DAYS: i64 = 30;
 pub const OTP_MAX_ATTEMPTS: i64 = 5;
 pub const OTP_HOURLY_LIMIT_PER_EMAIL: i64 = 5;
@@ -110,6 +111,30 @@ pub struct ResetPasswordRequest {
     pub email: String,
     pub code: String,
     pub new_password: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleWebSignInRequest {
+    pub credential: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GoogleTokenInfo {
+    #[serde(default)]
+    pub sub: Option<String>,
+    #[serde(default)]
+    pub aud: Option<String>,
+    #[serde(default)]
+    pub iss: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub email_verified: Option<serde_json::Value>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub picture: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -468,11 +493,66 @@ fn encode_form_body(params: &[(&str, &str)]) -> String {
 // Public Auth Endpoints
 // ---------------------------------------------------------------------------
 
+pub fn validate_google_tokeninfo(
+    info: &GoogleTokenInfo,
+    expected_client_id: &str,
+) -> Result<(String, String, String, Option<String>), &'static str> {
+    let aud = info.aud.as_deref().map(str::trim).unwrap_or("");
+    if aud.is_empty() || aud != expected_client_id.trim() {
+        return Err("Google token audience does not match this application.");
+    }
+
+    let iss = info.iss.as_deref().map(str::trim).unwrap_or("");
+    if iss != "accounts.google.com" && iss != "https://accounts.google.com" {
+        return Err("Google token issuer is invalid.");
+    }
+
+    let verified = match &info.email_verified {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::String(s)) => s.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    };
+    if !verified {
+        return Err("Google account email is not verified.");
+    }
+
+    let sub = info.sub.as_deref().map(str::trim).unwrap_or("");
+    if sub.is_empty() {
+        return Err("Google token is missing subject identifier.");
+    }
+
+    let email = info
+        .email
+        .as_deref()
+        .map(normalize_email)
+        .unwrap_or_default();
+    if !is_valid_email(&email) {
+        return Err("Google token does not contain a valid email address.");
+    }
+
+    let name = info
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("AegisPC User")
+        .to_string();
+    let picture = info
+        .picture
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    Ok((sub.to_string(), email, name, picture))
+}
+
 /// `GET /v1/auth/config` — Public safe metadata (never leaks secrets).
 pub async fn get_auth_config(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(json!({
         "googleAuthReady": state.config.google_auth_ready(),
         "googleClientId": state.config.google_client_id,
+        "googleWebClientId": state.config.google_web_client_id,
         "emailAuthReady": state.config.email_auth_ready(),
         "managedAiReady": state.config.ai_gateway_ready(),
         "defaultModel": state.config.xkiro_model,
@@ -1256,6 +1336,119 @@ pub async fn exchange_google_code(
         payload.os_version.as_deref(),
         payload.app_version.as_deref(),
     );
+
+    build_auth_success_response(&state.db, &state.config, &user)
+}
+
+/// `POST /v1/auth/google/web-signin` — Verifies a Google Identity Services `id_token`
+/// against Google's official `tokeninfo` endpoint and issues an AegisPC JWT.
+pub async fn google_web_signin(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(payload): Json<GoogleWebSignInRequest>,
+) -> Response {
+    if let Some(resp) = enforce_auth_rate_limit(&state, peer, &headers, "google_web_signin") {
+        return resp;
+    }
+
+    let Some(ref web_client_id) = state.config.google_web_client_id else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "ok": false,
+                "errorCode": "GOOGLE_WEB_NOT_CONFIGURED",
+                "error": "Google Sign-In for web is not configured on this server."
+            })),
+        )
+            .into_response();
+    };
+
+    let credential = payload.credential.trim();
+    if credential.is_empty() || credential.len() > 8192 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "errorCode": "INVALID_GOOGLE_TOKEN",
+                "error": "Missing or invalid Google credential token."
+            })),
+        )
+            .into_response();
+    }
+
+    let verify_url = format!("{GOOGLE_TOKENINFO_URL}?id_token={}", url_encode(credential));
+    let info_resp = match state.http.get(&verify_url).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("Google tokeninfo request failed: {e}");
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "ok": false,
+                    "errorCode": "GOOGLE_VERIFY_UNREACHABLE",
+                    "error": "Failed to reach Google token verification endpoint."
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    if !info_resp.status().is_success() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "ok": false,
+                "errorCode": "INVALID_GOOGLE_TOKEN",
+                "error": "Google rejected this sign-in credential."
+            })),
+        )
+            .into_response();
+    }
+
+    let info: GoogleTokenInfo = match info_resp.json().await {
+        Ok(t) => t,
+        Err(_) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "ok": false,
+                    "errorCode": "INVALID_GOOGLE_TOKEN",
+                    "error": "Invalid Google token verification payload."
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let (sub, email, name, picture) = match validate_google_tokeninfo(&info, web_client_id) {
+        Ok(validated) => validated,
+        Err(msg) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "ok": false,
+                    "errorCode": "INVALID_GOOGLE_TOKEN",
+                    "error": msg
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let user = match state
+        .db
+        .upsert_google_user(&sub, &email, &name, picture.as_deref())
+    {
+        Ok(u) => u,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e })),
+            )
+                .into_response();
+        }
+    };
 
     build_auth_success_response(&state.db, &state.config, &user)
 }
