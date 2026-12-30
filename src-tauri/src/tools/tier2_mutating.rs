@@ -95,9 +95,15 @@ pub struct CleanCacheResult {
     pub target_summaries: Vec<CleanTargetSummary>,
 }
 
-fn clean_dir_contents_safe(dir: &Path, is_root: bool) -> (u64, u64, u64) {
+fn clean_dir_contents_safe(dir: &Path, _is_root: bool) -> (u64, u64, u64) {
     if !dir.exists() {
         return (0, 0, 0);
+    }
+    // Never follow a symlinked root cache directory outside its whitelisted location.
+    if let Ok(root_meta) = std::fs::symlink_metadata(dir) {
+        if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+            return (0, 0, 1);
+        }
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return (0, 0, 1);
@@ -109,24 +115,30 @@ fn clean_dir_contents_safe(dir: &Path, is_root: bool) -> (u64, u64, u64) {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
+        // Use file_type() (lstat semantics) so symlinks are never followed into arbitrary paths.
+        let Ok(file_type) = entry.file_type() else {
             skipped = skipped.saturating_add(1);
             continue;
         };
-        if meta.is_file() {
-            let len = meta.len();
+        if file_type.is_symlink() {
+            skipped = skipped.saturating_add(1);
+            continue;
+        }
+        if file_type.is_file() {
+            let len = std::fs::symlink_metadata(&path).map(|m| m.len()).unwrap_or(0);
             if std::fs::remove_file(&path).is_ok() {
                 freed_bytes = freed_bytes.saturating_add(len);
                 deleted = deleted.saturating_add(1);
             } else {
                 skipped = skipped.saturating_add(1);
             }
-        } else if meta.is_dir() {
+        } else if file_type.is_dir() {
             let (b, d, s) = clean_dir_contents_safe(&path, false);
             freed_bytes = freed_bytes.saturating_add(b);
             deleted = deleted.saturating_add(d);
             skipped = skipped.saturating_add(s);
-            if !is_root {
+            // `path` is always a child of `dir`, never the whitelisted root itself.
+            if s == 0 {
                 let _ = std::fs::remove_dir(&path);
             }
         }
@@ -162,8 +174,96 @@ fn empty_recycle_bin_silent() -> (u64, u64, bool) {
 }
 
 #[cfg(not(target_os = "windows"))]
+fn empty_xdg_trash_in(trash_base: &Path) -> (u64, u64, u64, bool) {
+    let trash_files = trash_base.join("files");
+    let trash_info = trash_base.join("info");
+
+    if !trash_files.exists() {
+        return (0, 0, 0, true);
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&trash_files) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return (0, 0, 1, false);
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(&trash_files) else {
+        return (0, 0, 1, false);
+    };
+
+    let mut freed_bytes = 0u64;
+    let mut deleted = 0u64;
+    let mut skipped = 0u64;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let Ok(file_type) = entry.file_type() else {
+            skipped = skipped.saturating_add(1);
+            continue;
+        };
+
+        let removed = if file_type.is_symlink() {
+            // In XDG Trash, a trashed symlink itself can be unlinked without touching its target.
+            if std::fs::remove_file(&path).is_ok() {
+                deleted = deleted.saturating_add(1);
+                true
+            } else {
+                skipped = skipped.saturating_add(1);
+                false
+            }
+        } else if file_type.is_file() {
+            let len = std::fs::symlink_metadata(&path).map(|m| m.len()).unwrap_or(0);
+            if std::fs::remove_file(&path).is_ok() {
+                freed_bytes = freed_bytes.saturating_add(len);
+                deleted = deleted.saturating_add(1);
+                true
+            } else {
+                skipped = skipped.saturating_add(1);
+                false
+            }
+        } else if file_type.is_dir() {
+            let (b, d, s) = clean_dir_contents_safe(&path, false);
+            freed_bytes = freed_bytes.saturating_add(b);
+            deleted = deleted.saturating_add(d);
+            skipped = skipped.saturating_add(s);
+            if s == 0 && std::fs::remove_dir(&path).is_ok() {
+                true
+            } else {
+                if s == 0 {
+                    skipped = skipped.saturating_add(1);
+                }
+                false
+            }
+        } else {
+            skipped = skipped.saturating_add(1);
+            false
+        };
+
+        // Only remove the matching .trashinfo metadata when the trashed entry itself was deleted.
+        if removed && trash_info.is_dir() {
+            let mut info_name = name;
+            info_name.push(".trashinfo");
+            let info_path = trash_info.join(info_name);
+            if std::fs::symlink_metadata(&info_path)
+                .map(|m| m.file_type().is_file())
+                .unwrap_or(false)
+            {
+                let _ = std::fs::remove_file(&info_path);
+            }
+        }
+    }
+
+    (freed_bytes, deleted, skipped, true)
+}
+
+#[cfg(not(target_os = "windows"))]
 fn empty_recycle_bin_silent() -> (u64, u64, bool) {
-    (0, 0, false)
+    // XDG Trash specification: ~/.local/share/Trash/{files,info}
+    let Some(data_dir) = dirs::data_local_dir() else {
+        return (0, 0, false);
+    };
+    let (freed, deleted, _skipped, ok) = empty_xdg_trash_in(&data_dir.join("Trash"));
+    (freed, deleted, ok)
 }
 
 pub fn clean_temp_cache_impl(db: &DbState, target_ids: Vec<String>) -> CleanCacheResult {
@@ -174,8 +274,20 @@ pub fn clean_temp_cache_impl(db: &DbState, target_ids: Vec<String>) -> CleanCach
     let mut total_skipped = 0u64;
     let mut summaries = Vec::new();
 
+    let is_elevated = is_current_process_elevated();
     for def in whitelist {
         if !target_ids.iter().any(|id| id == def.id) {
+            continue;
+        }
+        if def.requires_admin && !is_elevated {
+            total_skipped = total_skipped.saturating_add(1);
+            summaries.push(CleanTargetSummary {
+                id: def.id.to_string(),
+                label: def.label.to_string(),
+                freed_mb: 0.0,
+                deleted_files: 0,
+                skipped_locked_files: 1,
+            });
             continue;
         }
         let (bytes, deleted, skipped) = if def.is_recycle_bin {
@@ -824,7 +936,9 @@ pub async fn execute_rollback_session(
 
 #[cfg(test)]
 mod tests {
-    use super::validate_winget_package_id;
+    use super::{clean_dir_contents_safe, validate_winget_package_id};
+    #[cfg(not(target_os = "windows"))]
+    use super::empty_xdg_trash_in;
 
     #[test]
     fn validates_winget_package_ids_strictly() {
@@ -839,5 +953,74 @@ mod tests {
         assert!(validate_winget_package_id("foo bar").is_err());
         assert!(validate_winget_package_id("..\\evil").is_err());
         assert!(validate_winget_package_id("").is_err());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn clean_dir_skips_symlinks_without_touching_targets() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("aegis_clean_test_{}", uuid::Uuid::new_v4()));
+        let cache = base.join("cache");
+        let outside = base.join("outside");
+        let subdir = cache.join("sub");
+        std::fs::create_dir_all(&subdir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let regular = cache.join("temp.bin");
+        let nested = subdir.join("nested.bin");
+        let secret = outside.join("keep.txt");
+        std::fs::write(&regular, b"12345").unwrap();
+        std::fs::write(&nested, b"abcdef").unwrap();
+        std::fs::write(&secret, b"important").unwrap();
+        symlink(&outside, cache.join("link_to_outside")).unwrap();
+        symlink(&secret, cache.join("link_to_secret")).unwrap();
+
+        let (freed, deleted, skipped) = clean_dir_contents_safe(&cache, true);
+        assert_eq!(freed, 11);
+        assert_eq!(deleted, 2);
+        assert_eq!(skipped, 2);
+        assert!(!regular.exists());
+        assert!(!nested.exists());
+        assert!(!subdir.exists());
+        assert!(cache.exists(), "root cache dir must remain");
+        assert!(secret.exists(), "symlink target must never be touched");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn empty_xdg_trash_removes_only_matching_trashinfo() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("aegis_trash_test_{}", uuid::Uuid::new_v4()));
+        let files = base.join("files");
+        let info = base.join("info");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::create_dir_all(&info).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let target = outside.join("keep.txt");
+        std::fs::write(&target, b"stay").unwrap();
+        std::fs::write(files.join("old.txt"), b"hello").unwrap();
+        std::fs::write(info.join("old.txt.trashinfo"), b"[Trash Info]\n").unwrap();
+        symlink(&target, files.join("old_link")).unwrap();
+        std::fs::write(info.join("old_link.trashinfo"), b"[Trash Info]\n").unwrap();
+        // Unrelated metadata (e.g. item that was not deleted) must be preserved
+        std::fs::write(info.join("other.txt.trashinfo"), b"[Trash Info]\n").unwrap();
+
+        let (freed, deleted, skipped, ok) = empty_xdg_trash_in(&base);
+        assert!(ok);
+        assert_eq!(freed, 5);
+        assert_eq!(deleted, 2);
+        assert_eq!(skipped, 0);
+        assert!(!files.join("old.txt").exists());
+        assert!(!info.join("old.txt.trashinfo").exists());
+        assert!(!files.join("old_link").exists());
+        assert!(!info.join("old_link.trashinfo").exists());
+        assert!(info.join("other.txt.trashinfo").exists());
+        assert!(target.exists(), "target of trashed symlink must remain");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

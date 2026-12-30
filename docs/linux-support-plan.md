@@ -1,9 +1,9 @@
 # AegisPC Linux Support Plan
 
-> **Status:** Phase 2 Complete (commit `efea57c`)
+> **Status:** Phase 3 In Progress (Phase 0-2 Complete)
 > **Scope:** Native Linux desktop support for AegisPC (Tauri v2 + Rust), while keeping Windows as the reference platform.
 > **Branch:** `linux-support`
-> **Next:** Phase 3 — HITL actions, privileged helper, AI tools on Linux
+> **Next:** Phase 3 — `aegispc-helper` D-Bus daemon, live helper client, power/service/DNS mutations, Linux rollback
 
 ## 1. Goals & Non-Goals
 
@@ -199,19 +199,21 @@ Phases 1–2 must not require root or a running helper. Thermal/hardware data th
 - `node scripts/verify-i18n.mjs`: EN=1076, ID=1076, 0 leaks
 - User confirmed app runs on Fedora 45 KDE Plasma 6.8.4 Wayland ThinkPad
 
-### Phase 3 — HITL actions, helper, AI on Linux (NEXT)
-- Privileged helper crate + D-Bus interface + polkit policy; packaging and install docs.
-- Linux Tier-2 actions (argv-only, approval-token bound, audited):
-  - cache clean with trash/manifest + rollback where safe,
-  - terminate/restart user processes (protected denylist),
-  - toggle XDG startup entry,
-  - power profile switch with saved previous profile,
-  - systemd unit start/stop/restart for allowed units via helper,
-  - DNS cache flush / network restart via helper,
-  - lock session (remote/fleet).
-- Linux rollback: record modified config files/normalized changes in `rollback_sessions`, execute rollback for supported actions.
-- Agent registry: platform-specific schemas + tool names; replace `run_readonly_pwsh` with native Linux diagnostics / strict argv runner; update `pwsh_harness` or split into `shell_harness/` with per-OS modules; add prompt-injection and secret denylist tests for Linux commands.
-- Frontend action/plan labels, risk levels, and reversibility for Linux tools; both languages.
+### Phase 3 — HITL actions, helper, AI on Linux (IN PROGRESS)
+Done so far:
+- User-owned cache cleanup enabled on Linux (`cache_cleanup = true`), symlink-safe traversal using `file_type()`/`symlink_metadata`, and non-elevated guard skipping `requires_admin` targets.
+- XDG Trash emptying (`~/.local/share/Trash/{files,info}`) removing `.trashinfo` only when the matching trashed item was actually deleted.
+- Remote/Fleet screen lock on Linux via `loginctl lock-session` (no root required).
+- Privileged helper boundary (`src-tauri/src/platform/helper.rs`) with runtime status detection and strict validators for systemd unit names (blocks protected units and traversal), actions (`start`/`stop`/`restart`), power profiles, and cache target IDs.
+- Polkit policy and D-Bus system bus activation/config files under `packaging/linux/` (typed operations only, no generic root shell RPC).
+- Capability-aware AI agent tool registry (`src-tauri/src/agent/tool_registry.rs`): exposes native read-only probes instead of `run_readonly_pwsh` on Linux, filters `propose_action_plan` tool enum by active capabilities, and enforces capability gating inside both `validate_proposed_plan_item` and `execute_approved_tier2_tool`.
+- Unit tests added for symlink-safe cache cleanup, selective XDG Trash `.trashinfo` removal, helper validators, and capability gating (`88 passed`).
+
+Remaining in Phase 3:
+- Privileged helper binary (`aegispc-helper`) implementing typed `com.aegispc.Helper1` D-Bus methods with polkit authorization and caller UID checks.
+- Live D-Bus client calls in AegisPC for DMI memory details, power profile switching (with rollback), allowed systemd unit control, and DNS flush.
+- Linux rollback execution for supported actions (`rollback_sessions`).
+- Split/extend command harness docs & tests for any future native read-only argv runner and frontend Linux plan labels/reversibility strings.
 
 **Exit criteria:** A Tier-2 action cannot run without approval token; all Linux mutations go through helper or user-owned XDG files; audit/rollback verified; no generic root shell RPC exists.
 

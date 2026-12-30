@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>AegisPC</vendor>
+  <vendor_url>https://github.com/Shiki-12/Aegis-pc</vendor_url>
+
+  <action id="com.aegispc.helper.read-dmi-memory">
+    <description>Read detailed memory module specifications</description>
+    <message>Authentication is required to read SMBIOS/DMI memory stick details.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="com.aegispc.helper.set-power-profile">
+    <description>Switch system power profile</description>
+    <message>Authentication is required to change the system power profile.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="com.aegispc.helper.control-service">
+    <description>Start, stop, or restart an allowed systemd service</description>
+    <message>Authentication is required to control a system service.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="com.aegispc.helper.flush-dns">
+    <description>Flush system DNS resolver cache</description>
+    <message>Authentication is required to flush the system DNS cache.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

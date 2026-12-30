@@ -3,6 +3,7 @@
 //! Windows remains the reference platform. Linux code reports honest capabilities so the
 //! backend and UI can degrade gracefully instead of pretending Windows-only features exist.
 
+pub mod helper;
 pub mod paths;
 pub mod xdg;
 
@@ -213,7 +214,7 @@ pub fn collect_platform_capabilities() -> PlatformCapabilities {
             package_mutations: false,
             power_profile_mutations: false,
             hardware_mutations: false,
-            cache_cleanup: false,
+            cache_cleanup: cfg!(target_os = "linux"),
             credential_storage_message: "Linux credential storage is not enabled yet. Account sign-in stays disabled until Secret Service support is added.".to_string(),
         }
     }
@@ -236,11 +237,7 @@ pub fn collect_platform_info() -> PlatformInfo {
     } else {
         String::new()
     };
-    let elevation_method = if cfg!(target_os = "windows") {
-        "uac".to_string()
-    } else {
-        "polkit-helper-pending".to_string()
-    };
+    let elevation_method = helper::probe_helper_status().elevation_method;
 
     PlatformInfo {
         platform,

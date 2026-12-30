@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=com.aegispc.Helper1
+Exec=/usr/libexec/aegispc-helper
+User=root

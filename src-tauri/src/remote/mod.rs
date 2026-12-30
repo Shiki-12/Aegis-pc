@@ -1136,9 +1136,22 @@ fn lock_windows_workstation() -> Result<(), String> {
     unsafe { LockWorkStation() }.map_err(|e| format!("Failed to lock Windows screen: {e}"))
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
 fn lock_windows_workstation() -> Result<(), String> {
-    Err("LockWorkStation is supported on Windows only.".to_string())
+    let status = std::process::Command::new("loginctl")
+        .arg("lock-session")
+        .status()
+        .map_err(|e| format!("Failed to invoke loginctl lock-session: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("loginctl lock-session exited with status {status}."))
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn lock_windows_workstation() -> Result<(), String> {
+    Err("Screen lock is supported on Windows and systemd-logind Linux sessions only.".to_string())
 }
 
 async fn action_lock_pc(

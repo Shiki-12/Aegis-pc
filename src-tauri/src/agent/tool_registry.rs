@@ -72,15 +72,42 @@ pub fn sanitize_and_truncate(raw: &str, max_chars: usize) -> String {
 }
 
 /// Streamlined OpenAI-compatible tool catalog sent to the LLM (5 core read-only tools +
+/// Returns whether a Tier-2 tool is permitted under the active platform capabilities.
+pub fn is_tier2_tool_supported(
+    tool: &str,
+    caps: &crate::platform::PlatformCapabilities,
+) -> bool {
+    match tool {
+        "clean_temp_cache" => caps.cache_cleanup,
+        "terminate_user_process" => true,
+        "disable_startup_item" => caps.xdg_autostart || caps.task_manager_startup,
+        "set_power_profile" => caps.power_profile_mutations,
+        "winget_install_or_upgrade" | "winget_repair_package" => {
+            caps.winget && caps.package_mutations
+        }
+        "flush_network_and_dns" | "run_pwsh_command" => caps.powershell_diagnostics,
+        "run_safe_ram_trim" => caps.ram_trim,
+        "restart_problem_device" => caps.hardware_mutations,
+        "fleet_dispatch_action" => true,
+        _ => false,
+    }
+}
+
+/// Builds the streamlined tool schema array (core telemetry + platform-appropriate diagnostics +
 /// optional `get_fleet_summary` + optional HITL `propose_action_plan`).
 /// Legacy Tier-1 functions remain intact in `tier1_readonly.rs` and `execute_tier1_tool()`.
 pub fn get_agent_tools_schema(include_fleet: bool, include_propose_plan: bool) -> Vec<Value> {
+    let caps = crate::platform::collect_platform_capabilities();
     let mut tools = vec![
         json!({
             "type": "function",
             "function": {
                 "name": "get_system_telemetry",
-                "description": "Get live Windows CPU %, RAM GB/%, Disk C: free GB/%, uptime, Health Score, plus concise thermal and power plan summary (<10ms).",
+                "description": if caps.powershell_diagnostics {
+                    "Get live Windows CPU %, RAM GB/%, Disk C: free GB/%, uptime, Health Score, plus concise thermal and power plan summary (<10ms)."
+                } else {
+                    "Get live system CPU %, RAM GB/%, root disk free GB/%, uptime, Health Score, plus concise thermal and power profile summary (<10ms)."
+                },
                 "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
             }
         }),
@@ -88,7 +115,7 @@ pub fn get_agent_tools_schema(include_fleet: bool, include_propose_plan: bool) -
             "type": "function",
             "function": {
                 "name": "get_hardware_profile",
-                "description": "Get cached hardware specs (About Computer): OS build, CPU model/cores/cache, Installed vs Usable RAM & slots, GPU/VRAM, Display, NVMe/SSD health, Motherboard/BIOS, and Battery.",
+                "description": "Get cached hardware specs (About Computer): OS build, CPU model/cores/cache, RAM & slots (when accessible), GPU/VRAM, Display, NVMe/SSD health, Motherboard/BIOS, and Battery.",
                 "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
             }
         }),
@@ -96,7 +123,7 @@ pub fn get_agent_tools_schema(include_fleet: bool, include_propose_plan: bool) -
             "type": "function",
             "function": {
                 "name": "list_top_processes",
-                "description": "List heaviest grouped Windows apps with RAM MB/%, CPU %, PIDs, and isProtected flag.",
+                "description": "List heaviest grouped applications with RAM MB/%, CPU %, PIDs, and isProtected flag.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -118,7 +145,10 @@ pub fn get_agent_tools_schema(include_fleet: bool, include_propose_plan: bool) -
                 }
             }
         }),
-        json!({
+    ];
+
+    if caps.powershell_diagnostics {
+        tools.push(json!({
             "type": "function",
             "function": {
                 "name": "run_readonly_pwsh",
@@ -138,8 +168,77 @@ pub fn get_agent_tools_schema(include_fleet: bool, include_propose_plan: bool) -
                     "required": ["script", "reason"]
                 }
             }
-        }),
-    ];
+        }));
+    } else {
+        // Non-Windows platforms expose native read-only diagnostic probes instead of PowerShell.
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "read_windows_event_logs",
+                "description": "Read recent system crash and error events from the native journal (read-only, sanitized paths).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "hours": { "type": "integer", "minimum": 1, "maximum": 168, "description": "Lookback window in hours (default 48)" }
+                    }
+                }
+            }
+        }));
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "audit_startup_items",
+                "description": "List desktop autostart entries and whether they are enabled.",
+                "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
+            }
+        }));
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "scan_reclaimable_cache",
+                "description": "Scan whitelisted user cache directories and XDG Trash sizes (read-only).",
+                "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
+            }
+        }));
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "check_driver_health",
+                "description": "Inspect PCI/kernel driver bindings and firmware inventory (read-only).",
+                "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
+            }
+        }));
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "check_winget_packages",
+                "description": "Check available package updates via native package managers (DNF/APT/pacman/zypper/Flatpak, read-only).",
+                "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
+            }
+        }));
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "inspect_safe_folders",
+                "description": "Inspect metadata-only sizes inside whitelisted safe scopes (crash_dumps, temp_breakdown, app_caches).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "scope": { "type": "string", "enum": ["crash_dumps", "temp_breakdown", "app_caches"] }
+                    },
+                    "required": ["scope"]
+                }
+            }
+        }));
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "get_thermal_and_power",
+                "description": "Read native thermal sensors, battery/AC status, and active power profile (read-only).",
+                "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
+            }
+        }));
+    }
 
     if include_fleet {
         tools.push(json!({
@@ -153,6 +252,14 @@ pub fn get_agent_tools_schema(include_fleet: bool, include_propose_plan: bool) -
     }
 
     if include_propose_plan {
+        let allowed_plan_tools: Vec<&str> = ALLOWED_TIER2_TOOLS
+            .iter()
+            .copied()
+            .filter(|tool| {
+                (*tool != "fleet_dispatch_action" || include_fleet)
+                    && is_tier2_tool_supported(tool, &caps)
+            })
+            .collect();
         tools.push(json!({
             "type": "function",
             "function": {
@@ -175,19 +282,7 @@ pub fn get_agent_tools_schema(include_fleet: bool, include_propose_plan: bool) -
                                     "title": { "type": "string" },
                                     "toolName": {
                                         "type": "string",
-                                        "enum": [
-                                            "clean_temp_cache",
-                                            "terminate_user_process",
-                                            "disable_startup_item",
-                                            "set_power_profile",
-                                            "winget_install_or_upgrade",
-                                            "winget_repair_package",
-                                            "flush_network_and_dns",
-                                            "run_safe_ram_trim",
-                                            "restart_problem_device",
-                                            "fleet_dispatch_action",
-                                            "run_pwsh_command"
-                                        ]
+                                        "enum": allowed_plan_tools
                                     },
                                     "toolArgs": {
                                         "type": "object",
@@ -507,6 +602,13 @@ pub fn validate_proposed_plan_item(
         return Err(format!("Blocked non-whitelisted tool '{tool}'."));
     }
 
+    let caps = crate::platform::collect_platform_capabilities();
+    if !is_tier2_tool_supported(tool, &caps) {
+        return Err(format!(
+            "Blocked tool '{tool}' because it is not enabled on this platform."
+        ));
+    }
+
     if tool == "fleet_dispatch_action" && !is_fleet_server {
         return Err("Blocked 'fleet_dispatch_action' because Fleet Server is not active.".to_string());
     }
@@ -672,6 +774,13 @@ pub fn execute_approved_tier2_tool(
     db: &DbState,
     fleet: &FleetState,
 ) -> Result<String, String> {
+    let caps = crate::platform::collect_platform_capabilities();
+    if !is_tier2_tool_supported(item.tool_name.as_str(), &caps) {
+        return Err(format!(
+            "Blocked Tier-2 tool '{}' because it is not enabled on this platform.",
+            item.tool_name
+        ));
+    }
     match item.tool_name.as_str() {
         "clean_temp_cache" => {
             let targets: Vec<String> = item
@@ -853,5 +962,32 @@ pub fn execute_approved_tier2_tool(
             )
         }
         other => Err(format!("Disallowed Tier-2 tool '{other}'.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_tier2_tool_supported;
+
+    #[test]
+    fn gates_tier2_tools_by_platform_capabilities() {
+        let caps = crate::platform::collect_platform_capabilities();
+        assert!(is_tier2_tool_supported("terminate_user_process", &caps));
+        assert!(is_tier2_tool_supported("disable_startup_item", &caps));
+        assert_eq!(is_tier2_tool_supported("clean_temp_cache", &caps), caps.cache_cleanup);
+        assert_eq!(
+            is_tier2_tool_supported("run_pwsh_command", &caps),
+            caps.powershell_diagnostics
+        );
+        assert_eq!(is_tier2_tool_supported("run_safe_ram_trim", &caps), caps.ram_trim);
+        assert_eq!(
+            is_tier2_tool_supported("set_power_profile", &caps),
+            caps.power_profile_mutations
+        );
+        assert_eq!(
+            is_tier2_tool_supported("restart_problem_device", &caps),
+            caps.hardware_mutations
+        );
+        assert!(!is_tier2_tool_supported("arbitrary_shell", &caps));
     }
 }
