@@ -4,6 +4,7 @@ version = "1.0.0"
 description = "AegisPC - Autonomous Windows Self-Healing & Performance Agent"
 authors = ["you"]
 edition = "2024"
+default-run = "aegis-pc"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
