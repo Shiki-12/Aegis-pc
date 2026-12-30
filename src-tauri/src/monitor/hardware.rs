@@ -19,7 +19,6 @@
 //!   - `format_hardware_anchor_summary()` gives Aegis concise, accurate real specs (never fakes data).
 
 use crate::db::DbState;
-#[cfg(target_os = "windows")]
 use crate::monitor::hidden_command;
 use crate::privilege::is_current_process_elevated;
 use serde::{Deserialize, Serialize};
@@ -872,6 +871,29 @@ struct RawRamModule {
     form_factor_code: Option<u32>,
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct LinuxRamModule {
+    bank_label: Option<String>,
+    capacity_bytes: Option<u64>,
+    speed_mhz: Option<u32>,
+    manufacturer: Option<String>,
+    form_factor: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+impl From<LinuxRamModule> for RawRamModule {
+    fn from(linux: LinuxRamModule) -> Self {
+        RawRamModule {
+            bank_label: linux.bank_label,
+            capacity_bytes: linux.capacity_bytes,
+            speed_mhz: linux.speed_mhz,
+            manufacturer: linux.manufacturer,
+            form_factor_code: None,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct RawDriveMapEntry {
     drive_letter: Option<String>,
@@ -912,7 +934,7 @@ struct RawGpuItem {
     video_processor: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct RawWmiExtended {
     os_arch: Option<String>,
     chassis_types: Option<Vec<u32>>,
@@ -1115,7 +1137,142 @@ try {
     serde_json::from_str::<RawWmiExtended>(trimmed).ok()
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn probe_layer2_cim_isolated() -> Option<RawWmiExtended> {
+    // Linux Layer 2: dmidecode for memory modules (requires root or sudo)
+    // When unavailable, falls back to basic /proc/meminfo total (handled in Layer 1)
+    // User can run with sudo or configure polkit for detailed RAM stick info
+    let ram_modules = parse_dmidecode_memory();
+    if ram_modules.is_empty() {
+        return None;
+    }
+    let ram_slots_used = ram_modules.len();
+    let ram_slots_total = count_total_memory_slots();
+    let ram_speed_mhz = ram_modules
+        .iter()
+        .filter_map(|m| m.speed_mhz)
+        .max();
+    let ram_type_code = ram_modules
+        .first()
+        .and_then(|m| m.form_factor.as_ref())
+        .and_then(|s| parse_ddr_type_code(s));
+    
+    Some(RawWmiExtended {
+        ram_modules: Some(ram_modules.into_iter().map(|m| m.into()).collect()),
+        ram_slots_used: Some(ram_slots_used),
+        ram_slots_total,
+        ram_speed_mhz,
+        ram_type_code,
+        ..Default::default()
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn parse_dmidecode_memory() -> Vec<LinuxRamModule> {
+    let output = match hidden_command("dmidecode")
+        .args(["-t", "memory"])
+        .output()
+    {
+        Ok(out) if out.status.success() => out,
+        _ => return Vec::new(),
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut modules = Vec::new();
+    let mut current = LinuxRamModule::default();
+    let mut in_device = false;
+    
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Memory Device") {
+            if in_device && current.capacity_bytes.unwrap_or(0) > 0 {
+                modules.push(current);
+            }
+            current = LinuxRamModule::default();
+            in_device = true;
+            continue;
+        }
+        if !in_device {
+            continue;
+        }
+        if let Some(value) = trimmed.strip_prefix("Locator: ") {
+            current.bank_label = Some(value.to_string());
+        } else if let Some(value) = trimmed.strip_prefix("Size: ") {
+            if !value.contains("No Module Installed") {
+                current.capacity_bytes = parse_dmidecode_size(value);
+            }
+        } else if let Some(value) = trimmed.strip_prefix("Speed: ") {
+            if let Some(mhz) = value.split_whitespace().next().and_then(|s| s.parse::<u32>().ok()) {
+                if mhz > 0 {
+                    current.speed_mhz = Some(mhz);
+                }
+            }
+        } else if let Some(value) = trimmed.strip_prefix("Manufacturer: ") {
+            if !value.is_empty() && value != "Unknown" && value != "NO DIMM" {
+                current.manufacturer = Some(value.to_string());
+            }
+        } else if let Some(value) = trimmed.strip_prefix("Type: ") {
+            current.form_factor = Some(value.to_string());
+        } else if let Some(value) = trimmed.strip_prefix("Form Factor: ") {
+            if current.form_factor.is_none() {
+                current.form_factor = Some(value.to_string());
+            }
+        }
+    }
+    if in_device && current.capacity_bytes.unwrap_or(0) > 0 {
+        modules.push(current);
+    }
+    modules
+}
+
+#[cfg(target_os = "linux")]
+fn parse_dmidecode_size(value: &str) -> Option<u64> {
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let number: u64 = parts[0].parse().ok()?;
+    let multiplier = match parts[1] {
+        "MB" => 1_048_576,
+        "GB" => 1_073_741_824,
+        "TB" => 1_099_511_627_776,
+        _ => return None,
+    };
+    Some(number * multiplier)
+}
+
+#[cfg(target_os = "linux")]
+fn count_total_memory_slots() -> Option<u32> {
+    let output = hidden_command("dmidecode")
+        .args(["-t", "16"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        if let Some(value) = line.trim().strip_prefix("Number Of Devices: ") {
+            if let Ok(count) = value.parse::<u32>() {
+                return Some(count);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn parse_ddr_type_code(type_str: &str) -> Option<u32> {
+    match type_str {
+        "DDR" => Some(20),
+        "DDR2" => Some(21),
+        "DDR3" => Some(24),
+        "DDR4" => Some(26),
+        "DDR5" => Some(34),
+        "LPDDR4" => Some(30),
+        "LPDDR5" => Some(33),
+        _ => None,
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn probe_layer2_cim_isolated() -> Option<RawWmiExtended> {
     None
 }
@@ -1280,14 +1437,30 @@ fn collect_hardware_profile_fresh() -> HardwareProfile {
         .and_then(|w| w.ram_modules.as_ref())
         .map(|list| {
             list.iter()
-                .map(|m| RamModuleInfo {
-                    bank_label: m.bank_label.clone().unwrap_or_else(|| "Slot".to_string()),
-                    capacity_gb: ((m.capacity_bytes.unwrap_or(0) as f64 / 1_073_741_824.0) * 10.0)
-                        .round()
-                        / 10.0,
-                    speed_mhz: m.speed_mhz.filter(|&v| v > 0),
-                    manufacturer: m.manufacturer.clone().unwrap_or_default(),
-                    form_factor: map_ram_form_factor(m.form_factor_code.unwrap_or(0)).to_string(),
+                .map(|m| {
+                    #[cfg(target_os = "linux")]
+                    let form_factor = {
+                        // On Linux, dmidecode gives us the Type field directly (DDR4, DDR5, etc)
+                        // We should display that as the form_factor
+                        let ff_code = m.form_factor_code.unwrap_or(0);
+                        if ff_code == 0 {
+                            "DIMM".to_string()
+                        } else {
+                            map_ram_form_factor(ff_code).to_string()
+                        }
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let form_factor = map_ram_form_factor(m.form_factor_code.unwrap_or(0)).to_string();
+                    
+                    RamModuleInfo {
+                        bank_label: m.bank_label.clone().unwrap_or_else(|| "Slot".to_string()),
+                        capacity_gb: ((m.capacity_bytes.unwrap_or(0) as f64 / 1_073_741_824.0) * 10.0)
+                            .round()
+                            / 10.0,
+                        speed_mhz: m.speed_mhz.filter(|&v| v > 0),
+                        manufacturer: m.manufacturer.clone().unwrap_or_default(),
+                        form_factor,
+                    }
                 })
                 .collect()
         })
