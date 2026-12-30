@@ -5,6 +5,7 @@
 
 pub mod helper;
 pub mod paths;
+pub mod secret_service;
 pub mod xdg;
 
 use serde::Serialize;
@@ -195,6 +196,14 @@ pub fn collect_platform_capabilities() -> PlatformCapabilities {
         }
     } else {
         let helper_available = cfg!(target_os = "linux") && helper::probe_helper_status().available;
+        let keyring_available = cfg!(target_os = "linux") && secret_service::is_secret_service_available();
+        let cred_msg = if keyring_available {
+            "Linux Secret Service keyring with AES-256-GCM envelope encryption is available."
+                .to_string()
+        } else {
+            "No Secret Service keyring (org.freedesktop.secrets) is available. Account sign-in stays disabled; no insecure fallback is used."
+                .to_string()
+        };
         PlatformCapabilities {
             native_mica: false,
             system_services: helper_available,
@@ -204,7 +213,7 @@ pub fn collect_platform_capabilities() -> PlatformCapabilities {
             ram_trim: false,
             xdg_autostart: true,
             task_manager_startup: false,
-            credential_storage: false,
+            credential_storage: keyring_available,
             global_hotkeys: cfg!(target_os = "linux") && crate::hotkeys::linux_x11_hotkeys_available(),
             notifications: true,
             tray: true,
@@ -216,7 +225,7 @@ pub fn collect_platform_capabilities() -> PlatformCapabilities {
             power_profile_mutations: helper_available,
             hardware_mutations: false,
             cache_cleanup: cfg!(target_os = "linux"),
-            credential_storage_message: "Linux credential storage is not enabled yet. Account sign-in stays disabled until Secret Service support is added.".to_string(),
+            credential_storage_message: cred_msg,
         }
     }
 }

@@ -121,10 +121,64 @@ fn is_updater_configured(app: &AppHandle) -> bool {
 }
 
 fn find_sibling_uninstaller() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let candidate = dir.join("uninstall.exe");
-    candidate.exists().then_some(candidate)
+    if cfg!(target_os = "windows") {
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?;
+        let candidate = dir.join("uninstall.exe");
+        return candidate.exists().then_some(candidate);
+    }
+    None
+}
+
+fn detect_installed_build(uninstaller: &Option<PathBuf>) -> bool {
+    if uninstaller.is_some() {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("APPIMAGE").is_some() {
+            return true;
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            let p = exe.to_string_lossy();
+            if p.starts_with("/usr/") || p.starts_with("/opt/") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn select_release_asset_url(assets: &[GitHubAsset], is_linux: bool) -> Option<String> {
+    if is_linux {
+        let prefer_appimage = std::env::var_os("APPIMAGE").is_some();
+        let suffixes: &[&str] = if prefer_appimage {
+            &[".appimage", ".rpm", ".deb"]
+        } else {
+            &[".rpm", ".deb", ".appimage"]
+        };
+        for suffix in suffixes {
+            if let Some(url) = assets.iter().find_map(|a| {
+                let name = a.name.as_deref()?.to_ascii_lowercase();
+                if name.ends_with(suffix) && !name.ends_with(".sig") {
+                    a.browser_download_url.clone()
+                } else {
+                    None
+                }
+            }) {
+                return Some(url);
+            }
+        }
+        return None;
+    }
+    assets.iter().find_map(|a| {
+        let name = a.name.as_deref()?.to_ascii_lowercase();
+        if name.ends_with("-setup.exe") || name.ends_with(".exe") {
+            a.browser_download_url.clone()
+        } else {
+            None
+        }
+    })
 }
 
 fn emit_progress(app: &AppHandle, downloaded_bytes: u64, total_bytes: Option<u64>, phase: &str) {
@@ -147,9 +201,10 @@ fn emit_progress(app: &AppHandle, downloaded_bytes: u64, total_bytes: Option<u64
 #[tauri::command]
 pub fn get_app_version_info(app: AppHandle) -> AppVersionInfo {
     let uninstaller = find_sibling_uninstaller();
+    let is_installed = detect_installed_build(&uninstaller);
     AppVersionInfo {
         current_version: env!("CARGO_PKG_VERSION").to_string(),
-        is_installed_build: uninstaller.is_some(),
+        is_installed_build: is_installed,
         uninstaller_path: uninstaller.map(|p| p.to_string_lossy().into_owned()),
         auto_updater_configured: is_updater_configured(&app),
     }
@@ -230,17 +285,8 @@ async fn check_via_github_api(current: String, checked_at: String) -> Result<App
     let clean_latest = tag.trim().trim_start_matches(['v', 'V']).to_string();
     let update_available = !clean_latest.is_empty() && is_newer_version(&current, &tag);
 
-    let exe_download = release
-        .assets
-        .unwrap_or_default()
-        .into_iter()
-        .find(|a| {
-            a.name
-                .as_deref()
-                .map(|n| n.to_ascii_lowercase().ends_with("-setup.exe") || n.to_ascii_lowercase().ends_with(".exe"))
-                .unwrap_or(false)
-        })
-        .and_then(|a| a.browser_download_url);
+    let assets = release.assets.unwrap_or_default();
+    let exe_download = select_release_asset_url(&assets, cfg!(target_os = "linux"));
 
     let notes = release
         .body
@@ -451,8 +497,9 @@ pub async fn download_and_install_update(
 
     emit_progress(&app, 100, Some(100), "restarting");
 
-    let wants_admin = crate::privilege::is_current_process_elevated()
-        || crate::preferences::load_preferences().default_admin;
+    let wants_admin = cfg!(target_os = "windows")
+        && (crate::privilege::is_current_process_elevated()
+            || crate::preferences::load_preferences().default_admin);
     let app_restart = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(350)).await;
@@ -466,19 +513,42 @@ pub async fn download_and_install_update(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn linux_uninstall_instructions() -> String {
+    if std::env::var_os("APPIMAGE").is_some() {
+        return tr(
+            "AegisPC is running as an AppImage. Close AegisPC and delete the .AppImage file to uninstall it. If you installed the optional helper, run: sudo /path/to/uninstall-helper.sh",
+            "AegisPC berjalan sebagai AppImage. Tutup AegisPC lalu hapus file .AppImage untuk meng-uninstall. Jika helper opsional terpasang, jalankan: sudo /path/to/uninstall-helper.sh",
+        )
+        .to_string();
+    }
+    tr(
+        "Remove AegisPC using your package manager: 'sudo dnf remove aegis-pc' (Fedora) or 'sudo apt remove aegis-pc' (Ubuntu/Debian). User data lives in ~/.config/com.aegispc.app and ~/.local/share/com.aegispc.app.",
+        "Hapus AegisPC melalui package manager Anda: 'sudo dnf remove aegis-pc' (Fedora) atau 'sudo apt remove aegis-pc' (Ubuntu/Debian). Data pengguna tersimpan di ~/.config/com.aegispc.app dan ~/.local/share/com.aegispc.app.",
+    )
+    .to_string()
+}
+
 #[tauri::command]
 pub async fn launch_uninstaller() -> Result<(), String> {
-    let Some(uninstaller) = find_sibling_uninstaller() else {
-        return Err(tr(
-            "Uninstaller is only available for installed builds of AegisPC.",
-            "Uninstall hanya tersedia pada build AegisPC yang terinstal.",
-        )
-        .to_string());
-    };
-    std::process::Command::new(uninstaller)
-        .spawn()
-        .map_err(|e| format!("Failed to launch uninstall.exe: {e}"))?;
-    Ok(())
+    #[cfg(target_os = "linux")]
+    {
+        Err(linux_uninstall_instructions())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let Some(uninstaller) = find_sibling_uninstaller() else {
+            return Err(tr(
+                "Uninstaller is only available for installed builds of AegisPC.",
+                "Uninstall hanya tersedia pada build AegisPC yang terinstal.",
+            )
+            .to_string());
+        };
+        std::process::Command::new(uninstaller)
+            .spawn()
+            .map_err(|e| format!("Failed to launch uninstall.exe: {e}"))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -509,5 +579,36 @@ mod tests {
         assert_eq!(calc_download_percent(50, Some(0)), 0);
         assert_eq!(calc_download_percent(50, Some(200)), 25);
         assert_eq!(calc_download_percent(300, Some(200)), 100);
+    }
+
+    #[test]
+    fn selects_platform_appropriate_release_assets() {
+        let assets = vec![
+            super::GitHubAsset {
+                name: Some("AegisPC_1.1.0_x64-setup.exe".to_string()),
+                browser_download_url: Some("https://example.invalid/setup.exe".to_string()),
+            },
+            super::GitHubAsset {
+                name: Some("AegisPC_1.1.0_amd64.AppImage.sig".to_string()),
+                browser_download_url: Some("https://example.invalid/app.AppImage.sig".to_string()),
+            },
+            super::GitHubAsset {
+                name: Some("AegisPC_1.1.0_amd64.AppImage".to_string()),
+                browser_download_url: Some("https://example.invalid/app.AppImage".to_string()),
+            },
+            super::GitHubAsset {
+                name: Some("AegisPC-1.1.0-1.x86_64.rpm".to_string()),
+                browser_download_url: Some("https://example.invalid/app.rpm".to_string()),
+            },
+        ];
+
+        assert_eq!(
+            super::select_release_asset_url(&assets, false).as_deref(),
+            Some("https://example.invalid/setup.exe")
+        );
+        let linux_url = super::select_release_asset_url(&assets, true).expect("linux asset");
+        assert!(linux_url.ends_with(".rpm") || linux_url.ends_with(".AppImage"));
+        assert!(!linux_url.ends_with(".sig"));
+        assert!(!linux_url.ends_with(".exe"));
     }
 }

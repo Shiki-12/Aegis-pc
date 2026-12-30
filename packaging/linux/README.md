@@ -9,6 +9,9 @@ polkit.
 - `com.aegispc.helper.policy` -> `/usr/share/polkit-1/actions/com.aegispc.helper.policy`
 - `com.aegispc.Helper1.service` -> `/usr/share/dbus-1/system-services/com.aegispc.Helper1.service`
 - `com.aegispc.Helper1.conf` -> `/usr/share/dbus-1/system.d/com.aegispc.Helper1.conf`
+- `com.aegispc.app.metainfo.xml` -> `/usr/share/metainfo/com.aegispc.app.metainfo.xml`
+- `aegis-pc.desktop` -> desktop template for `.deb`/`.rpm` bundles
+- `install-helper.sh` / `uninstall-helper.sh` -> explicit helper install/removal scripts
 
 ## Actions (No Generic Root Shell RPC)
 
@@ -24,15 +27,38 @@ authorization, and all arguments.
 
 ## Build & Install (Development / Packaging)
 
+When building `.deb` or `.rpm` bundles with `src-tauri/tauri.linux.conf.json`, compile the
+privileged helper first so `/usr/libexec/aegispc-helper` is included in the bundle:
+
 ```bash
 cd src-tauri
 cargo build --release --bin aegispc-helper
-sudo install -m 0755 target/release/aegispc-helper /usr/libexec/aegispc-helper
-sudo install -m 0644 ../packaging/linux/com.aegispc.helper.policy /usr/share/polkit-1/actions/com.aegispc.helper.policy
-sudo install -m 0644 ../packaging/linux/com.aegispc.Helper1.service /usr/share/dbus-1/system-services/com.aegispc.Helper1.service
-sudo install -m 0644 ../packaging/linux/com.aegispc.Helper1.conf /usr/share/dbus-1/system.d/com.aegispc.Helper1.conf
-sudo systemctl reload dbus
+cd ..
+npm run tauri build -- --config src-tauri/tauri.linux.conf.json
 ```
+
+For local development installation without building a `.deb`/`.rpm`:
+
+```bash
+cd src-tauri
+cargo build --release --bin aegispc-helper
+cd ..
+sudo ./packaging/linux/install-helper.sh
+```
+
+To remove the privileged helper and polkit policy:
+
+```bash
+sudo ./packaging/linux/uninstall-helper.sh
+```
+
+## Uninstalling AegisPC
+
+- **RPM (Fedora):** `sudo dnf remove aegis-pc`
+- **DEB (Ubuntu/Debian):** `sudo apt remove aegis-pc`
+- **AppImage:** delete the `.AppImage` file (AegisPC never deletes itself automatically)
+- **Optional user data:** remove `~/.config/com.aegispc.app` and `~/.local/share/com.aegispc.app` if desired
+- **Optional helper:** run `sudo ./packaging/linux/uninstall-helper.sh`
 
 Once installed, AegisPC automatically switches `elevationMethod` from `polkit-helper-pending`
 to `polkit-helper` and enables `systemServices`, `powerProfileMutations`, helper-backed DMI

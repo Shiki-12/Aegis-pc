@@ -1,6 +1,35 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "targets": ["deb", "appimage"]
+    "targets": ["deb", "rpm", "appimage"],
+    "category": "System",
+    "shortDescription": "System monitoring, diagnostics, and maintenance with Human-in-the-Loop safety",
+    "longDescription": "AegisPC is a lightweight cross-platform system monitoring, diagnostics, and maintenance companion with Human-in-the-Loop safety, local SQLite rollback history, polkit-gated Linux helper actions, and optional remote monitoring.",
+    "linux": {
+      "deb": {
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "polkitd | policykit-1"],
+        "desktopTemplate": "../packaging/linux/aegis-pc.desktop",
+        "files": {
+          "/usr/libexec/aegispc-helper": "target/release/aegispc-helper",
+          "/usr/share/metainfo/com.aegispc.app.metainfo.xml": "../packaging/linux/com.aegispc.app.metainfo.xml",
+          "/usr/share/polkit-1/actions/com.aegispc.helper.policy": "../packaging/linux/com.aegispc.helper.policy",
+          "/usr/share/dbus-1/system-services/com.aegispc.Helper1.service": "../packaging/linux/com.aegispc.Helper1.service",
+          "/usr/share/dbus-1/system.d/com.aegispc.Helper1.conf": "../packaging/linux/com.aegispc.Helper1.conf"
+        }
+      },
+      "rpm": {
+        "desktopTemplate": "../packaging/linux/aegis-pc.desktop",
+        "files": {
+          "/usr/libexec/aegispc-helper": "target/release/aegispc-helper",
+          "/usr/share/metainfo/com.aegispc.app.metainfo.xml": "../packaging/linux/com.aegispc.app.metainfo.xml",
+          "/usr/share/polkit-1/actions/com.aegispc.helper.policy": "../packaging/linux/com.aegispc.helper.policy",
+          "/usr/share/dbus-1/system-services/com.aegispc.Helper1.service": "../packaging/linux/com.aegispc.Helper1.service",
+          "/usr/share/dbus-1/system.d/com.aegispc.Helper1.conf": "../packaging/linux/com.aegispc.Helper1.conf"
+        }
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
   }
 }

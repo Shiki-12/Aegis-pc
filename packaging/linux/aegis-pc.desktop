@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=AegisPC
+GenericName=System Monitor
+Comment=System monitoring, diagnostics, and maintenance with Human-in-the-Loop safety
+Exec=aegis-pc
+Icon=aegis-pc
+Terminal=false
+Categories=System;Monitor;
+Keywords=monitor;performance;diagnostics;cleanup;process;network;thermal;
+StartupWMClass=aegis-pc

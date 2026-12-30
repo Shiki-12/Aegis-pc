@@ -1,0 +1,68 @@
+name: Linux CI
+
+on:
+  push:
+    branches: ["linux-support", "main"]
+  pull_request:
+    branches: ["linux-support", "main"]
+
+jobs:
+  check-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libdbus-1-dev \
+            libx11-dev \
+            libxml2-utils \
+            desktop-file-utils \
+            appstream
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Verify i18n parity and leaks
+        run: node scripts/verify-i18n.mjs
+
+      - name: Type-check and build frontend
+        run: npx tsc --noEmit && npm run build
+
+      - name: Check Rust workspace targets
+        working-directory: src-tauri
+        run: cargo check --lib --bins --tests
+
+      - name: Run Rust library tests
+        working-directory: src-tauri
+        run: cargo test --lib
+
+      - name: Run privileged helper tests
+        working-directory: src-tauri
+        run: cargo test --bin aegispc-helper
+
+      - name: Build release privileged helper
+        working-directory: src-tauri
+        run: cargo build --release --bin aegispc-helper
+
+      - name: Validate Linux packaging metadata
+        run: |
+          xmllint --noout packaging/linux/com.aegispc.helper.policy
+          xmllint --noout packaging/linux/com.aegispc.app.metainfo.xml
+          appstreamcli validate --no-net packaging/linux/com.aegispc.app.metainfo.xml
+          desktop-file-validate packaging/linux/aegis-pc.desktop
+          bash -n packaging/linux/install-helper.sh packaging/linux/uninstall-helper.sh

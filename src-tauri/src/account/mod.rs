@@ -167,16 +167,28 @@ pub struct AccountStatus {
 }
 
 fn credential_storage_supported() -> bool {
-    cfg!(target_os = "windows")
+    if cfg!(target_os = "windows") {
+        true
+    } else if cfg!(target_os = "linux") {
+        crate::platform::secret_service::is_secret_service_available()
+    } else {
+        false
+    }
 }
 
 fn credential_storage_message() -> String {
-    if credential_storage_supported() {
+    if cfg!(target_os = "windows") {
         "Windows DPAPI credential protection is available.".to_string()
+    } else if cfg!(target_os = "linux") && crate::platform::secret_service::is_secret_service_available() {
+        tr(
+            "Linux Secret Service keyring with AES-256-GCM protection is available.",
+            "Keyring Secret Service Linux dengan perlindungan AES-256-GCM tersedia.",
+        )
+        .to_string()
     } else {
         tr(
-            "Secure credential storage is not available on Linux yet. Account sign-in stays disabled until Secret Service keyring support is added.",
-            "Penyimpanan kredensial aman belum tersedia di Linux. Login akun dinonaktifkan sampai dukungan keyring Secret Service ditambahkan.",
+            "No Secret Service keyring (org.freedesktop.secrets) is available. Account sign-in stays disabled; no insecure fallback is used.",
+            "Keyring Secret Service (org.freedesktop.secrets) tidak tersedia. Login akun dinonaktifkan; tidak ada fallback tidak aman yang dipakai.",
         )
         .to_string()
     }
@@ -314,10 +326,41 @@ fn mask_client_id(id: &str) -> Option<String> {
 }
 
 fn load_session() -> Option<StoredAccountSession> {
-    // Fail closed outside Windows until a real Secret Service keyring backend is wired.
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         None
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if !credential_storage_supported() {
+            return None;
+        }
+        let sess = session_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|raw| serde_json::from_str::<StoredAccountSession>(&raw).ok())?;
+
+        // Fail closed: reject legacy XOR or plaintext tokens on Linux.
+        if !sess.access_token.is_empty()
+            && !sess
+                .access_token
+                .starts_with(crate::platform::secret_service::KEYRING_PREFIX)
+        {
+            return None;
+        }
+        if let Some(ref jwt) = sess.aegis_jwt_enc {
+            if !jwt.starts_with(crate::platform::secret_service::KEYRING_PREFIX)
+                || unprotect_secret_result(jwt).is_err()
+            {
+                return None;
+            }
+        }
+        if let Some(ref rt) = sess.refresh_token_enc {
+            if !rt.starts_with(crate::platform::secret_service::KEYRING_PREFIX) {
+                return None;
+            }
+        }
+        Some(sess)
     }
 
     #[cfg(target_os = "windows")]
@@ -393,6 +436,7 @@ fn delete_session() {
 /// Public helper to clear expired or revoked local cloud sessions cleanly.
 pub fn clear_local_session() {
     delete_session();
+    crate::platform::secret_service::clear_keyring_master_key();
 }
 
 const DPAPI_PREFIX: &str = "v2:dpapi:";
@@ -498,7 +542,11 @@ fn protect_secret(plain: &str) -> Result<String, String> {
             .collect();
         Ok(format!("v1:{}", URL_SAFE_NO_PAD.encode(xored)))
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::secret_service::protect_secret_linux(plain)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = plain;
         Err(credential_storage_message())
@@ -506,6 +554,16 @@ fn protect_secret(plain: &str) -> Result<String, String> {
 }
 
 fn unprotect_secret_result(encoded: &str) -> Result<String, String> {
+    if encoded.starts_with(crate::platform::secret_service::KEYRING_PREFIX) {
+        #[cfg(target_os = "linux")]
+        {
+            return crate::platform::secret_service::unprotect_secret_linux(encoded);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            return Err("Linux keyring ciphertext cannot be decrypted on this platform.".to_string());
+        }
+    }
     if let Some(body) = encoded.strip_prefix(DPAPI_PREFIX) {
         let raw = URL_SAFE_NO_PAD
             .decode(body)
@@ -1539,8 +1597,15 @@ async fn ensure_valid_access_token(
     sess: &mut StoredAccountSession,
 ) -> Result<String, String> {
     if Utc::now().timestamp() < sess.expires_at_unix && !sess.access_token.is_empty() {
-        return unprotect_secret_result(&sess.access_token)
-            .or_else(|_| Ok(sess.access_token.clone()));
+        #[cfg(target_os = "linux")]
+        {
+            return unprotect_secret_result(&sess.access_token);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            return unprotect_secret_result(&sess.access_token)
+                .or_else(|_| Ok(sess.access_token.clone()));
+        }
     }
     let cfg = load_oauth_config();
     let enc = sess
@@ -1895,8 +1960,8 @@ mod tests {
         }
         #[cfg(not(target_os = "windows"))]
         {
-            assert!(protect_secret("rt-test-secret-123").is_err());
             assert!(super::unprotect_secret_result("v1:abc").is_err());
+            assert!(super::unprotect_secret_result("v2:keyring:truncated").is_err());
         }
         assert!(super::unprotect_secret_result("v2:dpapi:NOT_VALID_CIPHERTEXT!!!").is_err());
         assert!(super::unprotect_secret_result("unknown-prefix:abc").is_err());

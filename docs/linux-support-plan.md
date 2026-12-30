@@ -1,9 +1,9 @@
 # AegisPC Linux Support Plan
 
-> **Status:** Phase 3 In Progress (Phase 0-2 Complete)
+> **Status:** Phase 4 In Progress (Phase 0-3 Complete)
 > **Scope:** Native Linux desktop support for AegisPC (Tauri v2 + Rust), while keeping Windows as the reference platform.
 > **Branch:** `linux-support`
-> **Next:** Phase 3 — `aegispc-helper` D-Bus daemon, live helper client, power/service/DNS mutations, Linux rollback
+> **Next:** Phase 4 remaining — signed Linux release artifacts (`latest.json` with `linux-x86_64`), Fedora/Ubuntu package smoke test on Wayland & X11, optional eBPF / cgroup v2 evaluation
 
 ## 1. Goals & Non-Goals
 
@@ -226,13 +226,22 @@ Done:
 
 **Exit criteria:** A Tier-2 action cannot run without approval token; all Linux mutations go through helper or user-owned XDG files; audit/rollback verified; no generic root shell RPC exists.
 
-### Phase 4 — Parity extras & packaging/release (TODO)
-- Accurate per-app network (optional eBPF path, fallback remains), RAM pressure action via cgroup v2/page reclaim where permitted (or explicitly unsupported).
-- Credential keyring polish, migration/cleanup of legacy token formats.
-- Firmware update guidance via `fwupdmgr` (read-only links first; mutation only if chosen and polkit-gated).
-- Linux distribution artifacts: AppImage, deb, rpm; `.desktop`, AppStream metainfo, icons, polkit/helper unit files; update manifest `linux-x86_64`; signed releases in CI.
-- Uninstaller flow: package manager guidance/desktop file cleanup; AppImage self-removal not automatic.
-- Optional distro support beyond Fedora/Ubuntu (Arch, openSUSE) based on feedback.
+### Phase 4 — Parity extras & packaging/release (IN PROGRESS)
+Done so far:
+- Linux Secret Service (`org.freedesktop.secrets`) credential protection (`src-tauri/src/platform/secret_service.rs`): random 256-bit master key stored in desktop keyring, AES-256-GCM envelope encryption (`v2:keyring:`) with fresh 96-bit nonces via `ring`, fail-closed when no Secret Service provider is running (never falls back to XOR or plaintext).
+- Wired `secret_service` into `src-tauri/src/platform/mod.rs` and `src-tauri/src/account/mod.rs`: dynamic `credential_storage` capability gating, `load_session()` rejects non-`v2:keyring:` tokens on Linux, `ensure_valid_access_token()` fails closed on Linux decryption errors, and `clear_local_session()` deletes the keyring master key.
+- Linux updater & uninstall flow (`src-tauri/src/updater.rs`): detects installed builds (`APPIMAGE`, `/usr/`, `/opt/`), selects Linux release assets (`.rpm`/`.deb`/`.appimage`, ignoring `.sig` and `.exe`), skips Windows elevated GUI relaunch on Linux, and returns localized package-manager / AppImage uninstall instructions from `launch_uninstaller()`.
+- `fwupdmgr` LVFS firmware parsing polish (`src-tauri/src/tools/tier1_readonly.rs`): extracted `parse_fwupdmgr_updates_json()`, skips devices without pending releases, handles exit code `2` (no updates available), and provides `'fwupdmgr update'` / software-center guidance.
+- Linux bundle configuration (`src-tauri/tauri.linux.conf.json`): configured `deb`, `rpm`, and `appimage` targets bundling `/usr/libexec/aegispc-helper`, polkit policy, D-Bus activation/config files, AppStream metainfo (`packaging/linux/com.aegispc.app.metainfo.xml`), and desktop entry (`packaging/linux/aegis-pc.desktop`).
+- Helper install/removal scripts (`packaging/linux/install-helper.sh`, `packaging/linux/uninstall-helper.sh`) and updated `packaging/linux/README.md`.
+- GitHub Actions Linux CI workflow (`.github/workflows/linux.yml`): builds and tests Rust lib + helper, checks frontend/i18n/TypeScript, and validates XML/AppStream/desktop/shell packaging metadata.
+
+Remaining in Phase 4:
+- Signed Linux release workflow generating `latest.json` with `linux-x86_64` AppImage artifacts (requires signing key secrets in GitHub Actions).
+- End-to-end install/run/update/uninstall smoke test of `.rpm`/`.deb`/AppImage on Fedora and Ubuntu (Wayland + X11), including verifying `/usr/libexec/aegispc-helper` file permissions (`0755`) and live polkit authorization dialog.
+- Live Secret Service account sign-in smoke test (GNOME Keyring / KWallet).
+- Decision/evaluation for optional eBPF per-app network accuracy and cgroup v2 `memory.reclaim` (currently kept on safe `/proc/<pid>/io` estimate and `ram_trim = false`).
+- Optional Arch/openSUSE distro support based on feedback.
 
 **Exit criteria:** Signed Linux artifacts install/run/update on Fedora and Ubuntu; updater verifies signature; release checklist includes Linux smoke test on Wayland and X11.
 

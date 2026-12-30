@@ -1629,6 +1629,41 @@ pub fn check_windows_driver_updates_impl() -> WindowsDriverUpdateReport {
     };
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn parse_fwupdmgr_updates_json(bytes: &[u8]) -> Vec<WindowsDriverUpdateItem> {
+    let raw: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
+    raw.get("Devices")
+        .and_then(|value| value.as_array())
+        .map(|devices| {
+            devices
+                .iter()
+                .filter_map(|device| {
+                    let releases = device.get("Releases").and_then(|value| value.as_array())?;
+                    let release = releases.first()?;
+                    let name = device
+                        .get("Name")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("Firmware device");
+                    let version = release
+                        .get("Version")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("Update available");
+                    let vendor = device
+                        .get("Vendor")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("LVFS / OEM");
+                    Some(WindowsDriverUpdateItem {
+                        title: format!("{name} — {version}"),
+                        driver_class: "LVFS Firmware".to_string(),
+                        driver_provider: vendor.to_string(),
+                        driver_version_date: version.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(target_os = "linux")]
 fn check_linux_firmware_updates() -> WindowsDriverUpdateReport {
     let checked_at = chrono::Local::now().format("%H:%M:%S").to_string();
@@ -1644,7 +1679,8 @@ fn check_linux_firmware_updates() -> WindowsDriverUpdateReport {
             timed_out: false,
         };
     };
-    if !out.status.success() {
+    // fwupdmgr exits 0 when updates are returned and 2 when there are simply no updates.
+    if !out.status.success() && out.status.code() != Some(2) {
         return WindowsDriverUpdateReport {
             checked_at,
             updates: Vec::new(),
@@ -1655,22 +1691,11 @@ fn check_linux_firmware_updates() -> WindowsDriverUpdateReport {
             timed_out: false,
         };
     }
-    let raw: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-    let updates: Vec<WindowsDriverUpdateItem> = raw.get("Devices").and_then(|value| value.as_array()).map(|devices| {
-        devices.iter().map(|device| {
-            let name = device.get("Name").and_then(|value| value.as_str()).unwrap_or("Firmware device");
-            let releases = device.get("Releases").and_then(|value| value.as_array()).cloned().unwrap_or_default();
-            let release = releases.first();
-            let version = release.and_then(|value| value.get("Version")).and_then(|value| value.as_str()).unwrap_or("Update available");
-            let vendor = device.get("Vendor").and_then(|value| value.as_str()).unwrap_or("LVFS / OEM");
-            WindowsDriverUpdateItem {
-                title: format!("{name} — {version}"),
-                driver_class: "LVFS Firmware".to_string(),
-                driver_provider: vendor.to_string(),
-                driver_version_date: version.to_string(),
-            }
-        }).collect()
-    }).unwrap_or_default();
+    let updates = if out.status.code() == Some(2) && out.stdout.is_empty() {
+        Vec::new()
+    } else {
+        parse_fwupdmgr_updates_json(&out.stdout)
+    };
     let status_message = if updates.is_empty() {
         tr(
             "No pending LVFS firmware updates were reported. Kernel and Mesa drivers use the system package manager.",
@@ -1678,8 +1703,8 @@ fn check_linux_firmware_updates() -> WindowsDriverUpdateReport {
         ).to_string()
     } else {
         tr_owned(
-            format!("{} LVFS firmware update(s) are available. Review and install them with your system firmware tool.", updates.len()),
-            format!("{} Update firmware LVFS tersedia. Tinjau dan pasang melalui alat firmware sistem.", updates.len()),
+            format!("{} LVFS firmware update(s) are available. Review and install them using 'fwupdmgr update' or your desktop software center.", updates.len()),
+            format!("{} Update firmware LVFS tersedia. Tinjau dan pasang memakai 'fwupdmgr update' atau pusat aplikasi desktop Anda.", updates.len()),
         )
     };
     WindowsDriverUpdateReport { checked_at, updates, status_message, timed_out: false }
@@ -2446,5 +2471,29 @@ Power Scheme GUID: a1841308-3541-4fab-bc81-f71556f20b4a  (Power saver)
         assert_eq!(plans[0].mode_key, "balanced");
         assert_eq!(plans[1].mode_key, "performance");
         assert_eq!(plans[2].mode_key, "saver");
+    }
+
+    #[test]
+    fn parses_fwupdmgr_updates_json_and_skips_empty_releases() {
+        let sample = br#"{
+            "Devices": [
+                {
+                    "Name": "System Firmware",
+                    "Vendor": "LENOVO",
+                    "Releases": [{"Version": "1.24"}]
+                },
+                {
+                    "Name": "Device Without Update",
+                    "Vendor": "Generic",
+                    "Releases": []
+                }
+            ]
+        }"#;
+        let items = super::parse_fwupdmgr_updates_json(sample);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "System Firmware — 1.24");
+        assert_eq!(items[0].driver_provider, "LENOVO");
+        assert_eq!(items[0].driver_version_date, "1.24");
+        assert!(super::parse_fwupdmgr_updates_json(br#"{"Devices": []}"#).is_empty());
     }
 }

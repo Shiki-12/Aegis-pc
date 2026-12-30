@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.aegispc.app</id>
+  <name>AegisPC</name>
+  <summary>System monitoring, diagnostics, and maintenance with Human-in-the-Loop safety</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <description>
+    <p>
+      AegisPC is a lightweight desktop monitoring, diagnostics, and maintenance companion
+      featuring Human-in-the-Loop approvals, local SQLite rollback history, and optional
+      remote monitoring.
+    </p>
+    <p>
+      On Linux, the GUI always runs as a standard unprivileged user. User-owned cache
+      cleanup and XDG autostart toggles work without root, while optional system-level
+      operations use the narrow polkit-gated com.aegispc.Helper1 D-Bus helper.
+    </p>
+  </description>
+  <launchable type="desktop-id">aegis-pc.desktop</launchable>
+  <url type="homepage">https://github.com/Shiki-12/Aegis-pc</url>
+  <developer id="com.aegispc">
+    <name>AegisPC Team</name>
+  </developer>
+  <categories>
+    <category>System</category>
+    <category>Monitor</category>
+  </categories>
+  <provides>
+    <binary>aegis-pc</binary>
+    <dbus type="system">com.aegispc.Helper1</dbus>
+  </provides>
+  <releases>
+    <release version="1.0.0" date="2026-12-30">
+      <description>
+        <p>Native Linux desktop support with telemetry, diagnostics, safe cleanup, Secret Service keyring protection, and polkit-gated privileged helper.</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1" />
+</component>
