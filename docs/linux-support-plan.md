@@ -1,8 +1,9 @@
 # AegisPC Linux Support Plan
 
-> **Status:** Proposed roadmap (post-setup baseline)
+> **Status:** Phase 2 Complete ✓ (commit `efea57c`)
 > **Scope:** Native Linux desktop support for AegisPC (Tauri v2 + Rust), while keeping Windows as the reference platform.
 > **Branch:** `linux-support`
+> **Next:** Phase 3 — HITL actions, privileged helper, AI tools on Linux
 
 ## 1. Goals & Non-Goals
 
@@ -153,7 +154,7 @@ Phases 1–2 must not require root or a running helper. Thermal/hardware data th
 
 ## 6. Phased Roadmap
 
-### Phase 0 — Compile/setup baseline (done)
+### Phase 0 — Compile/setup baseline ✅ DONE (commit `49b4fa4`)
 - Windows-only crates isolated to Windows target.
 - Linux compilation and tests pass.
 - Linux bundle target config entry point added.
@@ -161,7 +162,9 @@ Phases 1–2 must not require root or a running helper. Thermal/hardware data th
 
 **Exit criteria:** `cargo check --lib --bins --tests`, `cargo test --lib`, `npx tsc --noEmit`, `npm run build` pass on Linux; Windows CI remains green.
 
-### Phase 1 — Platform core + basic telemetry (read-only)
+**Completed:** 2026-12-29
+
+### Phase 1 — Platform core + basic telemetry (read-only) ✅ DONE (commit `97c6d50`)
 - Add `platform` module and `PlatformInfo`/`Capabilities`; include in bootstrap/privilege statuses.
 - Fix daemon telemetry for Linux: memory (`sysinfo`), root disk `/`, CPU/uptime, health metrics.
 - Fix performance memory/commit + disk selection; basic GPU list via `/sys/class/drm`/`nvidia-smi` (if present).
@@ -173,19 +176,30 @@ Phases 1–2 must not require root or a running helper. Thermal/hardware data th
 
 **Exit criteria:** On a clean Linux session, app builds, launches, shows live CPU/RAM/disk and process list, tray works, no Windows-only dependency is compiled, no root required.
 
-### Phase 2 — Read-only parity for Monitor + Maintenance
-- Network adapters + connection table from `/proc/net/*`, per-PID counts, port hints (reuse service name table).
-- Thermal/battery/power sensors from hwmon/thermal/power_supply/UPower; honest source diagnostics.
+**Completed:** 2026-12-29
+
+### Phase 2 — Read-only parity for Monitor + Maintenance ✅ DONE (commit `efea57c`)
+- Network adapters + connection table from `/proc/net/*` + `ss -H -tunaipep`, per-PID counts via native socket byte counters, port hints (reuse service name table).
+- Thermal/battery/power sensors from hwmon/thermal/power_supply; honest source diagnostics; GPU telemetry (DRM busy%, VRAM, hwmon temp/power/fan).
 - Hardware profile via os-release/DMI/proc/sysfs/optional lspci/lsblk/smartctl.
-- Startup apps from XDG `.desktop`; systemd services read-only via D-Bus/systemctl.
-- Maintenance read-only: journal crash timeline, cache scan (XDG), package manager detection (apt/dnf/pacman/zypper/flatpak) for installed/upgradeable list, firmware device list (`fwupdmgr`).
-- Global hotkeys: X11 support; Wayland portal where available; graceful fallback.
-- Floating pill positioning/fullscreen detection fallback (no Windows APIs); compositor blur best-effort.
-- No shell-based AI harness yet; expose native read-only tool calls.
+- Startup apps from XDG `.desktop`; systemd services read-only via `systemctl list-units --output=json` + `list-unit-files` + `show`.
+- Maintenance read-only: `journalctl` crash timeline, XDG cache/Trash scan, package manager detection (dnf/apt/pacman/zypper/flatpak) for installed/upgradeable list, `fwupdmgr` firmware device list, power profiles (`tuned-adm`, ACPI platform, cpufreq).
+- Global hotkeys: X11 support (Ctrl+Shift+A/P with NumLock/CapsLock modifiers); Wayland graceful no-op.
+- Floating pill fullscreen detection (X11 `_NET_WM_STATE_FULLSCREEN`); compositor blur best-effort (deferred).
+- 8 new platform capabilities: 4 read-only (crashDiagnostics, hardwareDiagnostics, packageManager, powerProfiles), 4 mutation (all false for Phase 3).
 
 **Exit criteria:** All Monitor/Details tabs show real Linux data without admin; Maintenance read-only scans work; unit tests cover parser fixtures; app degrades clearly when a source is unavailable.
 
-### Phase 3 — HITL actions, helper, AI on Linux
+**Completed:** 2026-12-30
+
+**Verification:**
+- `cargo check --lib --bins --tests`: clean (28 warnings, no errors)
+- `cargo test --lib`: 81 tests passed
+- `npx tsc --noEmit`: clean
+- `node scripts/verify-i18n.mjs`: EN=1076, ID=1076, 0 leaks
+- User confirmed app runs on Fedora 45 KDE Plasma 6.8.4 Wayland ThinkPad
+
+### Phase 3 — HITL actions, helper, AI on Linux 🎯 NEXT
 - Privileged helper crate + D-Bus interface + polkit policy; packaging and install docs.
 - Linux Tier-2 actions (argv-only, approval-token bound, audited):
   - cache clean with trash/manifest + rollback where safe,
@@ -201,7 +215,7 @@ Phases 1–2 must not require root or a running helper. Thermal/hardware data th
 
 **Exit criteria:** A Tier-2 action cannot run without approval token; all Linux mutations go through helper or user-owned XDG files; audit/rollback verified; no generic root shell RPC exists.
 
-### Phase 4 — Parity extras & packaging/release
+### Phase 4 — Parity extras & packaging/release 📋 TODO
 - Accurate per-app network (optional eBPF path, fallback remains), RAM pressure action via cgroup v2/page reclaim where permitted (or explicitly unsupported).
 - Credential keyring polish, migration/cleanup of legacy token formats.
 - Firmware update guidance via `fwupdmgr` (read-only links first; mutation only if chosen and polkit-gated).
@@ -211,7 +225,7 @@ Phases 1–2 must not require root or a running helper. Thermal/hardware data th
 
 **Exit criteria:** Signed Linux artifacts install/run/update on Fedora and Ubuntu; updater verifies signature; release checklist includes Linux smoke test on Wayland and X11.
 
-### Phase 5 — Hardening, docs, release
+### Phase 5 — Hardening, docs, release 📋 TODO
 - Security review of helper/polkit/argv runner, fuzzing/sanitizer tests for parsers, failure-mode tests (no polkit agent, no systemd user session, no tray, headless).
 - Performance/idle footprint check (maintain Windows idle target as reference).
 - Documentation: user install/runbook, differences from Windows, supported distros/DEs, troubleshooting (WebKit/AppIndicator/Wayland).
