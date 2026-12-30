@@ -6,7 +6,52 @@ use crate::tools::denylist::{is_core_system_pid, is_protected_process, sanitize_
 use serde::Serialize;
 use std::collections::HashMap;
 use std::time::Instant;
-use sysinfo::{Pid, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+/// Returns the `sysinfo` refresh kind excluding OS thread/task enumeration.
+/// On Linux, `ProcessRefreshKind::everything()` walks `/proc/<pid>/task/*`, which
+/// causes every userland thread (`ThreadPoolForeg`, `libuv-worker`, `plasma:traceq0`,
+/// etc.) to appear as a separate process duplicating its parent's full RSS and I/O.
+pub fn process_refresh_kind() -> ProcessRefreshKind {
+    ProcessRefreshKind::everything().without_tasks()
+}
+
+/// Returns `true` for real OS processes (excluding Linux kernel and userland threads).
+#[inline]
+pub fn is_real_process(proc_info: &sysinfo::Process) -> bool {
+    proc_info.thread_kind().is_none()
+}
+
+/// Resolves a readable process name.
+/// On Linux, `/proc/<pid>/comm` is truncated to 15 bytes (e.g. `WebKitWebProces`,
+/// `systemd-journal`, `plasma-systemmo`) and Node 26 names its main thread
+/// `node-MainThread`. When the executable basename extends the truncated `comm`
+/// (or matches `node-*`), prefer the executable basename so both display names
+/// and protected-process matching stay accurate.
+pub fn resolve_process_name(proc_info: &sysinfo::Process) -> String {
+    let comm = proc_info.name().to_string_lossy().into_owned();
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(exe_name) = proc_info
+            .exe()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+        {
+            let clean_exe = exe_name
+                .strip_suffix(" (deleted)")
+                .unwrap_or(&exe_name);
+            let comm_lower = comm.to_ascii_lowercase();
+            let exe_lower = clean_exe.to_ascii_lowercase();
+            if !clean_exe.is_empty()
+                && ((exe_lower.starts_with(&comm_lower) && clean_exe.len() > comm.len())
+                    || (comm_lower.starts_with("node-") && exe_lower == "node"))
+            {
+                return clean_exe.to_string();
+            }
+        }
+    }
+    comm
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,8 +132,9 @@ pub fn collect_processes(
     let elapsed = last_refresh.elapsed().as_secs_f64().max(0.25);
     *last_refresh = Instant::now();
 
-    sys.refresh_processes(ProcessesToUpdate::All, true);
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh_kind());
     let logical_cores = sys.cpus().len().max(1) as f32;
+    let self_pid = std::process::id();
 
     let mut app_count = 0usize;
     let mut background_count = 0usize;
@@ -97,16 +143,21 @@ pub fn collect_processes(
     let mut list: Vec<DetailedProcessInfo> = sys
         .processes()
         .iter()
+        .filter(|(_, proc_info)| is_real_process(proc_info))
         .map(|(pid, proc_info)| {
             let pid_u32 = pid.as_u32();
-            let name = proc_info.name().to_string_lossy().into_owned();
+            let name = resolve_process_name(proc_info);
             let exe_path = proc_info.exe().map(|p| mask_user_path(&p.to_string_lossy()));
             let raw_exe_lower = proc_info
                 .exe()
                 .map(|p| p.to_string_lossy().to_ascii_lowercase())
                 .unwrap_or_default();
 
-            let is_protected = is_core_system_pid(pid_u32) || is_protected_process(&name);
+            let is_self_webkit_helper = cfg!(target_os = "linux")
+                && proc_info.parent().map(|p| p.as_u32()) == Some(self_pid)
+                && name.to_ascii_lowercase().starts_with("webkit");
+            let is_protected =
+                is_core_system_pid(pid_u32) || is_protected_process(&name) || is_self_webkit_helper;
             let group_type = classify_process_group(&name, &raw_exe_lower, is_protected);
             match group_type {
                 "APP" => app_count += 1,
@@ -156,16 +207,115 @@ pub fn collect_processes(
     }
 }
 
+fn is_firefox_helper_comm(lower: &str) -> bool {
+    matches!(
+        lower,
+        "isolated web co"
+            | "webextensions"
+            | "privileged cont"
+            | "rdd process"
+            | "socket process"
+            | "utility process"
+            | "web content"
+            | "crashhelper"
+            | "forkserver"
+    )
+}
+
+fn resolve_group_app_key(
+    proc_item: &DetailedProcessInfo,
+    by_pid: &HashMap<u32, &DetailedProcessInfo>,
+) -> String {
+    let lower = proc_item.name.trim().to_ascii_lowercase();
+
+    // Direct WebKitGTK helper processes (e.g. Tauri's WebKitWebProcess) belong to their host app.
+    if matches!(
+        lower.as_str(),
+        "webkitwebprocess" | "webkitnetworkprocess" | "webkitgpuprocess"
+    ) {
+        let mut cursor = proc_item.parent_pid;
+        for _ in 0..3 {
+            let Some(ppid) = cursor else {
+                break;
+            };
+            let Some(parent) = by_pid.get(&ppid) else {
+                break;
+            };
+            let parent_lower = parent.name.trim().to_ascii_lowercase();
+            if matches!(
+                parent_lower.as_str(),
+                "webkitwebprocess" | "webkitnetworkprocess" | "webkitgpuprocess"
+            ) {
+                cursor = parent.parent_pid;
+                continue;
+            }
+            return normalize_app_key(&parent.name);
+        }
+    }
+
+    // Chromium/Electron crashpad handlers belong to their browser/editor parent.
+    if lower == "chrome_crashpad_handler" || lower == "chrome_crashpad" {
+        let mut cursor = proc_item.parent_pid;
+        for _ in 0..3 {
+            let Some(ppid) = cursor else {
+                break;
+            };
+            let Some(parent) = by_pid.get(&ppid) else {
+                break;
+            };
+            let parent_key = normalize_app_key(&parent.name);
+            if matches!(
+                parent_key.as_str(),
+                "chrome"
+                    | "google-chrome"
+                    | "chromium"
+                    | "brave"
+                    | "brave-browser"
+                    | "code"
+                    | "cursor"
+            ) {
+                return parent_key;
+            }
+            cursor = parent.parent_pid;
+        }
+    }
+
+    // Firefox Linux content/sandbox processes belong to their parent Firefox process.
+    if is_firefox_helper_comm(&lower) {
+        let mut cursor = proc_item.parent_pid;
+        for _ in 0..4 {
+            let Some(ppid) = cursor else {
+                break;
+            };
+            let Some(parent) = by_pid.get(&ppid) else {
+                break;
+            };
+            let parent_key = normalize_app_key(&parent.name);
+            if matches!(parent_key.as_str(), "firefox" | "firefox-bin" | "librewolf" | "zen") {
+                return parent_key;
+            }
+            cursor = parent.parent_pid;
+        }
+    }
+
+    normalize_app_key(&proc_item.name)
+}
+
 pub fn group_heavy_processes(
     snapshot: &ProcessesSnapshot,
     total_ram_gb: f64,
     app_network_bps: &HashMap<String, u64>,
 ) -> GroupedProcessesSnapshot {
     let total_ram_mb = (total_ram_gb * 1024.0).max(1.0);
+    let by_pid: HashMap<u32, &DetailedProcessInfo> = snapshot
+        .processes
+        .iter()
+        .map(|p| (p.pid, p))
+        .collect();
     let mut grouped: HashMap<String, Vec<DetailedProcessInfo>> = HashMap::new();
 
     for proc_item in &snapshot.processes {
-        let key = normalize_app_key(&proc_item.name);
+        let key = resolve_group_app_key(proc_item, &by_pid);
         grouped.entry(key).or_default().push(proc_item.clone());
     }
 
@@ -178,7 +328,12 @@ pub fn group_heavy_processes(
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
 
-            let first = &children[0];
+            // Prefer the main process matching the group's own app_key so a heavier
+            // helper child (e.g. WebKitWebProcess) doesn't hijack the group title.
+            let first = children
+                .iter()
+                .find(|c| normalize_app_key(&c.name) == app_key)
+                .unwrap_or(&children[0]);
             let pids: Vec<u32> = children.iter().map(|c| c.pid).collect();
             let sum_ram_mb: f64 =
                 ((children.iter().map(|c| c.memory_mb).sum::<f64>()) * 10.0).round() / 10.0;
@@ -373,7 +528,7 @@ pub fn run_safe_ram_trim_impl() -> Result<RamTrimResult, String> {
     let self_pid = std::process::id();
 
     let mut sys = System::new().map_err(|e| format!("Failed to read Windows processes: {e}"))?;
-    sys.refresh_processes(ProcessesToUpdate::All, true);
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh_kind());
 
     let mut trimmed_processes = 0usize;
     for (pid, proc_info) in sys.processes() {
@@ -458,7 +613,7 @@ pub fn read_physical_memory_bytes() -> (u64, u64) {
 pub fn open_process_location_impl(pid: u32) -> Result<String, String> {
     let mut sys = System::new().map_err(|e| format!("Failed to initialize sysinfo: {e}"))?;
     let target_pid = Pid::from_u32(pid);
-    sys.refresh_processes(ProcessesToUpdate::Some(&[target_pid]), true);
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[target_pid]), true, process_refresh_kind());
 
     let proc_info = sys
         .process(target_pid)
@@ -511,8 +666,8 @@ pub fn terminate_process_safe_impl(pid: u32, name: &str) -> Result<String, Strin
 
     let mut sys = System::new().map_err(|e| format!("Failed to initialize sysinfo: {e}"))?;
     let target_pid = Pid::from_u32(pid);
-    sys.refresh_processes(ProcessesToUpdate::Some(&[target_pid]), true);
-    sys.refresh_processes(ProcessesToUpdate::All, true);
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[target_pid]), true, process_refresh_kind());
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh_kind());
 
     if self_and_ancestor_pids(&sys).contains(&pid) {
         return Err("Denied: AegisPC cannot terminate its own process tree or parent shell.".to_string());
@@ -521,7 +676,7 @@ pub fn terminate_process_safe_impl(pid: u32, name: &str) -> Result<String, Strin
     let proc_info = sys
         .process(target_pid)
         .ok_or_else(|| format!("Process '{name}' (PID {pid}) has already exited."))?;
-    let actual_name = proc_info.name().to_string_lossy().into_owned();
+    let actual_name = resolve_process_name(proc_info);
     if is_protected_process(&actual_name) {
         return Err(format!(
             "Denied by Protected Denylist: '{actual_name}' is a critical {} process.",
@@ -574,7 +729,7 @@ pub fn terminate_app_group_impl(process_name: &str, pids: Vec<u32>) -> Result<St
         ));
     }
     let mut sys = System::new().map_err(|e| format!("sysinfo init error: {e}"))?;
-    sys.refresh_processes(ProcessesToUpdate::All, true);
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh_kind());
     let protected_pids = self_and_ancestor_pids(&sys);
 
     let targets: Vec<Pid> = if !pids.is_empty() {
@@ -583,7 +738,8 @@ pub fn terminate_app_group_impl(process_name: &str, pids: Vec<u32>) -> Result<St
         let lower = process_name.to_ascii_lowercase();
         sys.processes()
             .iter()
-            .filter(|(_, p)| p.name().to_string_lossy().to_ascii_lowercase() == lower)
+            .filter(|(_, p)| is_real_process(p))
+            .filter(|(_, p)| resolve_process_name(p).to_ascii_lowercase() == lower)
             .map(|(p, _)| *p)
             .collect()
     };
@@ -595,7 +751,7 @@ pub fn terminate_app_group_impl(process_name: &str, pids: Vec<u32>) -> Result<St
             continue;
         }
         if let Some(proc_info) = sys.process(target_pid) {
-            let actual = proc_info.name().to_string_lossy().into_owned();
+            let actual = resolve_process_name(proc_info);
             if is_protected_process(&actual) {
                 continue;
             }
@@ -674,7 +830,7 @@ pub fn restart_process_safe_impl(pid: u32, name: &str) -> Result<String, String>
     }
 
     let mut sys = System::new().map_err(|e| format!("sysinfo init error: {e}"))?;
-    sys.refresh_processes(ProcessesToUpdate::All, true);
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh_kind());
     let protected_pids = self_and_ancestor_pids(&sys);
     if protected_pids.contains(&pid) {
         return Err(crate::i18n::tr(
@@ -691,7 +847,7 @@ pub fn restart_process_safe_impl(pid: u32, name: &str) -> Result<String, String>
         ));
     };
 
-    let actual_name = proc_info.name().to_string_lossy().into_owned();
+    let actual_name = resolve_process_name(proc_info);
     if !can_restart_process_name(&actual_name) {
         return Err(crate::i18n::tr_owned(
             format!("'{actual_name}' cannot be restarted safely."),
@@ -714,7 +870,8 @@ pub fn restart_process_safe_impl(pid: u32, name: &str) -> Result<String, String>
             let u = p.as_u32();
             !is_core_system_pid(u)
                 && !protected_pids.contains(&u)
-                && info.name().to_string_lossy().to_ascii_lowercase() == lower_actual
+                && is_real_process(info)
+                && resolve_process_name(info).to_ascii_lowercase() == lower_actual
         })
         .map(|(p, _)| *p)
         .collect();
@@ -778,9 +935,13 @@ fn classify_process_group(name: &str, exe_lower: &str, is_protected: bool) -> &'
     const FOREGROUND_HINTS: &[&str] = &[
         // Linux app/executable names (bare names without .exe)
         "google-chrome",
+        "chrome",
         "chromium",
         "firefox",
         "brave-browser",
+        "brave",
+        "plasma-systemmonitor",
+        "spectacle",
         "code",
         "cursor",
         "discord",
@@ -884,7 +1045,17 @@ fn describe_process_plainly(name: &str, group_type: &str) -> (String, String) {
         "konsole" => Some(("Konsole", "KDE terminal emulator.")),
         "nautilus" => Some(("Files", "GNOME file manager.")),
         "dolphin" => Some(("Dolphin", "KDE file manager.")),
-        "google-chrome" | "chromium" => Some(("Chromium Browser", "Web browser — each tab and extension can run in its own process.")),
+        "google-chrome" | "chrome" => Some(("Google Chrome", "Web browser — each tab and extension runs in its own process.")),
+        "chromium" => Some(("Chromium Browser", "Web browser — each tab and extension can run in its own process.")),
+        "brave" | "brave-browser" => Some(("Brave Browser", "Privacy-focused web browser built on Chromium.")),
+        "plasma-systemmonitor" => Some(("System Monitor", "KDE system resource and process monitor.")),
+        "spectacle" => Some(("Spectacle", "KDE screenshot capture utility.")),
+        "webkitwebprocess" | "webkitnetworkprocess" | "webkitgpuprocess" => Some(("WebKit Web Engine", "Lightweight web UI engine process used by desktop apps.")),
+        "chrome_crashpad_handler" | "chrome_crashpad" => Some(("Crashpad Handler", "Crash reporting helper for Chromium/Electron apps.")),
+        "node" => Some(("Node.js Runtime", "Local JavaScript/TypeScript process for dev servers or tooling.")),
+        "rust-analyzer" | "rust-analyzer-proc-macro-srv" => Some(("Rust Analyzer", "Rust language server and macro analyzer.")),
+        "xwaylandvideobridge" => Some(("Xwayland Video Bridge", "KDE screen-sharing compatibility bridge for X11 apps.")),
+        "systemd-journald" => Some(("systemd Journal", "System logging daemon (Protected).")),
         "firefox" => Some(("Mozilla Firefox", "Independent web browser powered by Gecko.")),
         "code" => Some(("Visual Studio Code", "Code editor and software development workspace.")),
         "discord" => Some(("Discord", "Voice, text, and community collaboration app.")),
@@ -1007,5 +1178,102 @@ mod tests {
             "Using 12.4 Mbps internet"
         );
         assert_eq!(super::build_plain_impact_label(1.0, 0.5, 0.0, 1), "Light load");
+    }
+
+    #[test]
+    fn groups_browser_and_webkit_helpers_without_swallowing_unrelated_children() {
+        let make = |pid: u32,
+                    parent_pid: Option<u32>,
+                    name: &str,
+                    friendly: &str,
+                    ram: f64,
+                    is_protected: bool| DetailedProcessInfo {
+            pid,
+            parent_pid,
+            name: name.to_string(),
+            friendly_name: friendly.to_string(),
+            plain_description: "desc".to_string(),
+            group_type: "APP".to_string(),
+            status: "Run".to_string(),
+            cpu_percent: 0.5,
+            memory_mb: ram,
+            disk_read_kbps: 0.0,
+            disk_write_kbps: 0.0,
+            active_connections: 0,
+            exe_path: None,
+            is_protected,
+        };
+
+        let snap = ProcessesSnapshot {
+            total_count: 8,
+            app_count: 8,
+            background_count: 0,
+            windows_count: 0,
+            processes: vec![
+                make(100, Some(1), "aegis-pc", "AegisPC Agent", 129.0, true),
+                make(101, Some(100), "WebKitWebProcess", "WebKit Web Engine", 278.0, true),
+                make(200, Some(1), "chrome", "Google Chrome", 300.0, false),
+                make(201, Some(200), "chrome_crashpad_handler", "Crashpad Handler", 5.0, false),
+                make(300, Some(1), "firefox", "Mozilla Firefox", 400.0, false),
+                make(301, Some(300), "Isolated Web Co", "Isolated Web Co", 250.0, false),
+                make(400, Some(1), "code", "Visual Studio Code", 450.0, false),
+                make(401, Some(400), "rust-analyzer", "Rust Analyzer", 980.0, false),
+            ],
+        };
+
+        let grouped = group_heavy_processes(&snap, 16.0, &HashMap::new());
+        assert_eq!(grouped.total_apps, 5);
+
+        let aegis = grouped.apps.iter().find(|a| a.app_key == "aegis-pc").unwrap();
+        assert_eq!(aegis.friendly_name, "AegisPC Agent");
+        assert_eq!(aegis.process_count, 2);
+        assert_eq!(aegis.total_ram_mb, 407.0);
+        assert!(aegis.is_protected);
+
+        let chrome = grouped.apps.iter().find(|a| a.app_key == "chrome").unwrap();
+        assert_eq!(chrome.process_count, 2);
+        assert_eq!(chrome.total_ram_mb, 305.0);
+
+        let firefox = grouped.apps.iter().find(|a| a.app_key == "firefox").unwrap();
+        assert_eq!(firefox.process_count, 2);
+        assert_eq!(firefox.total_ram_mb, 650.0);
+
+        let code = grouped.apps.iter().find(|a| a.app_key == "code").unwrap();
+        assert_eq!(code.process_count, 1);
+        let ra = grouped
+            .apps
+            .iter()
+            .find(|a| a.app_key == "rust-analyzer")
+            .unwrap();
+        assert_eq!(ra.process_count, 1);
+    }
+
+    #[test]
+    fn recognizes_bare_linux_chrome_name_and_group() {
+        assert_eq!(super::classify_process_group("chrome", "/opt/google/chrome/chrome", false), "APP");
+        let (friendly, _) = super::describe_process_plainly("chrome", "APP");
+        assert_eq!(friendly, "Google Chrome");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn process_refresh_excludes_userland_and_kernel_threads() {
+        use std::time::{Duration, Instant};
+        use sysinfo::System;
+
+        let mut sys = System::new().unwrap();
+        let mut last = Instant::now() - Duration::from_secs(1);
+        let snap = super::collect_processes(&mut sys, &mut last, &HashMap::new());
+        assert!(snap.total_count > 0);
+        assert!(
+            !snap
+                .processes
+                .iter()
+                .any(|p| p.name == "ThreadPoolForeg"
+                    || p.name == "libuv-worker"
+                    || p.name.starts_with("kworker/")
+                    || p.name.starts_with("ksoftirqd/")),
+            "threads must not appear in process snapshot"
+        );
     }
 }

@@ -270,7 +270,11 @@ fn execute_remote_command(app: &AppHandle, fleet: &FleetState, cmd: FleetCommand
 
             let mut killed = 0usize;
             if let Ok(mut sys) = System::new() {
-                sys.refresh_processes(ProcessesToUpdate::All, true);
+                sys.refresh_processes_specifics(
+                    ProcessesToUpdate::All,
+                    true,
+                    crate::monitor::processes::process_refresh_kind(),
+                );
                 let self_pid = std::process::id();
                 let candidates: Vec<Pid> = if !cmd.pids.is_empty() {
                     cmd.pids.iter().map(|&p| Pid::from_u32(p)).collect()
@@ -278,7 +282,11 @@ fn execute_remote_command(app: &AppHandle, fleet: &FleetState, cmd: FleetCommand
                     let target_lower = proc_name.to_ascii_lowercase();
                     sys.processes()
                         .iter()
-                        .filter(|(_, p)| p.name().to_string_lossy().to_ascii_lowercase() == target_lower)
+                        .filter(|(_, p)| crate::monitor::processes::is_real_process(p))
+                        .filter(|(_, p)| {
+                            crate::monitor::processes::resolve_process_name(p).to_ascii_lowercase()
+                                == target_lower
+                        })
                         .map(|(pid, _)| *pid)
                         .collect()
                 };
@@ -289,7 +297,7 @@ fn execute_remote_command(app: &AppHandle, fleet: &FleetState, cmd: FleetCommand
                         continue;
                     }
                     if let Some(p) = sys.process(pid) {
-                        if is_protected_process(&p.name().to_string_lossy()) {
+                        if is_protected_process(&crate::monitor::processes::resolve_process_name(p)) {
                             continue;
                         }
                         if p.kill() {

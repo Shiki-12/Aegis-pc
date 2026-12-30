@@ -181,12 +181,17 @@ impl TelemetryState {
         let cap = limit.clamp(1, 25);
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(ref mut sys) = guard.system {
-                sys.refresh_processes(ProcessesToUpdate::All, true);
+                sys.refresh_processes_specifics(
+                    ProcessesToUpdate::All,
+                    true,
+                    crate::monitor::processes::process_refresh_kind(),
+                );
                 let mut entries: Vec<ProcessEntry> = sys
                     .processes()
                     .iter()
+                    .filter(|(_, proc_info)| crate::monitor::processes::is_real_process(proc_info))
                     .map(|(pid, proc_info)| {
-                        let name = proc_info.name().to_string_lossy().into_owned();
+                        let name = crate::monitor::processes::resolve_process_name(proc_info);
                         let memory_mb =
                             ((proc_info.memory() as f64 / 1_048_576.0) * 10.0).round() / 10.0;
                         let cpu_percent = (proc_info.cpu_usage() * 10.0).round() / 10.0;

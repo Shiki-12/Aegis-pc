@@ -945,7 +945,11 @@ async fn action_terminate_app(
     let target_pids = req.pids.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<usize, String> {
         let mut sys = System::new().map_err(|e| format!("Failed to access Windows processes: {e}"))?;
-        sys.refresh_processes(ProcessesToUpdate::All, true);
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            crate::monitor::processes::process_refresh_kind(),
+        );
         let self_pid = std::process::id();
 
         let mut killed = 0usize;
@@ -954,7 +958,11 @@ async fn action_terminate_app(
         } else {
             sys.processes()
                 .iter()
-                .filter(|(_, p)| p.name().to_string_lossy().to_ascii_lowercase() == target_name)
+                .filter(|(_, p)| crate::monitor::processes::is_real_process(p))
+                .filter(|(_, p)| {
+                    crate::monitor::processes::resolve_process_name(p).to_ascii_lowercase()
+                        == target_name
+                })
                 .map(|(pid, _)| *pid)
                 .collect()
         };
@@ -965,7 +973,7 @@ async fn action_terminate_app(
                 continue;
             }
             if let Some(proc_info) = sys.process(pid) {
-                let actual_name = proc_info.name().to_string_lossy();
+                let actual_name = crate::monitor::processes::resolve_process_name(proc_info);
                 if is_protected_process(&actual_name) {
                     continue;
                 }

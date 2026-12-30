@@ -819,12 +819,20 @@ pub fn execute_approved_tier2_tool(
                 // Find matching PIDs safely via sysinfo
                 let mut sys = sysinfo::System::new()
                     .map_err(|e| format!("Failed to initialize system scanner: {e}"))?;
-                sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+                sys.refresh_processes_specifics(
+                    sysinfo::ProcessesToUpdate::All,
+                    true,
+                    crate::monitor::processes::process_refresh_kind(),
+                );
                 let target_lower = proc_name.to_ascii_lowercase();
                 let pids: Vec<u32> = sys
                     .processes()
                     .iter()
-                    .filter(|(_, p)| p.name().to_string_lossy().to_ascii_lowercase() == target_lower)
+                    .filter(|(_, p)| crate::monitor::processes::is_real_process(p))
+                    .filter(|(_, p)| {
+                        crate::monitor::processes::resolve_process_name(p).to_ascii_lowercase()
+                            == target_lower
+                    })
                     .map(|(pid, _)| pid.as_u32())
                     .collect();
                 if pids.is_empty() {

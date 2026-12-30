@@ -172,13 +172,15 @@ pub fn collect_network(
     let pid_names: HashMap<u32, String> = sys
         .processes()
         .iter()
-        .map(|(pid, p)| (pid.as_u32(), p.name().to_string_lossy().into_owned()))
+        .filter(|(_, p)| super::processes::is_real_process(p))
+        .map(|(pid, p)| (pid.as_u32(), super::processes::resolve_process_name(p)))
         .collect();
     let app_exe_paths: HashMap<String, String> = sys
         .processes()
         .iter()
+        .filter(|(_, p)| super::processes::is_real_process(p))
         .filter_map(|(_, p)| {
-            let key = normalize_app_key(&p.name().to_string_lossy());
+            let key = normalize_app_key(&super::processes::resolve_process_name(p));
             let path = p.exe()?.to_string_lossy().into_owned();
             Some((key, path))
         })

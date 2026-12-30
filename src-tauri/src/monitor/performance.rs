@@ -65,7 +65,11 @@ pub fn collect_performance(
     *last_refresh = Instant::now();
 
     sys.refresh_cpu_usage();
-    sys.refresh_processes(ProcessesToUpdate::All, true);
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        super::processes::process_refresh_kind(),
+    );
     disks.refresh(true);
 
     let cpus = sys.cpus();
@@ -88,12 +92,20 @@ pub fn collect_performance(
     let cpu_total_percent = (sys.global_cpu_usage() * 10.0).round() / 10.0;
     let logical_cores = cpus.len().max(1);
     let physical_cores = System::physical_core_count().unwrap_or(logical_cores);
-    let process_count = sys.processes().len();
+    let process_count = sys
+        .processes()
+        .values()
+        .filter(|p| super::processes::is_real_process(p))
+        .count();
     let uptime_seconds = System::uptime().unwrap_or(0);
 
     let mut total_read_bytes: u64 = 0;
     let mut total_write_bytes: u64 = 0;
-    for proc_info in sys.processes().values() {
+    for proc_info in sys
+        .processes()
+        .values()
+        .filter(|p| super::processes::is_real_process(p))
+    {
         let du = proc_info.disk_usage();
         total_read_bytes = total_read_bytes.saturating_add(du.read_bytes);
         total_write_bytes = total_write_bytes.saturating_add(du.written_bytes);

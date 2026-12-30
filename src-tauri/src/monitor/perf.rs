@@ -99,7 +99,11 @@ pub fn collect_perf_diagnostics() -> PerfDiagnosticsSnapshot {
     let mut webview2_count = 0usize;
 
     if let Ok(mut sys) = System::new() {
-        sys.refresh_processes(ProcessesToUpdate::All, true);
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            super::processes::process_refresh_kind(),
+        );
         // Collect all PIDs belonging to AegisPC process tree (Rust host + child msedgewebview2.exe)
         let mut owned_pids = std::collections::HashSet::new();
         owned_pids.insert(self_pid);
