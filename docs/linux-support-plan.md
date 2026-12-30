@@ -1,6 +1,6 @@
 # AegisPC Linux Support Plan
 
-> **Status:** Phase 2 Complete ✓ (commit `efea57c`)
+> **Status:** Phase 2 Complete (commit `efea57c`)
 > **Scope:** Native Linux desktop support for AegisPC (Tauri v2 + Rust), while keeping Windows as the reference platform.
 > **Branch:** `linux-support`
 > **Next:** Phase 3 — HITL actions, privileged helper, AI tools on Linux
@@ -154,7 +154,7 @@ Phases 1–2 must not require root or a running helper. Thermal/hardware data th
 
 ## 6. Phased Roadmap
 
-### Phase 0 — Compile/setup baseline ✅ DONE (commit `49b4fa4`)
+### Phase 0 — Compile/setup baseline (DONE - commit `49b4fa4`)
 - Windows-only crates isolated to Windows target.
 - Linux compilation and tests pass.
 - Linux bundle target config entry point added.
@@ -164,7 +164,7 @@ Phases 1–2 must not require root or a running helper. Thermal/hardware data th
 
 **Completed:** 2026-12-29
 
-### Phase 1 — Platform core + basic telemetry (read-only) ✅ DONE (commit `97c6d50`)
+### Phase 1 — Platform core + basic telemetry (read-only) (DONE - commit `97c6d50`)
 - Add `platform` module and `PlatformInfo`/`Capabilities`; include in bootstrap/privilege statuses.
 - Fix daemon telemetry for Linux: memory (`sysinfo`), root disk `/`, CPU/uptime, health metrics.
 - Fix performance memory/commit + disk selection; basic GPU list via `/sys/class/drm`/`nvidia-smi` (if present).
@@ -178,7 +178,7 @@ Phases 1–2 must not require root or a running helper. Thermal/hardware data th
 
 **Completed:** 2026-12-29
 
-### Phase 2 — Read-only parity for Monitor + Maintenance ✅ DONE (commit `efea57c`)
+### Phase 2 — Read-only parity for Monitor + Maintenance (DONE - commit `efea57c`)
 - Network adapters + connection table from `/proc/net/*` + `ss -H -tunaipep`, per-PID counts via native socket byte counters, port hints (reuse service name table).
 - Thermal/battery/power sensors from hwmon/thermal/power_supply; honest source diagnostics; GPU telemetry (DRM busy%, VRAM, hwmon temp/power/fan).
 - Hardware profile via os-release/DMI/proc/sysfs/optional lspci/lsblk/smartctl.
@@ -199,7 +199,7 @@ Phases 1–2 must not require root or a running helper. Thermal/hardware data th
 - `node scripts/verify-i18n.mjs`: EN=1076, ID=1076, 0 leaks
 - User confirmed app runs on Fedora 45 KDE Plasma 6.8.4 Wayland ThinkPad
 
-### Phase 3 — HITL actions, helper, AI on Linux 🎯 NEXT
+### Phase 3 — HITL actions, helper, AI on Linux (NEXT)
 - Privileged helper crate + D-Bus interface + polkit policy; packaging and install docs.
 - Linux Tier-2 actions (argv-only, approval-token bound, audited):
   - cache clean with trash/manifest + rollback where safe,
@@ -215,7 +215,7 @@ Phases 1–2 must not require root or a running helper. Thermal/hardware data th
 
 **Exit criteria:** A Tier-2 action cannot run without approval token; all Linux mutations go through helper or user-owned XDG files; audit/rollback verified; no generic root shell RPC exists.
 
-### Phase 4 — Parity extras & packaging/release 📋 TODO
+### Phase 4 — Parity extras & packaging/release (TODO)
 - Accurate per-app network (optional eBPF path, fallback remains), RAM pressure action via cgroup v2/page reclaim where permitted (or explicitly unsupported).
 - Credential keyring polish, migration/cleanup of legacy token formats.
 - Firmware update guidance via `fwupdmgr` (read-only links first; mutation only if chosen and polkit-gated).
@@ -225,7 +225,7 @@ Phases 1–2 must not require root or a running helper. Thermal/hardware data th
 
 **Exit criteria:** Signed Linux artifacts install/run/update on Fedora and Ubuntu; updater verifies signature; release checklist includes Linux smoke test on Wayland and X11.
 
-### Phase 5 — Hardening, docs, release 📋 TODO
+### Phase 5 — Hardening, docs, release (TODO)
 - Security review of helper/polkit/argv runner, fuzzing/sanitizer tests for parsers, failure-mode tests (no polkit agent, no systemd user session, no tray, headless).
 - Performance/idle footprint check (maintain Windows idle target as reference).
 - Documentation: user install/runbook, differences from Windows, supported distros/DEs, troubleshooting (WebKit/AppIndicator/Wayland).
