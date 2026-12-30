@@ -48,9 +48,9 @@ export function MaintenanceView({
 }: MaintenanceViewProps) {
   const { lang, t } = useI18n();
   const capabilities = platform.capabilities;
-  const crashDiagnosticsSupported = capabilities.powershellDiagnostics;
-  const driverDiagnosticsSupported = capabilities.powershellDiagnostics;
-  const wingetSupported = capabilities.winget;
+  const crashDiagnosticsSupported = capabilities.crashDiagnostics;
+  const driverDiagnosticsSupported = capabilities.hardwareDiagnostics;
+  const wingetSupported = capabilities.packageManager;
   const [subTab, setSubTab] = useState<MaintenanceSubTab>(initialSubTab);
 
   useEffect(() => {
@@ -99,7 +99,7 @@ export function MaintenanceView({
   }, []);
 
   const loadPowerPlans = useCallback(async () => {
-    if (!capabilities.powershellDiagnostics) {
+    if (!capabilities.powerProfiles) {
       setPowerPlans([]);
       return;
     }
@@ -109,7 +109,7 @@ export function MaintenanceView({
     } catch {
       // ignore gracefully
     }
-  }, [capabilities.powershellDiagnostics]);
+  }, [capabilities.powerProfiles]);
 
   const runCacheScan = useCallback(async () => {
     setScanBusy(true);
@@ -206,6 +206,10 @@ export function MaintenanceView({
 
   const handleSwitchPower = async (mode: "saver" | "balanced" | "performance") => {
     setPowerBusy(true);
+    if (!capabilities.powerProfileMutations) {
+      setPowerBusy(false);
+      return;
+    }
     try {
       const updated = await aegisBridge.setPowerProfile(mode);
       showNotice("ok", `${t.maintenance.powerChanged} (${updated.friendlyName})`);
@@ -221,6 +225,10 @@ export function MaintenanceView({
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
     setCleanBusy(true);
+    if (!capabilities.cacheCleanup) {
+      setCleanBusy(false);
+      return;
+    }
     try {
       const res = await aegisBridge.cleanTempCache(ids);
       setLastCleanResult(res);
@@ -263,6 +271,10 @@ export function MaintenanceView({
 
   const handleWingetAction = async (packageId: string, action: "upgrade" | "repair") => {
     setPkgBusyId(`${action}:${packageId}`);
+    if (!capabilities.packageMutations) {
+      setPkgBusyId(null);
+      return;
+    }
     try {
       const msg =
         action === "upgrade"
@@ -322,37 +334,43 @@ export function MaintenanceView({
           })}
         </div>
 
-        {/* Compact Power Plan Switcher */}
-        {capabilities.powershellDiagnostics && (
+        {/* Compact Power Plan Switcher / native read-only profile */}
+        {capabilities.powerProfiles && (
           <div className="aegis-card flex items-center gap-1 rounded-full p-1">
             <span className="aegis-text-muted hidden items-center gap-1 pl-2.5 pr-1 text-[11px] font-semibold sm:inline-flex">
               <BatteryCharging className="h-3.5 w-3.5" />
               {t.maintenance.powerLabel}
             </span>
-            {(
-              [
-                { key: "saver", label: t.common.powerSaver },
-                { key: "balanced", label: t.common.powerBalanced },
-                { key: "performance", label: t.common.powerPerformance },
-              ] as const
-            ).map((mode) => {
-              const isAct = activeMode === mode.key;
-              return (
-                <button
-                  key={mode.key}
-                  type="button"
-                  disabled={powerBusy}
-                  onClick={() => void handleSwitchPower(mode.key)}
-                  className={`rounded-full px-3 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
-                    isAct
-                      ? "bg-[#141416] text-white"
-                      : "aegis-text-secondary hover:bg-zinc-500/10"
-                  }`}
-                >
-                  {mode.label}
-                </button>
-              );
-            })}
+            {capabilities.powerProfileMutations ? (
+              (
+                [
+                  { key: "saver", label: t.common.powerSaver },
+                  { key: "balanced", label: t.common.powerBalanced },
+                  { key: "performance", label: t.common.powerPerformance },
+                ] as const
+              ).map((mode) => {
+                const isAct = activeMode === mode.key;
+                return (
+                  <button
+                    key={mode.key}
+                    type="button"
+                    disabled={powerBusy}
+                    onClick={() => void handleSwitchPower(mode.key)}
+                    className={`rounded-full px-3 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+                      isAct
+                        ? "bg-[#141416] text-white"
+                        : "aegis-text-secondary hover:bg-zinc-500/10"
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                );
+              })
+            ) : (
+              <span className="aegis-text-primary rounded-full bg-zinc-500/10 px-3 py-1 text-[11px] font-semibold">
+                {powerPlans.find((plan) => plan.active)?.friendlyName ?? t.platform.sourceUnavailable}
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -382,7 +400,9 @@ export function MaintenanceView({
                   ? `${(totalReclaimableMb / 1024).toFixed(2)} GB`
                   : `${totalReclaimableMb.toFixed(1)} MB`}
               </p>
-              <p className="mt-1 text-xs text-zinc-400">{t.maintenance.safeSpaceNote}</p>
+              <p className="mt-1 text-xs text-zinc-400">
+                {capabilities.cacheCleanup ? t.maintenance.safeSpaceNote : t.platform.readOnlyMaintenance}
+              </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -396,7 +416,7 @@ export function MaintenanceView({
               </button>
               <button
                 type="button"
-                disabled={cleanBusy || scanBusy || selectedIds.size === 0}
+                disabled={!capabilities.cacheCleanup || cleanBusy || scanBusy || selectedIds.size === 0}
                 onClick={() => void handleCleanSelected()}
                 className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-bold text-[#141416] transition hover:bg-zinc-200 disabled:opacity-45"
               >
@@ -434,6 +454,7 @@ export function MaintenanceView({
                   <input
                     type="checkbox"
                     checked={checked}
+                    disabled={!capabilities.cacheCleanup}
                     onChange={(e) => {
                       setSelectedIds((prev) => {
                         const next = new Set(prev);
@@ -480,7 +501,9 @@ export function MaintenanceView({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="aegis-text-primary text-sm font-bold">{t.maintenance.crashTitle}</h2>
-              <p className="aegis-text-muted text-xs">{t.maintenance.crashSub}</p>
+              <p className="aegis-text-muted text-xs">
+                {capabilities.powershellDiagnostics ? t.maintenance.crashSub : t.platform.linuxCrashSub}
+              </p>
             </div>
             {crashDiagnosticsSupported && (
               <button
@@ -593,16 +616,22 @@ export function MaintenanceView({
                   className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-bold text-[#141416] transition hover:bg-zinc-200 disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${winUpdateBusy ? "animate-spin" : ""}`} />
-                  {winUpdateBusy ? t.maintenance.checkingWinUpdate : t.maintenance.checkWinUpdate}
+                  {winUpdateBusy
+                    ? t.maintenance.checkingWinUpdate
+                    : capabilities.powershellDiagnostics
+                      ? t.maintenance.checkWinUpdate
+                      : t.platform.checkFirmware}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void aegisBridge.openWindowsUpdateOptionalDrivers()}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-white/12 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/20"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  {t.maintenance.openWinUpdate}
-                </button>
+                {capabilities.powershellDiagnostics && (
+                  <button
+                    type="button"
+                    onClick={() => void aegisBridge.openWindowsUpdateOptionalDrivers()}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white/12 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/20"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    {t.maintenance.openWinUpdate}
+                  </button>
+                )}
               </div>
             )}
           </section>
@@ -617,7 +646,9 @@ export function MaintenanceView({
             <section className="aegis-card rounded-[20px] p-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="aegis-text-primary text-xs font-bold">
-                  {t.maintenance.winUpdateResult}
+                  {capabilities.powershellDiagnostics
+                    ? t.maintenance.winUpdateResult
+                    : t.platform.firmwareResult}
                 </h3>
                 <span className="aegis-text-muted text-[10.5px] tabular-nums">
                   {winUpdateReport.checkedAt}
@@ -665,7 +696,7 @@ export function MaintenanceView({
                         {dev.plainExplanation}
                       </p>
                     </div>
-                    {dev.canRestartSafely && (
+                    {dev.canRestartSafely && capabilities.hardwareMutations && (
                       <button
                         type="button"
                         disabled={!isAdmin || restartBusyId === dev.instanceId}
@@ -778,7 +809,9 @@ export function MaintenanceView({
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="aegis-text-primary text-sm font-bold">{t.maintenance.wingetTitle}</h2>
+              <h2 className="aegis-text-primary text-sm font-bold">
+                {capabilities.winget ? t.maintenance.wingetTitle : t.platform.packageUpdatesTitle}
+              </h2>
               <p className="aegis-text-muted text-xs">
                 {wingetSupported
                   ? wingetReport?.statusMessage ?? ""
@@ -793,7 +826,7 @@ export function MaintenanceView({
                 className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${wingetBusy ? "animate-spin" : ""}`} />
-                {t.maintenance.wingetRecheck}
+                {capabilities.winget ? t.maintenance.wingetRecheck : t.platform.recheckPackages}
               </button>
             )}
           </div>
@@ -805,6 +838,10 @@ export function MaintenanceView({
           ) : wingetBusy && !wingetReport ? (
             <div className="aegis-card rounded-[22px] p-8 text-center text-xs aegis-text-muted">
               {t.maintenance.wingetScanning}
+            </div>
+          ) : wingetReport && !wingetReport.wingetAvailable ? (
+            <div className="aegis-card rounded-[22px] p-8 text-center text-xs aegis-text-muted">
+              {wingetReport.statusMessage}
             </div>
           ) : wingetReport && wingetReport.items.length === 0 ? (
             <div className="aegis-card flex flex-col items-center justify-center rounded-[22px] p-10 text-center">
@@ -833,24 +870,29 @@ export function MaintenanceView({
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={Boolean(pkgBusyId)}
-                        onClick={() => void handleWingetAction(pkg.packageId, "repair")}
-                        className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold disabled:opacity-45"
-                      >
-                        <Wrench className="h-3 w-3" />
-                        {repBusy ? t.maintenance.repairing : t.maintenance.repair}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={Boolean(pkgBusyId)}
-                        onClick={() => void handleWingetAction(pkg.packageId, "upgrade")}
-                        className="inline-flex items-center gap-1 rounded-full bg-[#141416] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-45"
-                      >
-                        <RefreshCw className={`h-3 w-3 ${upBusy ? "animate-spin" : ""}`} />
-                        {upBusy ? t.maintenance.updating : t.maintenance.update}
-                      </button>
+                      <span className="aegis-text-muted text-[11px]">{pkg.source}</span>
+                      {capabilities.packageMutations && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={Boolean(pkgBusyId)}
+                            onClick={() => void handleWingetAction(pkg.packageId, "repair")}
+                            className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold disabled:opacity-45"
+                          >
+                            <Wrench className="h-3 w-3" />
+                            {repBusy ? t.maintenance.repairing : t.maintenance.repair}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(pkgBusyId)}
+                            onClick={() => void handleWingetAction(pkg.packageId, "upgrade")}
+                            className="inline-flex items-center gap-1 rounded-full bg-[#141416] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-45"
+                          >
+                            <RefreshCw className={`h-3 w-3 ${upBusy ? "animate-spin" : ""}`} />
+                            {upBusy ? t.maintenance.updating : t.maintenance.update}
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 );

@@ -317,6 +317,24 @@ pub fn probe_gpus_blocking() -> Vec<GpuDeviceInfo> {
             if existing.driver_version.is_none() {
                 existing.driver_version = linux_gpu.driver_version;
             }
+            if existing.utilization_percent.is_none() {
+                existing.utilization_percent = linux_gpu.utilization_percent;
+            }
+            if existing.vram_used_mb.is_none() {
+                existing.vram_used_mb = linux_gpu.vram_used_mb;
+            }
+            if existing.vram_total_mb.is_none() {
+                existing.vram_total_mb = linux_gpu.vram_total_mb;
+            }
+            if existing.temperature_c.is_none() {
+                existing.temperature_c = linux_gpu.temperature_c;
+            }
+            if existing.fan_percent.is_none() {
+                existing.fan_percent = linux_gpu.fan_percent;
+            }
+            if existing.power_watts.is_none() {
+                existing.power_watts = linux_gpu.power_watts;
+            }
         } else {
             gpus.push(linux_gpu);
         }
@@ -516,15 +534,82 @@ fn query_sysfs_gpus() -> Vec<GpuDeviceInfo> {
             _ => String::new(),
         };
         let name = format!("{vendor} Graphics{pci_suffix}");
+        let read_u64 = |file: &str| {
+            std::fs::read_to_string(base.join(file))
+                .ok()
+                .and_then(|value| value.trim().parse::<u64>().ok())
+        };
+        let utilization_percent = read_u64("gpu_busy_percent").map(|v| v.min(100) as f32);
+        let vram_total_mb = read_u64("mem_info_vram_total")
+            .filter(|v| *v > 0)
+            .map(|v| v as f64 / 1_048_576.0);
+        let vram_used_mb = read_u64("mem_info_vram_used").map(|v| v as f64 / 1_048_576.0);
+
+        let mut temperature_c = None;
+        let mut fan_percent = None;
+        let mut power_watts = None;
+        if let Ok(hwmon_dirs) = std::fs::read_dir(base.join("hwmon")) {
+            for hwmon in hwmon_dirs.flatten() {
+                let dir = hwmon.path();
+                if temperature_c.is_none() {
+                    temperature_c = std::fs::read_dir(&dir).ok().and_then(|files| {
+                        let mut inputs: Vec<std::path::PathBuf> = files
+                            .flatten()
+                            .map(|entry| entry.path())
+                            .filter(|path| {
+                                path.file_name()
+                                    .and_then(|name| name.to_str())
+                                    .map(|name| name.starts_with("temp") && name.ends_with("_input"))
+                                    .unwrap_or(false)
+                            })
+                            .collect();
+                        inputs.sort();
+                        inputs.into_iter().find_map(|input| {
+                            std::fs::read_to_string(input)
+                                .ok()
+                                .and_then(|raw| raw.trim().parse::<f32>().ok())
+                                .map(|value| value / 1000.0)
+                                .filter(|value| (5.0..=125.0).contains(value))
+                        })
+                    });
+                }
+                if power_watts.is_none() {
+                    power_watts = std::fs::read_to_string(dir.join("power1_input"))
+                        .or_else(|_| std::fs::read_to_string(dir.join("power1_average")))
+                        .ok()
+                        .and_then(|raw| raw.trim().parse::<f32>().ok())
+                        .map(|value| value / 1_000_000.0)
+                        .filter(|value| (0.0..=2000.0).contains(value));
+                }
+                if fan_percent.is_none() {
+                    let rpm = std::fs::read_to_string(dir.join("fan1_input"))
+                        .ok()
+                        .and_then(|raw| raw.trim().parse::<f32>().ok());
+                    let max = std::fs::read_to_string(dir.join("fan1_max"))
+                        .ok()
+                        .and_then(|raw| raw.trim().parse::<f32>().ok());
+                    fan_percent = match (rpm, max) {
+                        (Some(current), Some(maximum)) if maximum > 0.0 => {
+                            Some((current / maximum * 100.0).clamp(0.0, 100.0))
+                        }
+                        _ => std::fs::read_to_string(dir.join("pwm1"))
+                            .ok()
+                            .and_then(|raw| raw.trim().parse::<f32>().ok())
+                            .map(|value| (value / 255.0 * 100.0).clamp(0.0, 100.0)),
+                    };
+                }
+            }
+        }
+
         gpus.push(GpuDeviceInfo {
             name,
             vendor,
-            utilization_percent: None,
-            vram_used_mb: None,
-            vram_total_mb: None,
-            temperature_c: None,
-            fan_percent: None,
-            power_watts: None,
+            utilization_percent,
+            vram_used_mb,
+            vram_total_mb,
+            temperature_c,
+            fan_percent,
+            power_watts,
             driver_version: driver,
             source: "sysfs / DRM".to_string(),
         });

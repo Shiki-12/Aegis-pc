@@ -13,6 +13,14 @@ export const PREVIEW_CAPABILITIES: PlatformCapabilities = {
   globalHotkeys: false,
   notifications: false,
   tray: false,
+  crashDiagnostics: false,
+  hardwareDiagnostics: false,
+  packageManager: false,
+  powerProfiles: false,
+  packageMutations: false,
+  powerProfileMutations: false,
+  hardwareMutations: false,
+  cacheCleanup: false,
   credentialStorageMessage: "Preview Mode: secure credential storage is unavailable in the browser.",
 };
 

@@ -23,6 +23,22 @@ pub struct PlatformCapabilities {
     pub global_hotkeys: bool,
     pub notifications: bool,
     pub tray: bool,
+    #[serde(default)]
+    pub crash_diagnostics: bool,
+    #[serde(default)]
+    pub hardware_diagnostics: bool,
+    #[serde(default)]
+    pub package_manager: bool,
+    #[serde(default)]
+    pub power_profiles: bool,
+    #[serde(default)]
+    pub package_mutations: bool,
+    #[serde(default)]
+    pub power_profile_mutations: bool,
+    #[serde(default)]
+    pub hardware_mutations: bool,
+    #[serde(default)]
+    pub cache_cleanup: bool,
     pub credential_storage_message: String,
 }
 
@@ -165,6 +181,14 @@ pub fn collect_platform_capabilities() -> PlatformCapabilities {
             global_hotkeys: true,
             notifications: true,
             tray: true,
+            crash_diagnostics: true,
+            hardware_diagnostics: true,
+            package_manager: true,
+            power_profiles: true,
+            package_mutations: true,
+            power_profile_mutations: true,
+            hardware_mutations: true,
+            cache_cleanup: true,
             credential_storage_message: "Windows DPAPI credential protection is available."
                 .to_string(),
         }
@@ -179,9 +203,17 @@ pub fn collect_platform_capabilities() -> PlatformCapabilities {
             xdg_autostart: true,
             task_manager_startup: false,
             credential_storage: false,
-            global_hotkeys: false,
+            global_hotkeys: cfg!(target_os = "linux") && crate::hotkeys::linux_x11_hotkeys_available(),
             notifications: true,
             tray: true,
+            crash_diagnostics: cfg!(target_os = "linux"),
+            hardware_diagnostics: cfg!(target_os = "linux"),
+            package_manager: cfg!(target_os = "linux"),
+            power_profiles: cfg!(target_os = "linux"),
+            package_mutations: false,
+            power_profile_mutations: false,
+            hardware_mutations: false,
+            cache_cleanup: false,
             credential_storage_message: "Linux credential storage is not enabled yet. Account sign-in stays disabled until Secret Service support is added.".to_string(),
         }
     }

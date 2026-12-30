@@ -539,7 +539,147 @@ fn read_windows_services() -> Vec<WindowsServiceEntry> {
     list
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn read_windows_services() -> Vec<WindowsServiceEntry> {
+    use std::collections::HashMap;
+
+    #[derive(serde::Deserialize)]
+    struct SystemdUnit {
+        unit: Option<String>,
+        active: Option<String>,
+        sub: Option<String>,
+        description: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct SystemdUnitFile {
+        unit_file: Option<String>,
+        state: Option<String>,
+    }
+
+    let output = super::hidden_command("systemctl")
+        .args([
+            "list-units",
+            "--type=service",
+            "--all",
+            "--no-legend",
+            "--no-pager",
+            "--output=json",
+        ])
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let units: Vec<SystemdUnit> =
+        serde_json::from_slice(&output.stdout).unwrap_or_default();
+    let unit_files: Vec<SystemdUnitFile> = super::hidden_command("systemctl")
+        .args([
+            "list-unit-files",
+            "--type=service",
+            "--no-legend",
+            "--no-pager",
+            "--output=json",
+        ])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| serde_json::from_slice(&out.stdout).ok())
+        .unwrap_or_default();
+    let file_states: HashMap<String, String> = unit_files
+        .into_iter()
+        .filter_map(|unit| Some((unit.unit_file?, unit.state.unwrap_or_default())))
+        .collect();
+    let main_pids: HashMap<String, u32> = super::hidden_command("systemctl")
+        .args([
+            "show",
+            "--type=service",
+            "--all",
+            "--no-pager",
+            "--property=Id",
+            "--property=MainPID",
+        ])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| parse_systemd_main_pids(&String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or_default();
+
+    let mut list: Vec<WindowsServiceEntry> = units
+        .into_iter()
+        .filter_map(|unit| {
+            let service_name = unit.unit?;
+            let active = unit.active.unwrap_or_default();
+            let sub = unit.sub.unwrap_or_default();
+            let status = if active == "active" && sub == "running" {
+                "RUNNING"
+            } else if active == "activating"
+                || active == "deactivating"
+                || active == "reloading"
+            {
+                "PENDING"
+            } else {
+                "STOPPED"
+            }
+            .to_string();
+            let file_state = file_states.get(&service_name).map(String::as_str).unwrap_or("");
+            let start_type = match file_state {
+                "enabled" | "enabled-runtime" | "linked" | "linked-runtime" => "Automatic",
+                "disabled" => "Disabled",
+                "static" | "indirect" | "generated" | "alias" => "System",
+                "masked" | "masked-runtime" => "Disabled",
+                "transient" => "Manual",
+                _ if active == "active" => "Manual",
+                _ => "Unknown",
+            }
+            .to_string();
+            let display_name = unit
+                .description
+                .filter(|description| !description.trim().is_empty())
+                .unwrap_or_else(|| service_name.trim_end_matches(".service").to_string());
+            let plain_purpose = describe_service_plainly(&service_name, &display_name);
+            Some(WindowsServiceEntry {
+                pid: main_pids.get(&service_name).copied().filter(|pid| *pid > 0),
+                is_protected: is_protected_service(&service_name),
+                service_name,
+                display_name,
+                status,
+                start_type,
+                plain_purpose,
+            })
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        (a.status != "RUNNING", a.display_name.to_lowercase())
+            .cmp(&(b.status != "RUNNING", b.display_name.to_lowercase()))
+    });
+    list
+}
+
+#[cfg(target_os = "linux")]
+fn parse_systemd_main_pids(raw: &str) -> std::collections::HashMap<String, u32> {
+    let mut result = std::collections::HashMap::new();
+    let mut current_unit: Option<String> = None;
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            current_unit = None;
+            continue;
+        }
+        if let Some(id) = line.strip_prefix("Id=") {
+            current_unit = Some(id.to_string());
+        } else if let Some(pid) = line.strip_prefix("MainPID=") {
+            if let (Some(unit), Ok(pid)) = (current_unit.as_ref(), pid.parse::<u32>()) {
+                if pid > 0 {
+                    result.insert(unit.clone(), pid);
+                }
+            }
+        }
+    }
+    result
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn read_windows_services() -> Vec<WindowsServiceEntry> {
     Vec::new()
 }
@@ -667,6 +807,25 @@ fn estimate_startup_impact(name: &str, command: &str) -> String {
 
 fn describe_service_plainly(service_name: &str, display_name: &str) -> String {
     let lower = service_name.to_ascii_lowercase();
+    if lower.ends_with(".service") {
+        return match lower.as_str() {
+            "networkmanager.service" => "Manages Ethernet, Wi-Fi, and network connections.".to_string(),
+            "systemd-resolved.service" => "Resolves internet domain names and caches DNS responses.".to_string(),
+            "systemd-journald.service" => "Collects and stores system and application logs.".to_string(),
+            "systemd-logind.service" => "Tracks user sessions, devices, and power events.".to_string(),
+            "dbus.service" | "dbus-broker.service" => "Provides secure communication between desktop apps and services.".to_string(),
+            "bluetooth.service" => "Manages Bluetooth adapters and device connections.".to_string(),
+            "cups.service" => "Manages printers and print job queues.".to_string(),
+            "sshd.service" => "Accepts encrypted remote terminal connections.".to_string(),
+            "firewalld.service" | "ufw.service" => "Applies the system firewall policy.".to_string(),
+            "polkit.service" => "Checks authorization for privileged system actions.".to_string(),
+            "upower.service" => "Reports battery and power device information.".to_string(),
+            "thermald.service" => "Helps control temperature through firmware cooling policy.".to_string(),
+            "tuned.service" => "Applies the selected system performance and power profile.".to_string(),
+            _ if !display_name.trim().is_empty() => display_name.to_string(),
+            _ => "Systemd background service.".to_string(),
+        };
+    }
     match lower.as_str() {
         "wuauserv" => "Manages downloading and installing Windows Updates.".to_string(),
         "windefend" => "Built-in Microsoft Defender antivirus protection service.".to_string(),
@@ -692,6 +851,16 @@ mod tests {
         assert!(is_protected_service("RpcSs"));
         assert!(is_protected_service("WinDefend"));
         assert!(!is_protected_service("Spooler"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parses_systemd_show_pid_blocks() {
+        let map = super::parse_systemd_main_pids(
+            "Id=NetworkManager.service\nMainPID=912\n\nId=cups.service\nMainPID=0\n",
+        );
+        assert_eq!(map.get("NetworkManager.service"), Some(&912));
+        assert!(!map.contains_key("cups.service"));
     }
 
     #[test]

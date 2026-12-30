@@ -26,6 +26,8 @@ pub struct NetworkBandwidthTracker {
     prev_io_other: HashMap<u32, u64>,
     session_app_bytes: HashMap<String, (u64, u64)>,
     pub last_app_bps: HashMap<String, u64>,
+    #[cfg(target_os = "linux")]
+    prev_socket_bytes: HashMap<String, (u64, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -458,7 +460,67 @@ fn try_read_tcp_estats(
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn try_read_tcp_estats(
+    _tcp_rows: &[RawTcpRow],
+    elapsed: f64,
+    tracker: &mut NetworkBandwidthTracker,
+) -> Option<HashMap<u32, (u64, u64)>> {
+    // Linux exposes TCP byte counters directly through `ss -e -i`; unlike the
+    // Windows EStats path, no administrator rights or per-socket setup is needed.
+    let output = super::hidden_command("ss")
+        .args(["-H", "-tunaipep"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let sockets = parse_linux_ss_output(&text);
+    if sockets.is_empty() {
+        return None;
+    }
+
+    let mut active_keys = HashSet::new();
+    let mut pid_bps: HashMap<u32, (u64, u64)> = HashMap::new();
+    let mut saw_counter = false;
+
+    for socket in sockets {
+        let (Some(sent), Some(received)) = (socket.bytes_sent, socket.bytes_received) else {
+            continue;
+        };
+        saw_counter = true;
+        let key = format!(
+            "{}:{}>{}:{}",
+            socket.local_addr, socket.local_port, socket.remote_addr, socket.remote_port
+        );
+        active_keys.insert(key.clone());
+        let (prev_sent, prev_received) = tracker
+            .prev_socket_bytes
+            .insert(key, (sent, received))
+            .unwrap_or((sent, received));
+        // A zero delta is the normal first observation, not a fabricated rate.
+        let upload = (sent.saturating_sub(prev_sent) as f64 / elapsed).round() as u64;
+        let download = (received.saturating_sub(prev_received) as f64 / elapsed).round() as u64;
+        if socket.owning_pid > 4 {
+            let entry = pid_bps.entry(socket.owning_pid).or_insert((0, 0));
+            entry.0 = entry.0.saturating_add(download);
+            entry.1 = entry.1.saturating_add(upload);
+        }
+    }
+
+    tracker
+        .prev_socket_bytes
+        .retain(|key, _| active_keys.contains(key));
+    tracker.estats_enabled.clear();
+    if saw_counter {
+        Some(pid_bps)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn try_read_tcp_estats(
     _tcp_rows: &[RawTcpRow],
     _elapsed: f64,
@@ -491,7 +553,25 @@ fn read_process_other_io_delta(pid: u32, prev_map: &mut HashMap<u32, u64>) -> u6
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn read_process_other_io_delta(pid: u32, prev_map: &mut HashMap<u32, u64>) -> u64 {
+    // `rchar` + `wchar` includes socket traffic and is readable for the user's
+    // own processes without root. Other users' procfs I/O files fail closed.
+    let raw = match std::fs::read_to_string(format!("/proc/{pid}/io")) {
+        Ok(raw) => raw,
+        Err(_) => return 0,
+    };
+    let mut current = 0u64;
+    for line in raw.lines() {
+        if let Some(value) = line.strip_prefix("rchar:").or_else(|| line.strip_prefix("wchar:")) {
+            current = current.saturating_add(value.trim().parse::<u64>().unwrap_or(0));
+        }
+    }
+    let previous = prev_map.insert(pid, current).unwrap_or(current);
+    current.saturating_sub(previous)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn read_process_other_io_delta(_pid: u32, _prev_map: &mut HashMap<u32, u64>) -> u64 {
     0
 }
@@ -840,7 +920,368 @@ fn read_active_connections_and_tcp(
     (list, raw_tcp)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone)]
+struct LinuxSocketRow {
+    protocol: &'static str,
+    local_addr: String,
+    local_port: u16,
+    remote_addr: String,
+    remote_port: u16,
+    state: String,
+    owning_pid: u32,
+    socket_inode: Option<u64>,
+    bytes_sent: Option<u64>,
+    bytes_received: Option<u64>,
+}
+
+#[cfg(target_os = "linux")]
+fn linux_tcp_state_code(state: &str) -> u32 {
+    match state {
+        "ESTABLISHED" => 5,
+        "SYN_SENT" => 3,
+        "SYN_RECEIVED" => 4,
+        "FIN_WAIT1" => 6,
+        "FIN_WAIT2" => 7,
+        "TIME_WAIT" => 11,
+        "CLOSE_WAIT" => 8,
+        "LAST_ACK" => 10,
+        "LISTEN" => 2,
+        "CLOSING" => 9,
+        _ => 1,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_ss_state_name(state: &str, protocol: &str) -> String {
+    let normalized = match state {
+        "ESTAB" => "ESTABLISHED",
+        "SYN-SENT" => "SYN_SENT",
+        "SYN-RECV" => "SYN_RECEIVED",
+        "FIN-WAIT-1" => "FIN_WAIT1",
+        "FIN-WAIT-2" => "FIN_WAIT2",
+        "TIME-WAIT" => "TIME_WAIT",
+        "CLOSE-WAIT" => "CLOSE_WAIT",
+        "LAST-ACK" => "LAST_ACK",
+        other => other,
+    };
+    if protocol == "UDP" && normalized == "UNCONN" {
+        "BOUND".to_string()
+    } else {
+        normalized.to_string()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_socket_endpoint(raw: &str) -> Option<(String, u16)> {
+    let endpoint = raw.trim();
+    if endpoint.is_empty() {
+        return None;
+    }
+    let (host_with_scope, port) = endpoint.rsplit_once(':')?;
+    let host_with_scope = host_with_scope.split('%').next().unwrap_or(host_with_scope);
+    if port == "*" {
+        return Some((host_with_scope.trim_matches(['[', ']']).to_string(), 0));
+    }
+    let port = port.parse::<u16>().ok()?;
+    let host = host_with_scope.trim_matches(['[', ']']);
+    if host == "*" {
+        return Some(("0.0.0.0".to_string(), port));
+    }
+    if host.parse::<std::net::IpAddr>().is_err() {
+        return None;
+    }
+    Some((host.to_string(), port))
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_users_pid(line: &str) -> u32 {
+    let Some(start) = line.find("users:((") else {
+        return 0;
+    };
+    let users = &line[start..];
+    let mut pids = users
+        .split("pid=")
+        .skip(1)
+        .filter_map(|part| {
+            part.split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|value| value.parse::<u32>().ok())
+        });
+    // The first owner is used for the row; the raw socket key still lets byte
+    // counters be attributed even when a socket has more than one owner.
+    pids.next().unwrap_or(0)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_counter(line: &str, key: &str) -> Option<u64> {
+    line.split_whitespace()
+        .find_map(|part| part.strip_prefix(key)?.parse::<u64>().ok())
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_ss_output(raw: &str) -> Vec<LinuxSocketRow> {
+    let mut rows: Vec<LinuxSocketRow> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = trimmed.split_whitespace().collect();
+        let is_socket = matches!(fields.first(), Some(&"tcp") | Some(&"udp"))
+            || (matches!(fields.first(), Some(&"ESTAB") | Some(&"LISTEN") | Some(&"UNCONN") | Some(&"TIME-WAIT") | Some(&"CLOSE-WAIT"))
+                && fields.len() >= 5
+                && (fields[3].contains(':') || fields[4].contains(':')));
+        if !is_socket {
+            if let Some(last) = rows.last_mut() {
+                if last.protocol == "TCP" {
+                    if last.bytes_sent.is_none() {
+                        last.bytes_sent = parse_linux_counter(trimmed, "bytes_sent:");
+                    }
+                    if last.bytes_received.is_none() {
+                        last.bytes_received = parse_linux_counter(trimmed, "bytes_received:");
+                    }
+                }
+            }
+            continue;
+        }
+        if fields.len() < 5 {
+            continue;
+        }
+        let has_protocol = matches!(fields[0], "tcp" | "udp");
+        let (protocol, state_index, local_index, remote_index) = if has_protocol {
+            (if fields[0] == "tcp" { "TCP" } else { "UDP" }, 1, 4, 5)
+        } else {
+            ("TCP", 0, 3, 4)
+        };
+        let Some((local_addr, local_port)) = parse_linux_socket_endpoint(fields[local_index]) else {
+            continue;
+        };
+        let Some((remote_addr, remote_port)) = parse_linux_socket_endpoint(fields[remote_index]) else {
+            continue;
+        };
+        rows.push(LinuxSocketRow {
+            protocol,
+            local_addr,
+            local_port,
+            remote_addr,
+            remote_port,
+            state: linux_ss_state_name(fields[state_index], protocol),
+            owning_pid: parse_linux_users_pid(trimmed),
+            socket_inode: parse_linux_counter(trimmed, "ino:"),
+            bytes_sent: None,
+            bytes_received: None,
+        });
+    }
+    rows
+}
+
+#[cfg(target_os = "linux")]
+fn parse_proc_net_hex_address(raw: &str, ipv6: bool) -> Option<String> {
+    let mut octets = Vec::new();
+    if ipv6 {
+        if raw.len() != 32 {
+            return None;
+        }
+        for chunk in raw.as_bytes().chunks(8) {
+            let text = std::str::from_utf8(chunk).ok()?;
+            let value = u32::from_str_radix(text, 16).ok()?;
+            octets.extend(value.to_le_bytes());
+        }
+        return Some(std::net::Ipv6Addr::from(<[u8; 16]>::try_from(octets).ok()?).to_string());
+    }
+    if raw.len() != 8 {
+        return None;
+    }
+    let value = u32::from_str_radix(raw, 16).ok()?;
+    Some(std::net::Ipv4Addr::from(value.to_le_bytes()).to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_proc_socket_table(path: &str, protocol: &'static str, ipv6: bool) -> Vec<LinuxSocketRow> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if fields.len() < 10 {
+                return None;
+            }
+            let (local_raw, local_port) = fields[1].split_once(':')?;
+            let (remote_raw, remote_port) = fields[2].split_once(':')?;
+            let local_addr = parse_proc_net_hex_address(local_raw, ipv6)?;
+            let remote_addr = parse_proc_net_hex_address(remote_raw, ipv6)?;
+            let local_port = u16::from_str_radix(local_port, 16).ok()?;
+            let remote_port = u16::from_str_radix(remote_port, 16).ok()?;
+            let state = if protocol == "UDP" {
+                if fields[3] == "01" { "ESTABLISHED" } else { "BOUND" }
+            } else {
+                match fields[3] {
+                    "01" => "ESTABLISHED",
+                    "02" => "SYN_SENT",
+                    "03" => "SYN_RECEIVED",
+                    "04" => "FIN_WAIT1",
+                    "05" => "FIN_WAIT2",
+                    "06" => "TIME_WAIT",
+                    "07" => "CLOSE",
+                    "08" => "CLOSE_WAIT",
+                    "09" => "LAST_ACK",
+                    "0A" => "LISTEN",
+                    "0B" => "CLOSING",
+                    _ => "UNKNOWN",
+                }
+            };
+            Some(LinuxSocketRow {
+                protocol,
+                local_addr,
+                local_port,
+                remote_addr,
+                remote_port,
+                state: state.to_string(),
+                // Procfs deliberately has no PID. A restricted inode map is
+                // added below only when `ss` is unavailable.
+                owning_pid: 0,
+                socket_inode: fields.get(9).and_then(|value| value.parse::<u64>().ok()),
+                bytes_sent: None,
+                bytes_received: None,
+            })
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_socket_inode_map() -> HashMap<u64, u32> {
+    // This fallback scans only numeric fd links and never reads file contents.
+    // It is used solely when iproute2 is unavailable.
+    let mut by_inode = HashMap::new();
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return by_inode;
+    };
+    for process in processes.flatten() {
+        let name = process.file_name();
+        let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(fds) = std::fs::read_dir(process.path().join("fd")) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            let Ok(target) = std::fs::read_link(fd.path()) else {
+                continue;
+            };
+            let text = target.to_string_lossy();
+            let Some(inode) = text
+                .strip_prefix("socket:[")
+                .and_then(|s| s.strip_suffix(']'))
+                .and_then(|s| s.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            by_inode.entry(inode).or_insert(pid);
+        }
+    }
+    by_inode
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_proc_connections() -> Vec<LinuxSocketRow> {
+    let mut rows = Vec::new();
+    rows.extend(read_linux_proc_socket_table("/proc/net/tcp", "TCP", false));
+    rows.extend(read_linux_proc_socket_table("/proc/net/tcp6", "TCP", true));
+    rows.extend(read_linux_proc_socket_table("/proc/net/udp", "UDP", false));
+    rows.extend(read_linux_proc_socket_table("/proc/net/udp6", "UDP", true));
+    rows
+}
+
+#[cfg(target_os = "linux")]
+fn read_active_connections_and_tcp(
+    pid_names: &HashMap<u32, String>,
+) -> (Vec<NetworkConnectionInfo>, Vec<RawTcpRow>) {
+    let mut rows = super::hidden_command("ss")
+        .args(["-H", "-tunaipep"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| parse_linux_ss_output(&String::from_utf8_lossy(&out.stdout)))
+        .filter(|rows| !rows.is_empty())
+        .unwrap_or_else(read_linux_proc_connections);
+
+    let needs_inode_resolution = rows.iter().any(|row| row.owning_pid == 0);
+    if needs_inode_resolution && !rows.is_empty() {
+        // The normal `ss -p` path already resolves accessible owners. Avoid a
+        // procfs-wide scan for every poll unless procfs was the only source.
+        if rows.iter().all(|row| row.bytes_sent.is_none()) {
+            let inode_owners = linux_socket_inode_map();
+            for row in &mut rows {
+                if row.owning_pid == 0 {
+                    row.owning_pid = row
+                        .socket_inode
+                        .and_then(|inode| inode_owners.get(&inode).copied())
+                        .unwrap_or(0);
+                }
+            }
+        }
+    }
+
+    let mut list = Vec::with_capacity(rows.len());
+    let mut raw_tcp = Vec::with_capacity(rows.len());
+    for row in rows.drain(..) {
+        let key_local_addr = row_key_addr(&row.local_addr);
+        let key_remote_addr = row_key_addr(&row.remote_addr);
+        let hint_port = if row.remote_port > 0 {
+            row.remote_port
+        } else {
+            row.local_port
+        };
+        list.push(NetworkConnectionInfo {
+            pid: row.owning_pid,
+            process_name: resolve_pid_name(row.owning_pid, pid_names),
+            protocol: row.protocol.to_string(),
+            local_addr: row.local_addr,
+            local_port: row.local_port,
+            remote_addr: row.remote_addr,
+            remote_port: if row.state == "LISTEN" { 0 } else { row.remote_port },
+            state: row.state.clone(),
+            service_hint: port_service_hint(hint_port, row.protocol).to_string(),
+        });
+        if row.protocol == "TCP" {
+            raw_tcp.push(RawTcpRow {
+                key: TcpConnKey {
+                    local_addr: key_local_addr,
+                    local_port: u32::from(row.local_port).to_be(),
+                    remote_addr: key_remote_addr,
+                    remote_port: u32::from(row.remote_port).to_be(),
+                },
+                state: linux_tcp_state_code(&row.state),
+                owning_pid: row.owning_pid,
+            });
+        }
+    }
+    list.sort_by(|a, b| {
+        let rank = |s: &str| match s {
+            "ESTABLISHED" => 0,
+            "LISTEN" => 1,
+            "BOUND" => 2,
+            _ => 3,
+        };
+        rank(&a.state)
+            .cmp(&rank(&b.state))
+            .then_with(|| a.process_name.cmp(&b.process_name))
+    });
+    list.truncate(220);
+    (list, raw_tcp)
+}
+
+#[cfg(target_os = "linux")]
+fn row_key_addr(addr: &str) -> u32 {
+    addr.parse::<Ipv4Addr>()
+        .map(|ip| u32::from_be(u32::from(ip)))
+        .unwrap_or(0)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn read_active_connections_and_tcp(
     _pid_names: &HashMap<u32, String>,
 ) -> (Vec<NetworkConnectionInfo>, Vec<RawTcpRow>) {
@@ -849,7 +1290,11 @@ fn read_active_connections_and_tcp(
 
 fn resolve_pid_name(pid: u32, pid_names: &HashMap<u32, String>) -> String {
     if pid == 0 {
-        return "System Idle".to_string();
+        return if cfg!(target_os = "windows") {
+            "System Idle".to_string()
+        } else {
+            "Kernel / Unavailable owner".to_string()
+        };
     }
     if pid == 4 {
         return "System".to_string();
@@ -888,6 +1333,49 @@ mod tests {
         assert_eq!(port_service_hint(443, "TCP"), "HTTPS (Encrypted Web)");
         assert_eq!(port_service_hint(53, "UDP"), "DNS (Domain Resolution)");
         assert_eq!(port_service_hint(5173, "TCP"), "Dev Server / Aegis");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parses_ss_socket_rows_and_indented_tcp_counters() {
+        let fixture = concat!(
+            "tcp ESTAB 0 0 192.168.1.14%enp2s0:47910 43.169.32.91:443 users:((\"chrome\",pid=5242,fd=25)) uid:1000 ino:976162\n",
+            "\t ts cubic bytes_sent:18916452 bytes_received:82734246 cwnd:84\n",
+            "tcp LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:* ino:10735\n",
+            "\t cubic cwnd:10\n",
+            "udp UNCONN 0 0 *:1716 *:* users:((\"one\",pid=2195,fd=20),(\"two\",pid=2196,fd=21))\n"
+        );
+        let rows = super::parse_linux_ss_output(fixture);
+        assert_eq!(rows.len(), 3, "rows={rows:#?}");
+        assert_eq!(rows[0].owning_pid, 5242);
+        assert_eq!(rows[0].local_addr, "192.168.1.14");
+        assert_eq!(rows[0].local_port, 47910);
+        assert_eq!(rows[0].state, "ESTABLISHED");
+        assert_eq!(rows[0].bytes_sent, Some(18_916_452));
+        assert_eq!(rows[0].bytes_received, Some(82_734_246));
+        assert_eq!(rows[1].state, "LISTEN");
+        assert_eq!(rows[1].remote_port, 0);
+        assert_eq!(rows[1].socket_inode, Some(10735));
+        assert_eq!(rows[2].state, "BOUND");
+        assert_eq!(rows[2].owning_pid, 2195);
+        assert_eq!(rows[2].local_port, 1716);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parses_proc_net_little_endian_addresses_and_states() {
+        assert_eq!(
+            super::parse_proc_net_hex_address("0100007F", false).as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(
+            super::parse_proc_net_hex_address("00000000000000000000000001000000", true).as_deref(),
+            Some("::1")
+        );
+        assert_eq!(super::parse_proc_net_hex_address("invalid", false), None);
+        assert_eq!(super::linux_tcp_state_code("ESTABLISHED"), 5);
+        assert_eq!(super::linux_ss_state_name("UNCONN", "UDP"), "BOUND");
+        assert_eq!(super::linux_ss_state_name("TIME-WAIT", "TCP"), "TIME_WAIT");
     }
 
     #[test]

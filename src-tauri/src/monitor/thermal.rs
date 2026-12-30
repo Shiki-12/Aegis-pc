@@ -7,6 +7,7 @@
 
 use crate::privilege::is_current_process_elevated;
 use serde::Serialize;
+#[cfg(target_os = "windows")]
 use sysinfo::Components;
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +74,44 @@ pub fn parse_f32_locale_safe(raw: &str) -> Option<f32> {
 }
 
 pub fn build_sensor_diagnostics(snapshot: &ThermalSnapshot) -> Vec<SensorSourceDiagnostic> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let sysfs = snapshot
+            .sensors
+            .iter()
+            .filter(|sensor| sensor.source.starts_with("sysfs"))
+            .count();
+        let nvml = snapshot
+            .sensors
+            .iter()
+            .filter(|sensor| sensor.source == "NVML")
+            .count();
+        return vec![
+            SensorSourceDiagnostic {
+                source: "sysfs hwmon / thermal zones".to_string(),
+                status: if sysfs > 0 { "OK" } else { "N/A" }.to_string(),
+                sensors_found: sysfs,
+                detail: if sysfs > 0 {
+                    format!("{sysfs} native Linux sensor(s) read without elevation.")
+                } else {
+                    "No readable Linux hwmon or thermal zone was exposed.".to_string()
+                },
+            },
+            SensorSourceDiagnostic {
+                source: "NVML (nvidia-smi)".to_string(),
+                status: if nvml > 0 { "OK" } else { "N/A" }.to_string(),
+                sensors_found: nvml,
+                detail: if nvml > 0 {
+                    format!("{nvml} NVIDIA sensor(s) read directly.")
+                } else {
+                    "NVIDIA GPU / nvidia-smi not detected.".to_string()
+                },
+            },
+        ];
+    }
+
+    #[cfg(target_os = "windows")]
+    {
     let count_src = |needle: &str| {
         snapshot
             .sensors
@@ -157,6 +196,7 @@ pub fn build_sensor_diagnostics(snapshot: &ThermalSnapshot) -> Vec<SensorSourceD
             },
         },
     ]
+    }
 }
 
 fn classify_temp_status(temp_c: f32, max_safe_c: f32) -> &'static str {
@@ -178,64 +218,76 @@ pub fn probe_thermal_blocking(
     let is_admin = is_current_process_elevated();
     let mut sensors = Vec::new();
 
-    // Layer 2: GPU hardware temperature from NVML (`nvidia-smi`)
+    // Layer 2: GPU hardware temperature from its actual backend.
     for (idx, gpu) in gpu_list.iter().enumerate() {
         if let Some(temp) = gpu.temperature_c {
-            if (5.0..=120.0).contains(&temp) {
+            if (5.0..=125.0).contains(&temp) {
+                let source = if gpu.source.starts_with("NVML") {
+                    "NVML"
+                } else {
+                    "sysfs hwmon"
+                };
                 sensors.push(ThermalSensor {
-                    id: format!("gpu-nvml-{idx}"),
+                    id: format!("gpu-sensor-{idx}"),
                     label: gpu.name.clone(),
                     raw_code: None,
                     category: "GPU".to_string(),
                     value_c: (temp * 10.0).round() / 10.0,
                     max_safe_c: 88.0,
                     status: classify_temp_status(temp, 88.0).to_string(),
-                    source: "NVML".to_string(),
+                    source: source.to_string(),
                     unit: "°C".to_string(),
                 });
             }
         }
     }
 
-    // Layers 1, 3, 4 combined into one hidden PowerShell CIM probe (zero console flash)
-    let wmi_sensors = query_wmi_thermal_layers(is_admin);
-    sensors.extend(wmi_sensors);
+    #[cfg(target_os = "windows")]
+    {
+        // Layers 1, 3, 4 combined into one hidden PowerShell CIM probe.
+        sensors.extend(query_wmi_thermal_layers(is_admin));
 
-    // Also probe sysinfo::Components as lightweight native supplement
-    if let Ok(components) = Components::new_with_refreshed_list() {
-        for (idx, comp) in components.iter().enumerate() {
-            if let Some(temp) = comp.temperature() {
-                if (5.0..=125.0).contains(&temp) {
-                    let label = comp.label().trim().to_string();
-                    let lower = label.to_ascii_lowercase();
-                    let category = if lower.contains("cpu") || lower.contains("package") || lower.contains("core") {
-                        "CPU"
-                    } else if lower.contains("gpu") {
-                        "GPU"
-                    } else {
-                        "SYSTEM"
-                    };
-                    let duplicate = sensors
-                        .iter()
-                        .any(|s| s.label.eq_ignore_ascii_case(&label));
-                    if !duplicate {
-                        let (friendly, raw_code) = humanize_thermal_label(&label);
-                        sensors.push(ThermalSensor {
-                            id: format!("sysinfo-comp-{idx}"),
-                            label: friendly,
-                            raw_code,
-                            category: category.to_string(),
-                            value_c: (temp * 10.0).round() / 10.0,
-                            max_safe_c: 90.0,
-                            status: classify_temp_status(temp, 90.0).to_string(),
-                            source: "ACPI".to_string(),
-                            unit: "°C".to_string(),
-                        });
+        if let Ok(components) = Components::new_with_refreshed_list() {
+            for (idx, comp) in components.iter().enumerate() {
+                if let Some(temp) = comp.temperature() {
+                    if (5.0..=125.0).contains(&temp) {
+                        let label = comp.label().trim().to_string();
+                        let lower = label.to_ascii_lowercase();
+                        let category = if lower.contains("cpu")
+                            || lower.contains("package")
+                            || lower.contains("core")
+                        {
+                            "CPU"
+                        } else if lower.contains("gpu") {
+                            "GPU"
+                        } else {
+                            "SYSTEM"
+                        };
+                        let duplicate = sensors
+                            .iter()
+                            .any(|s| s.label.eq_ignore_ascii_case(&label));
+                        if !duplicate {
+                            let (friendly, raw_code) = humanize_thermal_label(&label);
+                            sensors.push(ThermalSensor {
+                                id: format!("sysinfo-comp-{idx}"),
+                                label: friendly,
+                                raw_code,
+                                category: category.to_string(),
+                                value_c: (temp * 10.0).round() / 10.0,
+                                max_safe_c: 90.0,
+                                status: classify_temp_status(temp, 90.0).to_string(),
+                                source: "ACPI".to_string(),
+                                unit: "°C".to_string(),
+                            });
+                        }
                     }
                 }
             }
         }
     }
+
+    #[cfg(target_os = "linux")]
+    sensors.extend(query_linux_sysfs_sensors(gpu_list));
 
     // Layer 5: Cached SMART storage sensors
     sensors.extend(cached_smart_sensors);
@@ -271,19 +323,32 @@ pub fn probe_thermal_blocking(
 
     let insight_message = build_thermal_insight(cpu_temp_c.or(system_temp_c), disk_temp_c);
 
-    let admin_recommended_reason =
-        if !is_admin && (cpu_temp_c.is_none() && system_temp_c.is_none() || disk_temp_c.is_none()) {
+    let admin_recommended_reason = if !is_admin
+        && (cpu_temp_c.is_none() && system_temp_c.is_none() || disk_temp_c.is_none())
+    {
+        if cfg!(target_os = "windows") {
             Some(
                 "Windows ACPI and SSD/NVMe SMART temperature sensors require Administrator privileges to read directly."
                     .to_string(),
             )
         } else {
-            None
-        };
+            Some(
+                "Some firmware or storage sensors are not readable by this user. Available hwmon data is shown; no GUI elevation is required."
+                    .to_string(),
+            )
+        }
+    } else {
+        None
+    };
 
-    let hardware_bridge_hint = if is_admin && cpu_temp_c.is_none() {
+    let hardware_bridge_hint = if cfg!(target_os = "windows") && is_admin && cpu_temp_c.is_none() {
         Some(
             "Optional: run LibreHardwareMonitor in the background to read per-core CPU temperatures alongside standard ACPI thermal zones."
+                .to_string(),
+        )
+    } else if cfg!(target_os = "linux") && sensors.is_empty() {
+        Some(
+            "Sensor availability depends on the kernel driver and device firmware. AegisPC only reports readable, plausible values."
                 .to_string(),
         )
     } else {
@@ -309,6 +374,202 @@ pub fn probe_thermal_blocking(
     }
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy)]
+enum LinuxSensorKind {
+    Temperature,
+    Fan,
+    Power,
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_hwmon_value(raw: &str, kind: LinuxSensorKind) -> Option<f32> {
+    let value = raw.trim().parse::<f64>().ok()?;
+    let value = match kind {
+        LinuxSensorKind::Temperature => value / 1_000.0,
+        LinuxSensorKind::Power => value / 1_000_000.0,
+        LinuxSensorKind::Fan => value,
+    } as f32;
+    if !value.is_finite() {
+        return None;
+    }
+    match kind {
+        LinuxSensorKind::Temperature if (5.0..=125.0).contains(&value) => Some(value),
+        LinuxSensorKind::Fan if (0.0..=30_000.0).contains(&value) => Some(value),
+        LinuxSensorKind::Power if (0.0..=2_000_000.0).contains(&value) => Some(value),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_sensor_category(chip: &str, label: &str, unit: &str) -> &'static str {
+    if unit == "RPM" {
+        return "FAN";
+    }
+    let text = format!("{chip} {label}").to_ascii_lowercase();
+    if text.contains("k10temp")
+        || text.contains("coretemp")
+        || text.contains("cpu")
+        || text.contains("package")
+        || text.contains("tctl")
+        || text.contains("tdie")
+    {
+        "CPU"
+    } else if text.contains("amdgpu")
+        || text.contains("radeon")
+        || text.contains("nouveau")
+        || text.contains("i915")
+        || text.contains("gpu")
+        || text.contains("edge")
+        || text.contains("junction")
+    {
+        "GPU"
+    } else if text.contains("nvme")
+        || text.contains("composite")
+        || text.contains("sensor 1")
+        || text.contains("sensor 2")
+        || text.contains("ssd")
+    {
+        "STORAGE"
+    } else {
+        "SYSTEM"
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn query_linux_sysfs_sensors(
+    gpu_list: &[super::performance::GpuDeviceInfo],
+) -> Vec<ThermalSensor> {
+    let mut sensors = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/sys/class/hwmon") else {
+        return sensors;
+    };
+    let mut hwmon_dirs: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    hwmon_dirs.sort();
+
+    for base in hwmon_dirs {
+        let chip = std::fs::read_to_string(base.join("name"))
+            .map(|v| v.trim().to_string())
+            .unwrap_or_else(|_| "hwmon".to_string());
+        let chip_lower = chip.to_ascii_lowercase();
+        if matches!(chip_lower.as_str(), "ac" | "bat0" | "bat1" | "ucsi_source_psy") {
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(&base) else {
+            continue;
+        };
+        let mut inputs: Vec<std::path::PathBuf> = files
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                (name.starts_with("temp") || name.starts_with("fan") || name.starts_with("power"))
+                    && name.ends_with("_input")
+            })
+            .collect();
+        inputs.sort();
+
+        for input in inputs {
+            let filename = input.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let kind = if filename.starts_with("temp") {
+                LinuxSensorKind::Temperature
+            } else if filename.starts_with("fan") {
+                LinuxSensorKind::Fan
+            } else {
+                LinuxSensorKind::Power
+            };
+            let Some(raw) = std::fs::read_to_string(&input).ok() else {
+                continue;
+            };
+            let Some(value) = parse_linux_hwmon_value(&raw, kind) else {
+                continue;
+            };
+            let sensor_label = std::fs::read_to_string(input.with_file_name(filename.replace("_input", "_label")))
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| chip.clone());
+            let unit = match kind {
+                LinuxSensorKind::Temperature => "°C",
+                LinuxSensorKind::Fan => "RPM",
+                LinuxSensorKind::Power => "W",
+            };
+            let category = linux_sensor_category(&chip, &sensor_label, unit);
+            if category == "GPU"
+                && gpu_list
+                    .iter()
+                    .any(|gpu| gpu.temperature_c.is_some() && unit == "°C")
+            {
+                continue;
+            }
+            let max_safe_c = match category {
+                "CPU" => 92.0,
+                "GPU" => 88.0,
+                "STORAGE" => 70.0,
+                _ => 85.0,
+            };
+            let label = if sensor_label.eq_ignore_ascii_case(&chip) {
+                format!("{chip} {filename}")
+            } else {
+                format!("{chip} {sensor_label}")
+            };
+            sensors.push(ThermalSensor {
+                id: format!("linux-{}-{filename}", base.file_name().and_then(|n| n.to_str()).unwrap_or("hwmon")),
+                label,
+                raw_code: Some(chip.clone()),
+                category: category.to_string(),
+                value_c: (value * 10.0).round() / 10.0,
+                max_safe_c,
+                status: if unit == "°C" {
+                    classify_temp_status(value, max_safe_c).to_string()
+                } else {
+                    "NORMAL".to_string()
+                },
+                source: "sysfs hwmon".to_string(),
+                unit: unit.to_string(),
+            });
+        }
+    }
+
+    if let Ok(zones) = std::fs::read_dir("/sys/class/thermal") {
+        for zone in zones.flatten() {
+            let base = zone.path();
+            let name = base.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !name.starts_with("thermal_zone") {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(base.join("temp")) else {
+                continue;
+            };
+            let Some(value) = parse_linux_hwmon_value(&raw, LinuxSensorKind::Temperature) else {
+                continue;
+            };
+            let kind = std::fs::read_to_string(base.join("type")).unwrap_or_default();
+            let kind = kind.trim();
+            let category = linux_sensor_category(kind, name, "°C");
+            let duplicate = sensors.iter().any(|sensor: &ThermalSensor| {
+                sensor.unit == "°C" && (sensor.value_c - value).abs() < 0.6
+                    && (sensor.label.contains(kind) || sensor.raw_code.as_deref() == Some(kind))
+            });
+            if !duplicate {
+                sensors.push(ThermalSensor {
+                    id: format!("linux-{name}"),
+                    label: if kind.is_empty() { name.to_string() } else { kind.to_string() },
+                    raw_code: Some(name.to_ascii_uppercase()),
+                    category: category.to_string(),
+                    value_c: (value * 10.0).round() / 10.0,
+                    max_safe_c: 85.0,
+                    status: classify_temp_status(value, 85.0).to_string(),
+                    source: "sysfs thermal_zone".to_string(),
+                    unit: "°C".to_string(),
+                });
+            }
+        }
+    }
+    sensors
+}
+
+#[cfg(target_os = "windows")]
 fn query_wmi_thermal_layers(is_admin: bool) -> Vec<ThermalSensor> {
     let acpi_block = if is_admin {
         concat!(
@@ -429,6 +690,7 @@ fn query_wmi_thermal_layers(is_admin: bool) -> Vec<ThermalSensor> {
 }
 
 /// Layer 5: Storage SMART Temperature & Wear via PowerShell (cached 15s, CREATE_NO_WINDOW).
+#[cfg(target_os = "windows")]
 pub fn probe_storage_smart_blocking() -> Vec<ThermalSensor> {
     let script = concat!(
         "[System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::InvariantCulture; ",
@@ -500,6 +762,13 @@ pub fn probe_storage_smart_blocking() -> Vec<ThermalSensor> {
             })
         })
         .collect()
+}
+
+/// Linux storage temperature comes from the same world-readable hwmon data;
+/// no root-only SMART command is run during routine monitoring.
+#[cfg(not(target_os = "windows"))]
+pub fn probe_storage_smart_blocking() -> Vec<ThermalSensor> {
+    Vec::new()
 }
 
 /// Extracts a normalized thermal zone identifier like `"tz0"` or `"tz1"`
@@ -673,16 +942,77 @@ fn read_power_status() -> PowerStatusInfo {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn read_power_status() -> PowerStatusInfo {
+    let root = std::path::Path::new("/sys/class/power_supply");
+    let mut has_battery = false;
+    let mut battery_percent = None;
+    let mut battery_discharging = false;
+    let mut mains_online = false;
+    let mut saw_mains = false;
+
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let base = entry.path();
+            let kind = std::fs::read_to_string(base.join("type")).unwrap_or_default();
+            match kind.trim() {
+                "Battery" => {
+                    has_battery = true;
+                    if let Some(capacity) = std::fs::read_to_string(base.join("capacity"))
+                        .ok()
+                        .and_then(|v| v.trim().parse::<u8>().ok())
+                        .filter(|v| *v <= 100)
+                    {
+                        battery_percent = Some(capacity);
+                    }
+                    battery_discharging |= std::fs::read_to_string(base.join("status"))
+                        .map(|v| v.trim().eq_ignore_ascii_case("Discharging"))
+                        .unwrap_or(false);
+                }
+                "Mains" => {
+                    saw_mains = true;
+                    mains_online |= std::fs::read_to_string(base.join("online"))
+                        .map(|v| v.trim() == "1")
+                        .unwrap_or(false);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    PowerStatusInfo {
+        is_on_battery: has_battery && (battery_discharging || (saw_mains && !mains_online)),
+        has_battery,
+        battery_percent,
+        power_plan_name: read_active_power_plan_name(),
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn read_power_status() -> PowerStatusInfo {
     PowerStatusInfo {
         is_on_battery: false,
         has_battery: false,
         battery_percent: None,
-        power_plan_name: "Balanced".to_string(),
+        power_plan_name: "Unavailable".to_string(),
     }
 }
 
+#[cfg(target_os = "linux")]
+fn read_active_power_plan_name() -> String {
+    crate::tools::tier1_readonly::get_power_plans_impl()
+        .into_iter()
+        .find(|plan| plan.active)
+        .map(|plan| plan.friendly_name)
+        .unwrap_or_else(|| "Unavailable".to_string())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn read_active_power_plan_name() -> String {
+    "Unavailable".to_string()
+}
+
+#[cfg(target_os = "windows")]
 fn read_active_power_plan_name() -> String {
     let Ok(output) = super::hidden_command("powercfg")
         .arg("/getactivescheme")
@@ -753,6 +1083,31 @@ mod tests {
         assert_eq!(deduped[0].source, "WMI ThermalZone");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn filters_invalid_sysfs_values_and_scales_native_units() {
+        use super::{parse_linux_hwmon_value, LinuxSensorKind};
+        assert_eq!(
+            parse_linux_hwmon_value("64250\n", LinuxSensorKind::Temperature),
+            Some(64.25)
+        );
+        assert_eq!(parse_linux_hwmon_value("0", LinuxSensorKind::Temperature), None);
+        assert_eq!(
+            parse_linux_hwmon_value("", LinuxSensorKind::Temperature),
+            None
+        );
+        assert_eq!(
+            parse_linux_hwmon_value("11000000", LinuxSensorKind::Power),
+            Some(11.0)
+        );
+        assert_eq!(
+            parse_linux_hwmon_value("3533", LinuxSensorKind::Fan),
+            Some(3533.0)
+        );
+        assert_eq!(super::linux_sensor_category("k10temp", "Tctl", "°C"), "CPU");
+        assert_eq!(super::linux_sensor_category("nvme", "Composite", "°C"), "STORAGE");
+    }
+
     #[test]
     fn reports_requires_admin_when_not_elevated() {
         let snap = ThermalSnapshot {
@@ -776,8 +1131,16 @@ mod tests {
             },
         };
         let diags = build_sensor_diagnostics(&snap);
+        #[cfg(target_os = "windows")]
         assert_eq!(diags.len(), 5);
-        assert!(diags.iter().any(|d| d.source.contains("ACPI") && d.status == "REQUIRES_ADMIN"));
-        assert!(diags.iter().any(|d| d.source.contains("SMART") && d.status == "REQUIRES_ADMIN"));
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(diags.len(), 2);
+        #[cfg(target_os = "windows")]
+        {
+            assert!(diags.iter().any(|d| d.source.contains("ACPI") && d.status == "REQUIRES_ADMIN"));
+            assert!(diags.iter().any(|d| d.source.contains("SMART") && d.status == "REQUIRES_ADMIN"));
+        }
+        #[cfg(not(target_os = "windows"))]
+        assert!(diags.iter().all(|d| d.status != "REQUIRES_ADMIN"));
     }
 }

@@ -933,10 +933,12 @@ export function SettingsView({
                   <span>{t.settings.hotkeyTogglePill}</span>
                   <kbd className="font-mono font-semibold">Ctrl+Shift+P</kbd>
                 </div>
-                <div className="flex justify-between">
-                  <span>{t.settings.hotkeyFocusBoost}</span>
-                  <kbd className="font-mono font-semibold">Ctrl+Shift+B</kbd>
-                </div>
+                {capabilities.ramTrim && (
+                  <div className="flex justify-between">
+                    <span>{t.settings.hotkeyFocusBoost}</span>
+                    <kbd className="font-mono font-semibold">Ctrl+Shift+B</kbd>
+                  </div>
+                )}
               </div>
             ) : (
               <p className="mt-2 text-[11px] aegis-text-muted">

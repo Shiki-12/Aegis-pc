@@ -77,6 +77,14 @@ export interface PlatformCapabilities {
   globalHotkeys: boolean;
   notifications: boolean;
   tray: boolean;
+  crashDiagnostics: boolean;
+  hardwareDiagnostics: boolean;
+  packageManager: boolean;
+  powerProfiles: boolean;
+  packageMutations: boolean;
+  powerProfileMutations: boolean;
+  hardwareMutations: boolean;
+  cacheCleanup: boolean;
   credentialStorageMessage: string;
 }
 

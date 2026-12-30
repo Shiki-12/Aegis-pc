@@ -435,6 +435,7 @@ fn build_tray_menu(
         true,
         Some("Ctrl+Shift+B"),
     )?;
+    let supports_ram_trim = crate::platform::collect_platform_capabilities().ram_trim;
     let audit_item = MenuItem::with_id(
         app,
         MENU_AUDIT_ID,
@@ -476,6 +477,12 @@ fn build_tray_menu(
         true,
         None::<&str>,
     )?;
+
+    // Keep unsupported actions out of the native menu instead of allowing a silent failure.
+    if !supports_ram_trim {
+        let _ = boost_item.set_enabled(false);
+        let _ = boost_item.set_text(tr("Focus Boost — Unavailable", "Focus Boost — Tidak Tersedia"));
+    }
 
     // Windows-only UAC restart action; Linux uses the future helper flow and never restarts the GUI as root.
     let menu = if is_admin || !cfg!(target_os = "windows") {
@@ -573,7 +580,9 @@ pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
                 });
             }
             MENU_BOOST_ID => {
-                crate::hotkeys::trigger_focus_boost_with_notification(app);
+                if crate::platform::collect_platform_capabilities().ram_trim {
+                    crate::hotkeys::trigger_focus_boost_with_notification(app);
+                }
             }
             MENU_PILL_ID => {
                 let handle = app.clone();

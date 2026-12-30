@@ -162,7 +162,65 @@ fn is_other_app_fullscreen() -> bool {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn is_other_app_fullscreen() -> bool {
+    if !crate::hotkeys::linux_x11_hotkeys_available() {
+        return false;
+    }
+    unsafe {
+        use x11_dl::xlib;
+        let Ok(xlib) = xlib::Xlib::open() else { return false };
+        let display = (xlib.XOpenDisplay)(std::ptr::null());
+        if display.is_null() { return false; }
+        let result = (|| {
+            let active_name = std::ffi::CString::new("_NET_ACTIVE_WINDOW").ok()?;
+            let state_name = std::ffi::CString::new("_NET_WM_STATE").ok()?;
+            let fullscreen_name = std::ffi::CString::new("_NET_WM_STATE_FULLSCREEN").ok()?;
+            let root = (xlib.XDefaultRootWindow)(display);
+            let active_atom = (xlib.XInternAtom)(display, active_name.as_ptr(), 1);
+            let state_atom = (xlib.XInternAtom)(display, state_name.as_ptr(), 1);
+            let fullscreen_atom = (xlib.XInternAtom)(display, fullscreen_name.as_ptr(), 1);
+            let active = read_x11_window_property(&xlib, display, root, active_atom)?;
+            let window = *active.first()?;
+            if window == 0 { return Some(false); }
+            let states = read_x11_window_property(&xlib, display, window, state_atom)?;
+            Some(states.contains(&fullscreen_atom))
+        })();
+        (xlib.XCloseDisplay)(display);
+        result.unwrap_or(false)
+    }
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn read_x11_window_property(
+    xlib: &x11_dl::xlib::Xlib,
+    display: *mut x11_dl::xlib::Display,
+    window: x11_dl::xlib::Window,
+    property: x11_dl::xlib::Atom,
+) -> Option<Vec<u64>> {
+    if property == 0 { return None; }
+    let mut actual_type = 0;
+    let mut actual_format = 0;
+    let mut item_count = 0;
+    let mut bytes_after = 0;
+    let mut data = std::ptr::null_mut();
+    let status = (xlib.XGetWindowProperty)(
+        display, window, property, 0, 1024, 0, x11_dl::xlib::AnyPropertyType as u64,
+        &mut actual_type, &mut actual_format, &mut item_count, &mut bytes_after, &mut data,
+    );
+    if status != i32::from(x11_dl::xlib::Success) || data.is_null() { return None; }
+    let result = if actual_format == 32 {
+        // Xlib returns 32-bit property elements in native unsigned-long slots.
+        std::slice::from_raw_parts(data.cast::<std::ffi::c_ulong>(), item_count as usize)
+            .iter().map(|value| *value as u64).collect()
+    } else {
+        Vec::new()
+    };
+    (xlib.XFree)(data.cast());
+    Some(result)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn is_other_app_fullscreen() -> bool {
     false
 }

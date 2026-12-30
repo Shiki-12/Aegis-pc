@@ -8,7 +8,9 @@ use crate::privilege::is_current_process_elevated;
 use crate::tools::denylist::sanitize_user_path;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
+#[cfg(target_os = "windows")]
+use std::time::Duration;
 
 pub fn list_tier1_tools() -> Vec<&'static str> {
     vec![
@@ -48,6 +50,11 @@ pub struct SafeFolderReport {
 /// Allowed scopes ONLY: `"crash_dumps"`, `"temp_breakdown"`, `"app_caches"`.
 /// NEVER reads personal document contents; ALL paths are sanitized with `<USER>`.
 pub fn inspect_safe_folders_impl(scope: &str) -> Result<SafeFolderReport, String> {
+    #[cfg(not(target_os = "windows"))]
+    return inspect_safe_folders_posix(scope);
+
+    #[cfg(target_os = "windows")]
+    {
     let normalized = scope.trim().to_ascii_lowercase();
     let local_app_data = dirs::cache_dir().or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from));
     let mut entries: Vec<SafeFolderEntry> = Vec::new();
@@ -174,6 +181,89 @@ pub fn inspect_safe_folders_impl(scope: &str) -> Result<SafeFolderReport, String
             "SECURITY BLOCK: Scope '{other}' is not allowed. Permitted scopes: crash_dumps, temp_breakdown, app_caches."
         )),
     }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn inspect_safe_folders_posix(scope: &str) -> Result<SafeFolderReport, String> {
+    let normalized = scope.trim().to_ascii_lowercase();
+    let mut entries = Vec::new();
+    let note;
+    match normalized.as_str() {
+        "crash_dumps" => {
+            for root in [PathBuf::from("/var/lib/systemd/coredump"), PathBuf::from("/var/crash")] {
+                if let Ok(files) = std::fs::read_dir(root) {
+                    for file in files.flatten().take(25) {
+                        let Ok(meta) = file.metadata() else { continue };
+                        if !meta.is_file() { continue; }
+                        entries.push(SafeFolderEntry {
+                            name: file.file_name().to_string_lossy().into_owned(),
+                            path_sanitized: sanitize_user_path(&file.path().to_string_lossy()),
+                            size_mb: ((meta.len() as f64 / 1_048_576.0) * 100.0).round() / 100.0,
+                            file_count: 1,
+                            modified: meta.modified().ok().map(|time| {
+                                chrono::DateTime::<chrono::Local>::from(time)
+                                    .format("%Y-%m-%d %H:%M").to_string()
+                            }),
+                        });
+                    }
+                }
+            }
+            note = "Metadata only from system coredump locations. No personal files accessed.".to_string();
+        }
+        "temp_breakdown" => {
+            let root = std::env::temp_dir();
+            if let Ok(files) = std::fs::read_dir(root) {
+                for file in files.flatten().take(60) {
+                    let Ok(meta) = file.metadata() else { continue };
+                    let (bytes, count) = if meta.is_dir() {
+                        let (bytes, count, _) = scan_dir_stats(&file.path(), 2, 1_500);
+                        (bytes, count)
+                    } else { (meta.len(), 1) };
+                    if bytes < 1_048_576 { continue; }
+                    entries.push(SafeFolderEntry {
+                        name: file.file_name().to_string_lossy().into_owned(),
+                        path_sanitized: sanitize_user_path(&file.path().to_string_lossy()),
+                        size_mb: ((bytes as f64 / 1_048_576.0) * 10.0).round() / 10.0,
+                        file_count: count,
+                        modified: meta.modified().ok().map(|time| {
+                            chrono::DateTime::<chrono::Local>::from(time)
+                                .format("%Y-%m-%d %H:%M").to_string()
+                        }),
+                    });
+                }
+            }
+            note = "Largest entries in the user temporary directory (>= 1 MB).".to_string();
+        }
+        "app_caches" => {
+            for target in build_whitelisted_cache_targets()
+                .into_iter()
+                .filter(|target| matches!(target.id, "browser_cache" | "shader_cache"))
+            {
+                for path in target.paths {
+                    if !path.exists() { continue; }
+                    let (bytes, count, _) = scan_dir_stats(&path, 3, 5_000);
+                    entries.push(SafeFolderEntry {
+                        name: target.label.to_string(),
+                        path_sanitized: sanitize_user_path(&path.to_string_lossy()),
+                        size_mb: ((bytes as f64 / 1_048_576.0) * 10.0).round() / 10.0,
+                        file_count: count,
+                        modified: None,
+                    });
+                }
+            }
+            note = "Whitelisted browser and graphics caches only. Cookies and logins are never read.".to_string();
+        }
+        other => {
+            return Err(format!(
+                "SECURITY BLOCK: Scope '{other}' is not allowed. Permitted scopes: crash_dumps, temp_breakdown, app_caches."
+            ));
+        }
+    }
+    entries.sort_by(|a, b| b.size_mb.partial_cmp(&a.size_mb).unwrap_or(std::cmp::Ordering::Equal));
+    entries.truncate(15);
+    let total_size_mb = (entries.iter().map(|entry| entry.size_mb).sum::<f64>() * 10.0).round() / 10.0;
+    Ok(SafeFolderReport { scope: normalized, total_size_mb, entries, note })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -233,6 +323,11 @@ pub struct CacheTargetDef {
 }
 
 pub fn build_whitelisted_cache_targets() -> Vec<CacheTargetDef> {
+    #[cfg(not(target_os = "windows"))]
+    return build_posix_cache_targets();
+
+    #[cfg(target_os = "windows")]
+    {
     let mut targets = Vec::new();
     let local_app_data = dirs::cache_dir().or_else(|| {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
@@ -336,6 +431,96 @@ pub fn build_whitelisted_cache_targets() -> Vec<CacheTargetDef> {
     });
 
     targets
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn build_posix_cache_targets() -> Vec<CacheTargetDef> {
+    let cache = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+    let browser_paths = vec![
+        cache.join("google-chrome/Default/Cache/Cache_Data"),
+        cache.join("google-chrome/Default/Code Cache"),
+        cache.join("chromium/Default/Cache/Cache_Data"),
+        cache.join("chromium/Default/Code Cache"),
+        cache.join("microsoft-edge/Default/Cache/Cache_Data"),
+        cache.join("mozilla/firefox"),
+        cache.join("discord/Cache/Cache_Data"),
+        cache.join("discord/Code Cache"),
+    ];
+    vec![
+        CacheTargetDef {
+            id: "user_temp",
+            label: tr("User Temporary Files", "File Sementara Pengguna"),
+            plain_description: tr(
+                "Temporary files owned by the current user. Active files are skipped safely.",
+                "File sementara milik pengguna saat ini. File aktif dilewati dengan aman.",
+            ),
+            paths: vec![std::env::temp_dir()],
+            selected_by_default: true,
+            requires_admin: false,
+            is_recycle_bin: false,
+        },
+        CacheTargetDef {
+            id: "browser_cache",
+            label: tr("Browser & App Cache", "Cache Browser & Aplikasi"),
+            plain_description: tr(
+                "Only temporary image, script, and code caches. Cookies, logins, history, and bookmarks are never touched.",
+                "Hanya cache gambar, skrip, dan kode sementara. Cookie, login, riwayat, dan bookmark tidak disentuh.",
+            ),
+            paths: browser_paths,
+            selected_by_default: true,
+            requires_admin: false,
+            is_recycle_bin: false,
+        },
+        CacheTargetDef {
+            id: "shader_cache",
+            label: tr("GPU Shader Cache (Mesa / NVIDIA)", "Shader Cache GPU (Mesa / NVIDIA)"),
+            plain_description: tr(
+                "Compiled graphics cache recreated automatically when an app needs it.",
+                "Cache grafis terkompilasi yang dibuat ulang otomatis saat aplikasi memerlukannya.",
+            ),
+            paths: vec![cache.join("mesa_shader_cache"), cache.join("mesa_shader_cache_db"), cache.join("nv")],
+            selected_by_default: true,
+            requires_admin: false,
+            is_recycle_bin: false,
+        },
+        CacheTargetDef {
+            id: "thumbnail_cache",
+            label: tr("Desktop Thumbnail Cache", "Cache Thumbnail Desktop"),
+            plain_description: tr(
+                "Image previews regenerated by the desktop when needed. Original images are never touched.",
+                "Pratinjau gambar yang dibuat ulang desktop saat diperlukan. Gambar asli tidak disentuh.",
+            ),
+            paths: vec![cache.join("thumbnails")],
+            selected_by_default: true,
+            requires_admin: false,
+            is_recycle_bin: false,
+        },
+        CacheTargetDef {
+            id: "recycle_bin",
+            label: tr("Trash", "Tempat Sampah"),
+            plain_description: tr(
+                "Files already moved to the XDG Trash. Unchecked by default for safety.",
+                "File yang sudah dipindahkan ke Tempat Sampah XDG. Tidak dicentang otomatis agar aman.",
+            ),
+            paths: Vec::new(),
+            selected_by_default: false,
+            requires_admin: false,
+            is_recycle_bin: true,
+        },
+        CacheTargetDef {
+            id: "aegis_cache",
+            label: tr("AegisPC Application Cache", "Cache Aplikasi AegisPC"),
+            plain_description: tr(
+                "Disposable AegisPC cache only. Preferences and the local database are excluded.",
+                "Hanya cache AegisPC sekali pakai. Preferensi dan database lokal dikecualikan.",
+            ),
+            paths: vec![cache.join("AegisPC")],
+            selected_by_default: false,
+            requires_admin: false,
+            is_recycle_bin: false,
+        },
+    ]
 }
 
 fn scan_dir_stats(dir: &Path, max_depth: usize, max_entries: usize) -> (u64, u64, bool) {
@@ -400,7 +585,15 @@ fn query_recycle_bin() -> (u64, u64, bool) {
 
 #[cfg(not(target_os = "windows"))]
 fn query_recycle_bin() -> (u64, u64, bool) {
-    (0, 0, false)
+    let Some(data_home) = dirs::data_dir() else {
+        return (0, 0, false);
+    };
+    let files = data_home.join("Trash/files");
+    if !files.exists() {
+        return (0, 0, true);
+    }
+    let (bytes, count, accessible) = scan_dir_stats(&files, 12, 50_000);
+    (bytes, count, accessible)
 }
 
 pub fn scan_reclaimable_cache_impl() -> Vec<CacheTargetItem> {
@@ -411,7 +604,12 @@ pub fn scan_reclaimable_cache_impl() -> Vec<CacheTargetItem> {
     for def in defs {
         let (bytes, files, accessible, path_label) = if def.is_recycle_bin {
             let (b, c, ok) = query_recycle_bin();
-            (b, c, ok, "Windows Recycle Bin".to_string())
+            let label = if cfg!(target_os = "windows") {
+                "Windows Recycle Bin"
+            } else {
+                "XDG Trash"
+            };
+            (b, c, ok, label.to_string())
         } else {
             let mut sum_bytes = 0u64;
             let mut sum_files = 0u64;
@@ -438,7 +636,10 @@ pub fn scan_reclaimable_cache_impl() -> Vec<CacheTargetItem> {
             } else if shown_paths.len() == 1 {
                 shown_paths[0].clone()
             } else {
-                format!("{} (+{} folder aman lainnya)", shown_paths[0], shown_paths.len() - 1)
+                tr_owned(
+                    format!("{} (+{} other safe folders)", shown_paths[0], shown_paths.len() - 1),
+                    format!("{} (+{} folder aman lainnya)", shown_paths[0], shown_paths.len() - 1),
+                )
             };
 
             let ok_flag = if def.requires_admin && !is_admin && sum_files == 0 {
@@ -677,6 +878,11 @@ fn parse_ps_json_array<T: for<'de> Deserialize<'de>>(stdout: &str) -> Vec<T> {
 }
 
 pub fn read_windows_event_logs_impl(hours: u32, max_entries: usize) -> Vec<CrashLogEntry> {
+    #[cfg(not(target_os = "windows"))]
+    return read_linux_journal_events(hours, max_entries);
+
+    #[cfg(target_os = "windows")]
+    {
     let h = hours.clamp(1, 168);
     let cap = max_entries.clamp(5, 60);
     let script = format!(
@@ -748,11 +954,121 @@ $events | Sort-Object TimeCreated -Descending | Select-Object -First {cap} | For
             }
         })
         .collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Deserialize)]
+struct RawJournalEvent {
+    #[serde(rename = "__REALTIME_TIMESTAMP")]
+    realtime_timestamp: Option<String>,
+    #[serde(rename = "__SEQNUM")]
+    sequence_number: Option<String>,
+    #[serde(rename = "PRIORITY")]
+    priority: Option<String>,
+    #[serde(rename = "SYSLOG_IDENTIFIER")]
+    syslog_identifier: Option<String>,
+    #[serde(rename = "_SYSTEMD_UNIT")]
+    systemd_unit: Option<String>,
+    #[serde(rename = "_COMM")]
+    command: Option<String>,
+    #[serde(rename = "MESSAGE")]
+    message: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+fn linux_journal_provider(event: &RawJournalEvent) -> String {
+    event
+        .systemd_unit
+        .clone()
+        .or_else(|| event.syslog_identifier.clone())
+        .or_else(|| event.command.clone())
+        .unwrap_or_else(|| "systemd journal".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_journal_output(raw: &str, max_entries: usize) -> Vec<CrashLogEntry> {
+    let mut entries: Vec<CrashLogEntry> = raw
+        .lines()
+        .filter(|line| line.trim_start().starts_with('{'))
+        .filter_map(|line| serde_json::from_str::<RawJournalEvent>(line).ok())
+        .enumerate()
+        .map(|(index, event)| {
+            let provider = linux_journal_provider(&event);
+            let message = sanitize_user_path(event.message.as_deref().unwrap_or(""));
+            let app_name = event.command.clone().or_else(|| event.syslog_identifier.clone());
+            let event_id = if provider.to_ascii_lowercase().contains("coredump") { 1000 } else { 0 };
+            let (plain_explanation, suggested_action) = if event_id == 1000 {
+                (
+                    tr("An application crash was recorded by systemd-coredump.", "systemd-coredump mencatat crash aplikasi.").to_string(),
+                    tr("Review the application log and check for an updated package.", "Tinjau log aplikasi dan periksa paket versi terbaru.").to_string(),
+                )
+            } else {
+                (
+                    tr("A warning or error was recorded in the system journal.", "Peringatan atau error tercatat di journal sistem.").to_string(),
+                    tr("Use Analyze with Aegis AI for a deeper diagnostic.", "Gunakan Analisis dengan Aegis AI untuk pemeriksaan lebih lanjut.").to_string(),
+                )
+            };
+            let timestamp = event
+                .realtime_timestamp
+                .as_deref()
+                .and_then(|value| value.parse::<i64>().ok())
+                .and_then(|micros| chrono::DateTime::from_timestamp_micros(micros))
+                .map(|date| date.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
+                .unwrap_or_default();
+            CrashLogEntry {
+                record_id: event.sequence_number.and_then(|value| value.parse().ok()).unwrap_or(index as u64),
+                timestamp,
+                channel: "systemd journal".to_string(),
+                event_id,
+                level: event.priority.unwrap_or_else(|| "3".to_string()),
+                provider_name: provider,
+                app_name,
+                faulting_module: None,
+                error_code: None,
+                plain_explanation,
+                suggested_action,
+                raw_message_sanitized: message,
+            }
+        })
+        .collect();
+    entries.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    entries.truncate(max_entries);
+    entries
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_journal_events(hours: u32, max_entries: usize) -> Vec<CrashLogEntry> {
+    let hours = hours.clamp(1, 168);
+    let cap = max_entries.clamp(5, 60);
+    let since = format!("-{hours}h");
+    let count = cap.to_string();
+    hidden_command("journalctl")
+        .args(["--since", &since, "-p", "warning..emerg", "-n", &count, "-o", "json", "--no-pager"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| parse_linux_journal_output(&String::from_utf8_lossy(&out.stdout), cap))
+        .unwrap_or_default()
 }
 
 /// Ultra-lightweight check for daemon proactive watcher (every 30s).
 /// Returns `(record_id, event_id, app_label)` if a recent crash event (ID 1000/1002) exists.
 pub fn detect_latest_crash_event_lightweight() -> Option<(u64, u32, String)> {
+    #[cfg(target_os = "linux")]
+    {
+        let output = hidden_command("journalctl")
+            .args(["--since", "-5min", "-t", "systemd-coredump", "-n", "1", "-o", "json", "--no-pager"])
+            .output()
+            .ok()?;
+        if !output.status.success() { return None; }
+        let entry = parse_linux_journal_output(&String::from_utf8_lossy(&output.stdout), 1).into_iter().next()?;
+        return Some((entry.record_id, 1000, entry.app_name.unwrap_or(entry.provider_name)));
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    return None;
+    #[cfg(target_os = "windows")]
+    {
     let script = r#"
 $ErrorActionPreference = 'SilentlyContinue'
 $since = (Get-Date).AddMinutes(-5)
@@ -782,6 +1098,7 @@ if ($ev) {
     let app = extract_field_value(&msg, &["faulting application name", "nama aplikasi yang salah"])
         .unwrap_or_else(|| "Aplikasi Windows".to_string());
     Some((record_id, event_id, app))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1008,6 +1325,29 @@ struct RawKeyDriver {
 }
 
 pub fn check_driver_health_impl() -> DriverHealthReport {
+    #[cfg(target_os = "windows")]
+    return check_driver_health_windows();
+    #[cfg(target_os = "linux")]
+    return check_driver_health_linux();
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    return unavailable_driver_health();
+}
+
+fn unavailable_driver_health() -> DriverHealthReport {
+    DriverHealthReport {
+        manufacturer: "Unavailable".to_string(),
+        model: "Unsupported platform".to_string(),
+        total_devices: 0,
+        healthy_devices: 0,
+        problem_devices: Vec::new(),
+        key_drivers: Vec::new(),
+        official_links: Vec::new(),
+        is_admin: is_current_process_elevated(),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn check_driver_health_windows() -> DriverHealthReport {
     let script = r#"
 $ErrorActionPreference = 'SilentlyContinue'
 $cs = Get-CimInstance Win32_ComputerSystem | Select-Object -First 1
@@ -1152,7 +1492,201 @@ $drivers = @(Get-CimInstance Win32_PnPSignedDriver | Where-Object {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct LinuxPciDevice {
+    address: String,
+    class_code: String,
+    name: String,
+    vendor: String,
+    driver: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_lspci(raw: &str) -> Vec<LinuxPciDevice> {
+    let mut devices: Vec<LinuxPciDevice> = Vec::new();
+    for line in raw.lines() {
+        if line.starts_with(char::is_whitespace) {
+            if let Some(driver) = line.trim().strip_prefix("Kernel driver in use:") {
+                if let Some(last) = devices.last_mut() {
+                    last.driver = Some(driver.trim().to_string());
+                }
+            }
+            continue;
+        }
+        let Some((address, rest)) = line.split_once(' ') else { continue };
+        let Some(class_start) = rest.find('[') else { continue };
+        let Some(class_end) = rest[class_start..].find(']') else { continue };
+        let class_code = rest[class_start + 1..class_start + class_end].to_string();
+        let description = rest[..class_start].trim().to_string();
+        let vendor_ids = rest.rsplit_once('[').map(|(_, ids)| ids.trim_end_matches(']')).unwrap_or("");
+        let vendor = match vendor_ids.split(':').next().unwrap_or("") {
+            "1022" | "1002" => "AMD",
+            "8086" => "Intel",
+            "10de" => "NVIDIA",
+            "17aa" => "Lenovo",
+            "8087" => "Intel",
+            _ => "Kernel / OEM",
+        };
+        devices.push(LinuxPciDevice {
+            address: address.to_string(),
+            class_code,
+            name: description,
+            vendor: vendor.to_string(),
+            driver: None,
+        });
+    }
+    devices
+}
+
+#[cfg(target_os = "linux")]
+fn linux_pci_category(device: &LinuxPciDevice) -> Option<&'static str> {
+    match device.class_code.as_str() {
+        "0300" | "0302" | "0380" => Some("GPU / Display"),
+        "0200" | "0280" => Some("Wi-Fi / LAN"),
+        "0401" | "0403" => Some("Audio"),
+        "0c03" | "0c05" => Some("USB / Chipset"),
+        "0106" | "0108" => Some("Storage"),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn check_driver_health_linux() -> DriverHealthReport {
+    let read_dmi = |name: &str| {
+        std::fs::read_to_string(Path::new("/sys/class/dmi/id").join(name))
+            .map(|value| value.trim().to_string())
+            .unwrap_or_else(|_| "Unknown".to_string())
+    };
+    let manufacturer = read_dmi("sys_vendor");
+    let model = read_dmi("product_name");
+    let devices = hidden_command("lspci")
+        .args(["-Dnnk"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| parse_linux_lspci(&String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or_default();
+    let total_devices = devices.len();
+    let mut gpu_providers = Vec::new();
+    let mut key_drivers = Vec::new();
+    let mut problem_devices = Vec::new();
+    for device in devices {
+        let Some(category) = linux_pci_category(&device) else { continue };
+        if category == "GPU / Display" {
+            gpu_providers.push(format!("{} {}", device.vendor, device.name));
+        }
+        if let Some(driver) = device.driver.clone() {
+            key_drivers.push(KeyDriverInfo {
+                category: category.to_string(),
+                device_name: device.name.clone(),
+                provider: device.vendor.clone(),
+                version: format!("kernel module: {driver}"),
+                driver_date: "Kernel-managed".to_string(),
+                age_hint: None,
+            });
+        } else if matches!(category, "GPU / Display" | "Wi-Fi / LAN" | "Audio" | "Storage") {
+            problem_devices.push(ProblemDeviceInfo {
+                name: device.name.clone(),
+                instance_id: device.address.clone(),
+                device_class: category.to_string(),
+                error_code: 28,
+                plain_explanation: tr(
+                    "No active kernel driver was reported for this PCI device. Hardware may be disabled or its driver may be unavailable.",
+                    "Tidak ada driver kernel aktif yang dilaporkan untuk perangkat PCI ini. Hardware mungkin nonaktif atau driver belum tersedia.",
+                ).to_string(),
+                can_restart_safely: false,
+            });
+        }
+    }
+    key_drivers.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.device_name.cmp(&b.device_name)));
+    key_drivers.dedup_by(|a, b| a.device_name == b.device_name && a.version == b.version);
+    key_drivers.truncate(32);
+    let healthy_devices = total_devices.saturating_sub(problem_devices.len());
+    DriverHealthReport {
+        official_links: build_official_vendor_links(&manufacturer, &gpu_providers),
+        manufacturer,
+        model,
+        total_devices,
+        healthy_devices,
+        problem_devices,
+        key_drivers,
+        is_admin: is_current_process_elevated(),
+    }
+}
+
 pub fn check_windows_driver_updates_impl() -> WindowsDriverUpdateReport {
+    #[cfg(target_os = "windows")]
+    return check_windows_driver_updates_windows();
+    #[cfg(target_os = "linux")]
+    return check_linux_firmware_updates();
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    return WindowsDriverUpdateReport {
+        checked_at: chrono::Local::now().format("%H:%M:%S").to_string(),
+        updates: Vec::new(),
+        status_message: "Driver update discovery is unavailable on this platform.".to_string(),
+        timed_out: false,
+    };
+}
+
+#[cfg(target_os = "linux")]
+fn check_linux_firmware_updates() -> WindowsDriverUpdateReport {
+    let checked_at = chrono::Local::now().format("%H:%M:%S").to_string();
+    let output = hidden_command("fwupdmgr").args(["get-updates", "--json"]).output();
+    let Ok(out) = output else {
+        return WindowsDriverUpdateReport {
+            checked_at,
+            updates: Vec::new(),
+            status_message: tr(
+                "LVFS firmware discovery is unavailable because fwupdmgr is not installed. Kernel drivers are listed separately.",
+                "Pemeriksaan firmware LVFS tidak tersedia karena fwupdmgr belum terpasang. Driver kernel ditampilkan terpisah.",
+            ).to_string(),
+            timed_out: false,
+        };
+    };
+    if !out.status.success() {
+        return WindowsDriverUpdateReport {
+            checked_at,
+            updates: Vec::new(),
+            status_message: tr(
+                "The firmware service could not complete this read-only LVFS check. No firmware was installed or changed.",
+                "Layanan firmware tidak dapat menyelesaikan pemeriksaan LVFS read-only ini. Tidak ada firmware yang dipasang atau diubah.",
+            ).to_string(),
+            timed_out: false,
+        };
+    }
+    let raw: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    let updates: Vec<WindowsDriverUpdateItem> = raw.get("Devices").and_then(|value| value.as_array()).map(|devices| {
+        devices.iter().map(|device| {
+            let name = device.get("Name").and_then(|value| value.as_str()).unwrap_or("Firmware device");
+            let releases = device.get("Releases").and_then(|value| value.as_array()).cloned().unwrap_or_default();
+            let release = releases.first();
+            let version = release.and_then(|value| value.get("Version")).and_then(|value| value.as_str()).unwrap_or("Update available");
+            let vendor = device.get("Vendor").and_then(|value| value.as_str()).unwrap_or("LVFS / OEM");
+            WindowsDriverUpdateItem {
+                title: format!("{name} — {version}"),
+                driver_class: "LVFS Firmware".to_string(),
+                driver_provider: vendor.to_string(),
+                driver_version_date: version.to_string(),
+            }
+        }).collect()
+    }).unwrap_or_default();
+    let status_message = if updates.is_empty() {
+        tr(
+            "No pending LVFS firmware updates were reported. Kernel and Mesa drivers use the system package manager.",
+            "Tidak ada Update firmware LVFS tertunda. Driver kernel dan Mesa menggunakan package manager sistem.",
+        ).to_string()
+    } else {
+        tr_owned(
+            format!("{} LVFS firmware update(s) are available. Review and install them with your system firmware tool.", updates.len()),
+            format!("{} Update firmware LVFS tersedia. Tinjau dan pasang melalui alat firmware sistem.", updates.len()),
+        )
+    };
+    WindowsDriverUpdateReport { checked_at, updates, status_message, timed_out: false }
+}
+
+#[cfg(target_os = "windows")]
+fn check_windows_driver_updates_windows() -> WindowsDriverUpdateReport {
     use std::process::Stdio;
     let script = r#"
 $ErrorActionPreference = 'Stop'
@@ -1402,6 +1936,156 @@ pub fn parse_winget_upgrade_table(raw: &str) -> Vec<WingetUpgradeItem> {
 }
 
 pub fn check_winget_packages_impl() -> WingetCheckReport {
+    #[cfg(target_os = "windows")]
+    return check_winget_packages_windows();
+    #[cfg(target_os = "linux")]
+    return check_linux_package_updates();
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    return WingetCheckReport {
+        winget_available: false,
+        items: Vec::new(),
+        status_message: "No supported package manager was detected.".to_string(),
+    };
+}
+
+#[cfg(target_os = "linux")]
+fn linux_command_exists(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|path| path.join(program).is_file()))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_dnf_updates(raw: &str) -> Vec<WingetUpgradeItem> {
+    raw.lines().filter_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 3 || fields[0].starts_with("Last metadata") {
+            return None;
+        }
+        let name = fields[0].rsplit_once('.').map(|(name, _)| name).unwrap_or(fields[0]);
+        Some(WingetUpgradeItem {
+            name: name.to_string(),
+            package_id: fields[0].to_string(),
+            installed_version: "Installed system package".to_string(),
+            available_version: fields[1].to_string(),
+            source: fields[2..].join(" "),
+        })
+    }).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_flatpak_updates(raw: &str) -> Vec<WingetUpgradeItem> {
+    raw.lines().filter_map(|line| {
+        let fields: Vec<&str> = line.split('\t').map(str::trim).collect();
+        let id = fields.first()?.to_string();
+        if id.is_empty() { return None; }
+        Some(WingetUpgradeItem {
+            name: fields.get(1).filter(|value| !value.is_empty()).map(|value| (*value).to_string()).unwrap_or_else(|| id.clone()),
+            package_id: id,
+            installed_version: "Installed Flatpak".to_string(),
+            available_version: fields.get(2).filter(|value| !value.is_empty()).unwrap_or(&"Update available").to_string(),
+            source: "Flatpak".to_string(),
+        })
+    }).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn check_linux_package_updates() -> WingetCheckReport {
+    let mut items = Vec::new();
+    let mut sources = Vec::new();
+    let mut errors = Vec::new();
+    let native = if linux_command_exists("dnf") {
+        Some(("dnf", vec!["-q", "--cacheonly", "check-update"], "DNF"))
+    } else if linux_command_exists("apt") {
+        Some(("apt", vec!["list", "--upgradable"], "APT"))
+    } else if linux_command_exists("pacman") {
+        Some(("pacman", vec!["-Qu"], "pacman"))
+    } else if linux_command_exists("zypper") {
+        Some(("zypper", vec!["--non-interactive", "list-updates"], "zypper"))
+    } else {
+        None
+    };
+    if let Some((program, args, label)) = native {
+        match hidden_command(program).args(args).output() {
+            Ok(out) if out.status.success() || out.status.code() == Some(100) => {
+                sources.push(label.to_string());
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if program == "dnf" {
+                    items.extend(parse_linux_dnf_updates(&stdout));
+                } else if program == "apt" {
+                    items.extend(parse_linux_apt_updates(&stdout));
+                } else if program == "pacman" {
+                    items.extend(parse_linux_pacman_updates(&stdout));
+                } else {
+                    items.extend(parse_linux_zypper_updates(&stdout));
+                }
+            }
+            _ => errors.push(format!("{label} metadata unavailable")),
+        }
+    }
+    if linux_command_exists("flatpak") {
+        match hidden_command("flatpak").args(["remote-ls", "--updates", "--columns=application,name,version"]).output() {
+            Ok(out) if out.status.success() => {
+                sources.push("Flatpak".to_string());
+                items.extend(parse_linux_flatpak_updates(&String::from_utf8_lossy(&out.stdout)));
+            }
+            _ => errors.push("Flatpak metadata unavailable".to_string()),
+        }
+    }
+    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    items.truncate(200);
+    let status_message = if sources.is_empty() {
+        tr(
+            "No supported package manager returned update metadata. Refresh your distribution repositories and try again; no packages were changed.",
+            "Tidak ada package manager yang memberikan metadata Update. Segarkan repositori distribusi lalu coba lagi; tidak ada paket yang diubah.",
+        ).to_string()
+    } else if items.is_empty() {
+        tr_owned(
+            format!("No pending updates reported by {}.", sources.join(" + ")),
+            format!("Tidak ada Update tertunda menurut {}.", sources.join(" + ")),
+        )
+    } else {
+        tr_owned(
+            format!("{} update(s) reported by {}. Installation remains available through your system package tools in this phase.", items.len(), sources.join(" + ")),
+            format!("{} Update dilaporkan oleh {}. Pemasangan tetap dilakukan melalui alat paket sistem pada fase ini.", items.len(), sources.join(" + ")),
+        )
+    };
+    if !errors.is_empty() && sources.is_empty() {
+        return WingetCheckReport { winget_available: false, items, status_message };
+    }
+    WingetCheckReport { winget_available: !sources.is_empty(), items, status_message }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_apt_updates(raw: &str) -> Vec<WingetUpgradeItem> {
+    raw.lines().filter_map(|line| {
+        let (package, rest) = line.split_once('/')?;
+        let available = rest.split_whitespace().nth(1)?.to_string();
+        let installed = line.split("[upgradable from: ").nth(1).and_then(|v| v.strip_suffix(']')).unwrap_or("Installed package");
+        Some(WingetUpgradeItem { name: package.to_string(), package_id: package.to_string(), installed_version: installed.to_string(), available_version: available, source: "APT".to_string() })
+    }).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_pacman_updates(raw: &str) -> Vec<WingetUpgradeItem> {
+    raw.lines().filter_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 4 { return None; }
+        Some(WingetUpgradeItem { name: fields[0].to_string(), package_id: fields[0].to_string(), installed_version: fields[1].to_string(), available_version: fields[3].to_string(), source: "pacman".to_string() })
+    }).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_zypper_updates(raw: &str) -> Vec<WingetUpgradeItem> {
+    raw.lines().filter_map(|line| {
+        let fields: Vec<&str> = line.split('|').map(str::trim).collect();
+        if fields.len() < 6 || fields[0] == "S" || !fields[0].contains('v') { return None; }
+        Some(WingetUpgradeItem { name: fields[2].to_string(), package_id: fields[2].to_string(), installed_version: fields[3].to_string(), available_version: fields[4].to_string(), source: fields[1].to_string() })
+    }).collect()
+}
+
+#[cfg(target_os = "windows")]
+fn check_winget_packages_windows() -> WingetCheckReport {
     let probe = hidden_command("winget")
         .args(["upgrade", "--include-unknown", "--accept-source-agreements"])
         .output();
@@ -1506,11 +2190,77 @@ pub fn parse_powercfg_list(output: &str) -> Vec<PowerPlanInfo> {
 }
 
 pub fn get_power_plans_impl() -> Vec<PowerPlanInfo> {
+    #[cfg(target_os = "linux")]
+    return get_linux_power_plans();
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    return Vec::new();
+    #[cfg(target_os = "windows")]
+    {
     let Ok(out) = hidden_command("powercfg").args(["/list"]).output() else {
         return Vec::new();
     };
     let stdout = String::from_utf8_lossy(&out.stdout);
     parse_powercfg_list(&stdout)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_power_plan(name: String, active: bool) -> PowerPlanInfo {
+    let lower = name.to_ascii_lowercase();
+    let mode_key = if lower.contains("power") || lower.contains("saver") || lower.contains("low-power") {
+        "saver"
+    } else if lower.contains("performance") || lower.contains("throughput") || lower.contains("latency") {
+        "performance"
+    } else if lower == "balanced" || lower.starts_with("balanced-") {
+        "balanced"
+    } else {
+        "custom"
+    };
+    let friendly_name = match mode_key {
+        "saver" => format!("{} ({name})", tr("Power Saver", "Hemat Baterai")),
+        "performance" => format!("{} ({name})", tr("High Performance", "Performa Tinggi")),
+        "balanced" => tr("Balanced", "Seimbang").to_string(),
+        _ => name.clone(),
+    };
+    PowerPlanInfo { guid: name.clone(), raw_name: name, friendly_name, mode_key: mode_key.to_string(), active }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_tuned_profiles(raw: &str) -> (Vec<String>, Option<String>) {
+    let mut profiles = Vec::new();
+    let mut active = None;
+    for line in raw.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("- ") {
+            if let Some(name) = rest.split_whitespace().next() {
+                profiles.push(name.to_string());
+            }
+        } else if let Some(name) = line.strip_prefix("Current active profile:") {
+            active = Some(name.trim().to_string());
+        }
+    }
+    (profiles, active)
+}
+
+#[cfg(target_os = "linux")]
+fn get_linux_power_plans() -> Vec<PowerPlanInfo> {
+    let tuned = hidden_command("tuned-adm").arg("list").output().ok()
+        .filter(|out| out.status.success())
+        .map(|out| parse_tuned_profiles(&String::from_utf8_lossy(&out.stdout)));
+    if let Some((profiles, active)) = tuned.filter(|(profiles, _)| !profiles.is_empty()) {
+        return profiles.into_iter().map(|name| linux_power_plan(name.clone(), active.as_deref() == Some(name.as_str()))).collect();
+    }
+    let profile_path = Path::new("/sys/firmware/acpi/platform_profile");
+    if let Ok(choices) = std::fs::read_to_string("/sys/firmware/acpi/platform_profile_choices") {
+        let active = std::fs::read_to_string(profile_path).unwrap_or_default();
+        let plans: Vec<_> = choices.split_whitespace().map(|name| linux_power_plan(name.to_string(), active.trim() == name)).collect();
+        if !plans.is_empty() { return plans; }
+    }
+    if let Ok(choices) = std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors") {
+        let active = std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").unwrap_or_default();
+        return choices.split_whitespace().map(|name| linux_power_plan(name.to_string(), active.trim() == name)).collect();
+    }
+    Vec::new()
 }
 
 // ---------------------------------------------------------------------------

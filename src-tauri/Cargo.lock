@@ -49,6 +49,7 @@ dependencies = [
  "uuid",
  "window-vibrancy",
  "windows 0.101.0",
+ "x11-dl",
  "zip 2.6.1",
 ]
 

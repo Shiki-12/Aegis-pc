@@ -2059,6 +2059,9 @@ class AegisBridgeService {
   }
 
   async cleanTempCache(targetIds: string[]): Promise<CleanCacheResult> {
+    if (!this.state.platform.capabilities.cacheCleanup) {
+      throw new Error("Cache cleanup is read-only on this platform in the current phase.");
+    }
     if (this.state.isTauriRuntime) {
       return await invoke<CleanCacheResult>("clean_temp_cache", { targetIds });
     }
@@ -2071,7 +2074,7 @@ class AegisBridgeService {
   }
 
   async readWindowsEventLogs(hours = 48, maxEntries = 40): Promise<CrashLogEntry[]> {
-    if (!this.state.platform.capabilities.powershellDiagnostics) {
+    if (!this.state.platform.capabilities.crashDiagnostics) {
       throw new Error(
         "Windows Event Log is not available on this platform. Native journal integration arrives in a later phase.",
       );
@@ -2083,7 +2086,7 @@ class AegisBridgeService {
   }
 
   async checkDriverHealth(): Promise<DriverHealthReport> {
-    if (!this.state.platform.capabilities.powershellDiagnostics) {
+    if (!this.state.platform.capabilities.hardwareDiagnostics) {
       throw new Error(
         "Driver health checks are unavailable on this platform yet.",
       );
@@ -2104,7 +2107,7 @@ class AegisBridgeService {
   }
 
   async checkWindowsDriverUpdates(): Promise<WindowsDriverUpdateReport> {
-    if (!this.state.platform.capabilities.powershellDiagnostics) {
+    if (!this.state.platform.capabilities.hardwareDiagnostics) {
       return {
         checkedAt: nowTimeStr(),
         updates: [],
@@ -2151,7 +2154,7 @@ class AegisBridgeService {
   }
 
   async checkWingetPackages(): Promise<WingetCheckReport> {
-    if (!this.state.platform.capabilities.winget) {
+    if (!this.state.platform.capabilities.packageManager) {
       return {
         wingetAvailable: false,
         items: [],
@@ -2169,7 +2172,7 @@ class AegisBridgeService {
   }
 
   async wingetUpgradePackage(packageId: string): Promise<string> {
-    if (!this.state.platform.capabilities.winget) {
+    if (!this.state.platform.capabilities.packageMutations) {
       throw new Error("winget package updates are unavailable on this platform yet.");
     }
     if (this.state.isTauriRuntime) {
@@ -2179,7 +2182,7 @@ class AegisBridgeService {
   }
 
   async wingetRepairPackage(packageId: string): Promise<string> {
-    if (!this.state.platform.capabilities.winget) {
+    if (!this.state.platform.capabilities.packageMutations) {
       throw new Error("winget package repair is unavailable on this platform yet.");
     }
     if (this.state.isTauriRuntime) {
@@ -2189,7 +2192,7 @@ class AegisBridgeService {
   }
 
   async getPowerPlans(): Promise<PowerPlanInfo[]> {
-    if (!this.state.platform.capabilities.powershellDiagnostics) {
+    if (!this.state.platform.capabilities.powerProfiles) {
       return [];
     }
     if (this.state.isTauriRuntime) {
@@ -2221,7 +2224,7 @@ class AegisBridgeService {
   }
 
   async setPowerProfile(modeOrGuid: string): Promise<PowerPlanInfo> {
-    if (!this.state.platform.capabilities.powershellDiagnostics) {
+    if (!this.state.platform.capabilities.powerProfileMutations) {
       throw new Error("Power profile switching is unavailable on this platform yet.");
     }
     if (this.state.isTauriRuntime) {
