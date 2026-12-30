@@ -11,7 +11,9 @@ use crate::fleet::{FleetRole, FleetState};
 use crate::i18n::{tr, tr_owned};
 use crate::monitor::hardware::get_hardware_profile_cached;
 use crate::monitor::startup_services::{collect_startup_and_services, toggle_startup_app_impl};
-use crate::monitor::{hidden_command, MonitorState};
+#[cfg(target_os = "windows")]
+use crate::monitor::hidden_command;
+use crate::monitor::MonitorState;
 use crate::tools::denylist::{is_protected_process, sanitize_user_path};
 use crate::tools::pwsh_harness::{
     execute_approved_pwsh, execute_readonly_pwsh, validate_tier2_pwsh_safety,
@@ -85,7 +87,12 @@ pub fn is_tier2_tool_supported(
         "winget_install_or_upgrade" | "winget_repair_package" => {
             caps.winget && caps.package_mutations
         }
-        "flush_network_and_dns" | "run_pwsh_command" => caps.powershell_diagnostics,
+        "flush_network_and_dns" => {
+            caps.powershell_diagnostics
+                || (cfg!(target_os = "linux")
+                    && crate::platform::helper::probe_helper_status().available)
+        }
+        "run_pwsh_command" => caps.powershell_diagnostics,
         "run_safe_ram_trim" => caps.ram_trim,
         "restart_problem_device" => caps.hardware_mutations,
         "fleet_dispatch_action" => true,
@@ -286,7 +293,11 @@ pub fn get_agent_tools_schema(include_fleet: bool, include_propose_plan: bool) -
                                     },
                                     "toolArgs": {
                                         "type": "object",
-                                        "description": "Structured arguments object for toolName, e.g. {\"processName\":\"app.exe\"}, {\"targets\":[\"user_temp\"]}, {\"script\":\"ipconfig /flushdns\",\"description\":\"Flush DNS cache\"}, or {}."
+                                        "description": if caps.powershell_diagnostics {
+                                            "Structured arguments object for toolName, e.g. {\"processName\":\"app.exe\"}, {\"targets\":[\"user_temp\"]}, {\"script\":\"ipconfig /flushdns\",\"description\":\"Flush DNS cache\"}, or {}."
+                                        } else {
+                                            "Structured arguments object for toolName, e.g. {\"processName\":\"firefox\"}, {\"targets\":[\"user_temp\",\"browser_cache\"]}, {\"itemId\":\"entry.desktop\"}, {\"mode\":\"Balanced\"}, or {}."
+                                        }
                                     },
                                     "whyRecommended": { "type": "string" },
                                     "riskLevel": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
@@ -328,8 +339,9 @@ pub fn execute_tier1_tool(
         "get_system_telemetry" => {
             let snap = telemetry.get_latest();
             let tp = get_thermal_and_power_impl();
+            let disk_label = if cfg!(target_os = "windows") { "Disk C:" } else { "Disk:" };
             let summary = format!(
-                "CPU {}% | RAM {}% ({:.1}/{:.1} GB) | Disk C: {:.1} GB free | Score {}/100 | Plan: {}",
+                "CPU {}% | RAM {}% ({:.1}/{:.1} GB) | {disk_label} {:.1} GB free | Score {}/100 | Plan: {}",
                 snap.cpu_percent,
                 snap.ram_percent,
                 snap.ram_used_gb,
@@ -689,7 +701,11 @@ pub fn validate_proposed_plan_item(
         "clean_temp_cache" => (
             "LOW",
             false,
-            tr("Permanent (Temp Files)", "Permanen (File Temp)"),
+            if cfg!(target_os = "windows") {
+                tr("Permanent (Temp Files)", "Permanen (File Temp)")
+            } else {
+                tr("Permanent (User Cache / Trash)", "Permanen (Cache Pengguna / Trash)")
+            },
         ),
         "flush_network_and_dns" | "run_safe_ram_trim" => (
             "LOW",
@@ -724,7 +740,11 @@ pub fn validate_proposed_plan_item(
         "winget_install_or_upgrade" | "winget_repair_package" | "restart_problem_device" => (
             "HIGH",
             true,
-            tr("Restore Point Recommended", "Disarankan Restore Point"),
+            if caps.windows_restore_points {
+                tr("Restore Point Recommended", "Disarankan Restore Point")
+            } else {
+                tr("Review Carefully", "Tinjau Hati-hati")
+            },
         ),
         _ => ("MEDIUM", false, tr("Review Carefully", "Tinjau Hati-hati")),
     };
@@ -850,7 +870,34 @@ pub fn execute_approved_tier2_tool(
                 .get("itemId")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "Missing itemId for disable_startup_item.".to_string())?;
-            toggle_startup_app_impl(item_id, false)
+            let was_enabled = collect_startup_and_services()
+                .startup_apps
+                .into_iter()
+                .find(|a| a.id == item_id)
+                .map(|a| a.enabled);
+            let msg = toggle_startup_app_impl(item_id, false)?;
+            if was_enabled != Some(false) {
+                let _ = db.insert_rollback_session(crate::db::NewRollbackSession {
+                    trigger_title: tr_owned(
+                        format!("Disabled Startup Item: {item_id}"),
+                        format!("Menonaktifkan Item Startup: {item_id}"),
+                    ),
+                    category: "startup_item".to_string(),
+                    summary_before_after: format!("{item_id}: enabled -> disabled"),
+                    saved_ram_mb: 0.0,
+                    saved_disk_mb: 0.0,
+                    actions_count: 1,
+                    snapshot_payload_json: serde_json::json!({
+                        "itemId": item_id,
+                        "previousEnabled": was_enabled.unwrap_or(true),
+                        "newEnabled": false,
+                    })
+                    .to_string(),
+                    restore_point_name: None,
+                    can_rollback: true,
+                });
+            }
+            Ok(msg)
         }
         "set_power_profile" => {
             let mode = item
@@ -861,13 +908,22 @@ pub fn execute_approved_tier2_tool(
             let mapped = match mode {
                 "PowerSaver" | "power_saver" => "power_saver",
                 "HighPerformance" | "high_performance" | "HighPerf" => "high_performance",
-                _ => "balanced",
+                "Balanced" | "balanced" => "balanced",
+                other => other,
             };
-            set_power_profile_impl(db, "AI_AGENT", mapped, true)
-                .map(|p| tr_owned(
-                    format!("Switched Power Plan to {}.", p.friendly_name),
-                    format!("Mengubah Power Plan ke {}.", p.friendly_name),
-                ))
+            set_power_profile_impl(db, "AI_AGENT", mapped, true).map(|p| {
+                if cfg!(target_os = "windows") {
+                    tr_owned(
+                        format!("Switched Power Plan to {}.", p.friendly_name),
+                        format!("Mengubah Power Plan ke {}.", p.friendly_name),
+                    )
+                } else {
+                    tr_owned(
+                        format!("Switched power profile to {}.", p.friendly_name),
+                        format!("Mengubah profil daya ke {}.", p.friendly_name),
+                    )
+                }
+            })
         }
         "winget_install_or_upgrade" => {
             let pkg_id = item
@@ -886,14 +942,25 @@ pub fn execute_approved_tier2_tool(
             winget_repair_package_impl(db, pkg_id)
         }
         "flush_network_and_dns" => {
-            let out = hidden_command("ipconfig")
-                .arg("/flushdns")
-                .output()
-                .map_err(|e| format!("Failed to run ipconfig /flushdns: {e}"))?;
-            if out.status.success() {
-                Ok(tr("Windows DNS cache flushed.", "Cache DNS Windows berhasil disegarkan.").to_string())
-            } else {
-                Err(tr("DNS flush returned non-zero status.", "Flush DNS gagal.").to_string())
+            #[cfg(target_os = "windows")]
+            {
+                let out = hidden_command("ipconfig")
+                    .arg("/flushdns")
+                    .output()
+                    .map_err(|e| format!("Failed to run ipconfig /flushdns: {e}"))?;
+                if out.status.success() {
+                    Ok(tr("Windows DNS cache flushed.", "Cache DNS Windows berhasil disegarkan.").to_string())
+                } else {
+                    Err(tr("DNS flush returned non-zero status.", "Flush DNS gagal.").to_string())
+                }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                crate::platform::helper::call_flush_dns()
+            }
+            #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+            {
+                Err("DNS flush is not supported on this platform.".to_string())
             }
         }
         "run_safe_ram_trim" => {
@@ -997,5 +1064,41 @@ mod tests {
             caps.hardware_mutations
         );
         assert!(!is_tier2_tool_supported("arbitrary_shell", &caps));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn linux_tool_schemas_expose_native_probes_and_hide_windows_tools() {
+        let chat_tools = super::build_chat_tool_schemas(false);
+        let names: Vec<&str> = chat_tools
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str())
+            .collect();
+        assert!(names.contains(&"inspect_safe_folders"));
+        assert!(names.contains(&"read_windows_event_logs"));
+        assert!(names.contains(&"audit_startup_items"));
+        assert!(names.contains(&"scan_reclaimable_cache"));
+        assert!(names.contains(&"check_driver_health"));
+        assert!(names.contains(&"check_winget_packages"));
+        assert!(names.contains(&"get_thermal_and_power"));
+        assert!(!names.contains(&"run_readonly_pwsh"));
+
+        let plan_schema = chat_tools
+            .iter()
+            .find(|t| t["function"]["name"].as_str() == Some("propose_action_plan"))
+            .expect("propose_action_plan must be present");
+        let enum_vals: Vec<&str> = plan_schema["function"]["parameters"]["properties"]["items"]
+            ["items"]["properties"]["toolName"]["enum"]
+            .as_array()
+            .expect("toolName enum must be array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(!enum_vals.contains(&"run_pwsh_command"));
+        assert!(!enum_vals.contains(&"winget_install_or_upgrade"));
+        assert!(!enum_vals.contains(&"winget_repair_package"));
+        assert!(!enum_vals.contains(&"run_safe_ram_trim"));
+        assert!(enum_vals.contains(&"clean_temp_cache"));
+        assert!(enum_vals.contains(&"disable_startup_item"));
     }
 }

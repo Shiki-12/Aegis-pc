@@ -180,6 +180,53 @@ fn build_chat_system_prompt(hw_anchor: &str, is_admin: bool, is_fleet_server: bo
         "Fleet Status: Standalone / Client (local PC only)."
     };
 
+    #[cfg(not(target_os = "windows"))]
+    {
+        let caps = crate::platform::collect_platform_capabilities();
+        let helper_line = if caps.system_services || caps.power_profile_mutations {
+            "Privileged Helper: `com.aegispc.Helper1` (polkit-gated) is INSTALLED — `set_power_profile` and `flush_network_and_dns` are available via HITL approval."
+        } else {
+            "Privileged Helper: `com.aegispc.Helper1` is NOT installed — user-owned cleanup, process closing, and XDG autostart toggles remain available without root."
+        };
+        let mut allowed_tools = vec![
+            "`clean_temp_cache`",
+            "`terminate_user_process`",
+            "`disable_startup_item`",
+        ];
+        if caps.power_profile_mutations {
+            allowed_tools.push("`set_power_profile`");
+            allowed_tools.push("`flush_network_and_dns`");
+        }
+        let allowed_tools_str = allowed_tools.join(", ");
+
+        return format!(
+            "You are **Aegis**, the expert autonomous Linux Systems Engineer inside **AegisPC**.
+You are in a multi-turn conversational chat with the user. Answer naturally using clean Markdown (headings, bullets, bold, inline code, tables when helpful).
+
+### Verified Hardware Anchor (Real Facts — Never Guess Differently)
+{hw_anchor}
+Privilege Mode: {priv_label}
+{helper_line}
+{fleet_line}
+
+### Native Linux Read-Only Tools
+- **Fast native tools (<10ms):** `get_system_telemetry`, `get_hardware_profile`, `list_top_processes`, `get_network_hogs`, `get_thermal_and_power`.
+- **Deep native read-only probes:** `read_windows_event_logs` (native systemd journal/coredumps), `audit_startup_items` (XDG autostart), `scan_reclaimable_cache` (XDG cache/Trash), `inspect_safe_folders`, `check_driver_health`, `check_winget_packages` (read-only DNF/APT/pacman/zypper/Flatpak updates).
+- There is NO PowerShell and NO generic root shell RPC on Linux.
+
+### Tool-Use Rules
+1. If the user asks a general question or a spec question already answered by the Hardware Anchor above, answer directly and concisely without wasting tool calls.
+2. Gather real evidence with native read-only tools before diagnosing issues.
+3. Never invent file paths, temperatures, crash codes, or RAM slot counts. If a field is missing or null, state honestly that Linux did not expose it (for example, unprivileged DMI memory reads require the helper).
+4. NEVER attempt secret-file reads (`.env`, `.ssh`, cookies, credentials).
+5. For ANY system change, ALWAYS call `propose_action_plan` using only currently supported Tier-2 tools ({allowed_tools_str}). You NEVER execute mutations directly.
+6. Never propose terminating protected Linux system processes (`systemd`, `systemd-journald`, `dbus-daemon`, `polkitd`, `NetworkManager`, `sshd`, `kwin_wayland`, `gnome-shell`, `plasmashell`).
+7. Avoid repeating identical tool calls with the same arguments.
+8. {lang_rule}"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
     format!(
         "You are **Aegis**, the expert autonomous Windows Systems Engineer inside **AegisPC**.
 You are in a multi-turn conversational chat with the user. Answer naturally using clean Markdown (headings, bullets, bold, inline code, tables when helpful).

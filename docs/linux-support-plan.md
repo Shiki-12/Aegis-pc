@@ -199,21 +199,30 @@ Phases 1–2 must not require root or a running helper. Thermal/hardware data th
 - `node scripts/verify-i18n.mjs`: EN=1076, ID=1076, 0 leaks
 - User confirmed app runs on Fedora 45 KDE Plasma 6.8.4 Wayland ThinkPad
 
-### Phase 3 — HITL actions, helper, AI on Linux (IN PROGRESS)
-Done so far:
+### Phase 3 — HITL actions, helper, AI on Linux (DONE)
+Done:
 - User-owned cache cleanup enabled on Linux (`cache_cleanup = true`), symlink-safe traversal using `file_type()`/`symlink_metadata`, and non-elevated guard skipping `requires_admin` targets.
 - XDG Trash emptying (`~/.local/share/Trash/{files,info}`) removing `.trashinfo` only when the matching trashed item was actually deleted.
 - Remote/Fleet screen lock on Linux via `loginctl lock-session` (no root required).
-- Privileged helper boundary (`src-tauri/src/platform/helper.rs`) with runtime status detection and strict validators for systemd unit names (blocks protected units and traversal), actions (`start`/`stop`/`restart`), power profiles, and cache target IDs.
-- Polkit policy and D-Bus system bus activation/config files under `packaging/linux/` (typed operations only, no generic root shell RPC).
-- Capability-aware AI agent tool registry (`src-tauri/src/agent/tool_registry.rs`): exposes native read-only probes instead of `run_readonly_pwsh` on Linux, filters `propose_action_plan` tool enum by active capabilities, and enforces capability gating inside both `validate_proposed_plan_item` and `execute_approved_tier2_tool`.
-- Unit tests added for symlink-safe cache cleanup, selective XDG Trash `.trashinfo` removal, helper validators, and capability gating (`88 passed`).
+- Privileged helper boundary (`src-tauri/src/platform/helper.rs`) with runtime status detection, 120s D-Bus method timeout, strict validators (`validate_systemd_unit_name`, `validate_systemd_action`, `validate_power_profile_name`, `validate_value_in_allowlist`, `validate_cache_target_id`, `resolve_power_plan_target`), and live typed `zbus` client calls.
+- Privileged helper binary (`src-tauri/src/bin/aegispc-helper.rs`) implementing ONLY four typed `com.aegispc.Helper1` D-Bus methods (`ReadDmiMemory(interactive)`, `SetPowerProfile(profile)`, `ControlService(unit, action)`, `FlushDns()`). Every method verifies caller UID via `org.freedesktop.DBus.GetConnectionUnixUser`, checks polkit `CheckAuthorization`, re-validates inputs, and executes fixed absolute paths with `env_clear()` inside `tokio::task::spawn_blocking`. No generic shell/command RPC exists.
+- Background DMI memory reads pass `interactive = false` to avoid unexpected polkit password dialogs on app startup; cached tickets or local polkit rules return full SMBIOS stick specs silently.
+- Polkit policy, D-Bus activation service, bus config, and build/install docs under `packaging/linux/`.
+- `system_services` and `power_profile_mutations` capabilities activate automatically when `aegispc-helper` and its polkit policy are installed.
+- Linux rollback execution in `execute_rollback_session_impl` supports `power_plan` (via helper) and `startup_item` (via XDG autostart, capturing real `previousEnabled` state before disabling).
+- Capability-aware AI agent tool schemas and Linux system prompts (`src-tauri/src/agent/tool_registry.rs`, `mod.rs`, `chat.rs`): exposes native read-only probes (`read_windows_event_logs`, `audit_startup_items`, `scan_reclaimable_cache`, `inspect_safe_folders`, `check_driver_health`, `check_winget_packages`, `get_thermal_and_power`) instead of `run_readonly_pwsh`, filters `propose_action_plan` by active capabilities, updates Linux reversibility/power-profile copy, and documents the Windows-only scope in `src-tauri/src/tools/pwsh_harness.rs`.
+- Updated stale Phase 2 Linux strings in `src/i18n/en.ts` and `src/i18n/id.ts` (`servicesUnavailable`, `adminLinuxNote`, `readOnlyMaintenance`, `aboutStandardNote`).
 
-Remaining in Phase 3:
-- Privileged helper binary (`aegispc-helper`) implementing typed `com.aegispc.Helper1` D-Bus methods with polkit authorization and caller UID checks.
-- Live D-Bus client calls in AegisPC for DMI memory details, power profile switching (with rollback), allowed systemd unit control, and DNS flush.
-- Linux rollback execution for supported actions (`rollback_sessions`).
-- Split/extend command harness docs & tests for any future native read-only argv runner and frontend Linux plan labels/reversibility strings.
+**Verification:**
+- `cargo check --lib --bins --tests`: passed (28 pre-existing warnings, 0 errors)
+- `cargo build --bin aegispc-helper`: passed
+- `cargo test --lib`: 97 passed, 0 failed
+- `cargo test --bin aegispc-helper`: 1 passed, 0 failed
+- `node scripts/verify-i18n.mjs`: EN=1076, ID=1076, 0 leaks
+- `npx tsc --noEmit && npm run build`: passed
+- `git diff --check`: clean
+
+**Note on live polkit end-to-end test:** `aegispc-helper` builds and passes unit tests; installing it to `/usr/libexec/aegispc-helper` + `/usr/share/polkit-1/actions/` requires interactive `sudo` (see `packaging/linux/README.md`).
 
 **Exit criteria:** A Tier-2 action cannot run without approval token; all Linux mutations go through helper or user-owned XDG files; audit/rollback verified; no generic root shell RPC exists.
 

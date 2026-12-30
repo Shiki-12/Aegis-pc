@@ -757,24 +757,7 @@ pub fn control_windows_service_impl(service_name: &str, action: &str) -> Result<
 pub fn control_windows_service_impl(service_name: &str, action: &str) -> Result<String, String> {
     let unit = crate::platform::helper::validate_systemd_unit_name(service_name)?;
     let validated_action = crate::platform::helper::validate_systemd_action(action)?;
-    let status = crate::platform::helper::probe_helper_status();
-    if !status.available {
-        return Err(crate::i18n::tr_owned(
-            format!(
-                "Controlling '{unit}' ({validated_action}) requires the AegisPC privileged helper and polkit policy ({}). Read-only monitoring works without root.",
-                status.bus_name
-            ),
-            format!(
-                "Mengontrol '{unit}' ({validated_action}) memerlukan helper istimewa AegisPC dan kebijakan polkit ({}). Pemantauan hanya-baca berfungsi tanpa root.",
-                status.bus_name
-            ),
-        ));
-    }
-    Err(crate::i18n::tr(
-        "The D-Bus client call to com.aegispc.Helper1 is not wired yet; service control remains disabled.",
-        "Panggilan klien D-Bus ke com.aegispc.Helper1 belum terhubung; kontrol layanan tetap dinonaktifkan.",
-    )
-    .to_string())
+    crate::platform::helper::call_control_service(&unit, validated_action)
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]

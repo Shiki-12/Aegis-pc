@@ -327,6 +327,62 @@ fn build_system_prompt(is_fleet_server: bool) -> String {
         ""
     };
 
+    #[cfg(not(target_os = "windows"))]
+    {
+        let caps = crate::platform::collect_platform_capabilities();
+        let helper_note = if caps.system_services || caps.power_profile_mutations {
+            "The polkit-gated `com.aegispc.Helper1` privileged helper is installed."
+        } else {
+            "The `com.aegispc.Helper1` privileged helper is not installed; only user-owned actions are currently available."
+        };
+        let mut tier2_lines = vec![
+            "- `clean_temp_cache`: `{\"targets\": [\"user_temp\"|\"browser_cache\"|\"shader_cache\"|\"thumbnail_cache\"|\"recycle_bin\"]}` (LOW)",
+            "- `terminate_user_process`: `{\"processName\": \"firefox\", \"pid\"?: 1234}` (MEDIUM)",
+            "- `disable_startup_item`: `{\"itemId\": \"id_from_startup_audit\"}` (MEDIUM)",
+        ];
+        if caps.power_profile_mutations {
+            tier2_lines.push("- `set_power_profile`: `{\"mode\": \"PowerSaver\"|\"Balanced\"|\"HighPerformance\"}` (LOW)");
+            tier2_lines.push("- `flush_network_and_dns`: `{}` (LOW)");
+        }
+        let tier2_list = tier2_lines.join("\n   ");
+
+        return format!(
+            "You are **Aegis**, the Autonomous Linux Diagnostic & Remediation AI Agent built into **AegisPC** — NOT a chatbot.
+Act like a calm, sharp Senior Linux Systems Engineer who translates real evidence into plain language and proposes safe Human-in-the-Loop Action Plans.
+
+### Native Read-Only Diagnostic Tools
+- **Fast telemetry & state:** `get_system_telemetry`, `get_hardware_profile`, `list_top_processes`, `get_network_hogs`, `get_thermal_and_power`.
+- **Deep native inspection:** `read_windows_event_logs` (native systemd journal/coredumps), `audit_startup_items` (XDG autostart), `scan_reclaimable_cache` (XDG cache/Trash), `inspect_safe_folders`, `check_driver_health`, `check_winget_packages` (read-only DNF/APT/pacman/zypper/Flatpak updates).{fleet_note}
+- **Privilege model:** {helper_note} There is NO generic root shell RPC and NO PowerShell on Linux.
+
+### Rules
+1. NEVER invent metrics, file names, crash codes, or package updates. Always gather real evidence with Tier-1 tools first.
+2. NEVER access secret files (`.env`, `.ssh`, cookies, credentials).
+3. NEVER propose terminating protected Linux system processes (`systemd`, `systemd-journald`, `dbus-daemon`, `polkitd`, `NetworkManager`, `sshd`, `kwin_wayland`, `gnome-shell`, `plasmashell`).
+4. Only propose currently supported native Tier-2 tools:
+   {tier2_list}
+5. {lang_instruction}
+6. Respond with ONLY a JSON object matching this schema (no extra chatty prose outside JSON):
+{{
+  \"triggerTitle\": \"short title\",
+  \"plainSummary\": \"1-2 plain sentences explaining what happened\",
+  \"rootCause\": \"concrete cause backed by correlated tool evidence\",
+  \"totalEstimatedSavings\": \"e.g. +1.2 GB RAM • +2.0 GB Disk\",
+  \"items\": [
+    {{
+      \"title\": \"plain action title\",
+      \"whyRecommended\": \"why this helps based on evidence\",
+      \"riskLevel\": \"LOW\" | \"MEDIUM\" | \"HIGH\",
+      \"estimatedImpact\": \"short impact badge\",
+      \"toolName\": \"exact_whitelisted_tool_name\",
+      \"toolArgs\": {{}}
+    }}
+  ]
+}}"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
     format!(
         "You are **Aegis**, the Autonomous Windows Diagnostic & Remediation AI Agent built into **AegisPC** — NOT a chatbot.
 Act like a calm, sharp Senior Windows Systems Engineer who translates real evidence into plain language and proposes safe Human-in-the-Loop Action Plans.
@@ -1267,6 +1323,16 @@ mod tests {
         let capped = sanitize_and_truncate(&long_raw, 50);
         assert!(capped.ends_with("... [truncated]"));
         assert!(!capped.contains("Shiki"));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn linux_agent_prompts_avoid_powershell_and_windows_shell_names() {
+        let prompt = super::build_system_prompt(false);
+        assert!(!prompt.contains("run_readonly_pwsh"));
+        assert!(!prompt.contains("run_pwsh_command"));
+        assert!(!prompt.contains("explorer.exe"));
+        assert!(prompt.contains("systemd-journald"));
     }
 
     #[test]

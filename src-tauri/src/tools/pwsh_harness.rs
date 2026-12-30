@@ -1,4 +1,10 @@
 //! Hybrid Safe PowerShell Agent Harness (`src-tauri/src/tools/pwsh_harness.rs`).
+//! Platform note:
+//! - Windows uses this module for guarded Tier-1/Tier-2 PowerShell diagnostics & remediation.
+//! - Linux intentionally does NOT expose a generic shell or root command RPC; it uses native
+//!   read-only diagnostic probes (`tier1_readonly.rs`), user-owned XDG mutations, and the typed
+//!   polkit-gated `com.aegispc.Helper1` D-Bus daemon (`src-tauri/src/bin/aegispc-helper.rs`).
+//!
 //! Implements two strictly separated execution tiers:
 //! 1. **Tier-1 `execute_readonly_pwsh(script, reason)`** — Autonomous read-only inspection guarded by:
 //!    - Layer 1: Fast Rust static pre-validator (length, obfuscation, redirection, secrets, mutating verbs/subcommands).

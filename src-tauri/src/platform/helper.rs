@@ -3,16 +3,26 @@
 //! Security model:
 //! - The AegisPC GUI always runs as the unprivileged desktop user.
 //! - System-level operations (systemd unit control, power profile switching,
-//!   DMI memory reads, DNS flush) are routed through a small, typed D-Bus helper
-//!   gated by polkit. There is intentionally NO generic shell/command RPC.
+//!   DMI memory reads, DNS flush) are routed through the small, typed D-Bus helper
+//!   binary (`aegispc-helper`) gated by polkit. There is intentionally NO generic
+//!   shell/command RPC.
 //! - All arguments are validated before any D-Bus request is issued, and the
-//!   helper itself must independently re-validate caller UID, polkit auth, and inputs.
+//!   helper itself independently re-validates caller UID, polkit authorization,
+//!   and every argument.
 
 use serde::Serialize;
 
 pub const HELPER_BUS_NAME: &str = "com.aegispc.Helper1";
 pub const HELPER_OBJECT_PATH: &str = "/com/aegispc/Helper1";
 pub const HELPER_INTERFACE: &str = "com.aegispc.Helper1";
+
+pub const POLKIT_ACTION_READ_DMI: &str = "com.aegispc.helper.read-dmi-memory";
+pub const POLKIT_ACTION_SET_POWER_PROFILE: &str = "com.aegispc.helper.set-power-profile";
+pub const POLKIT_ACTION_CONTROL_SERVICE: &str = "com.aegispc.helper.control-service";
+pub const POLKIT_ACTION_FLUSH_DNS: &str = "com.aegispc.helper.flush-dns";
+
+pub const HELPER_POLICY_PATH: &str = "/usr/share/polkit-1/actions/com.aegispc.helper.policy";
+pub const HELPER_BINARY_PATH: &str = "/usr/libexec/aegispc-helper";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,9 +43,8 @@ pub fn probe_helper_status() -> HelperStatus {
         };
     }
 
-    let policy_installed =
-        std::path::Path::new("/usr/share/polkit-1/actions/com.aegispc.helper.policy").exists();
-    let binary_installed = std::path::Path::new("/usr/libexec/aegispc-helper").exists();
+    let policy_installed = std::path::Path::new(HELPER_POLICY_PATH).exists();
+    let binary_installed = std::path::Path::new(HELPER_BINARY_PATH).exists();
     let available = policy_installed && binary_installed;
 
     let (elevation_method, message) = if available {
@@ -66,7 +75,11 @@ pub fn validate_systemd_unit_name(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() || trimmed.len() > 128 {
         return Err("Invalid systemd unit name.".to_string());
     }
-    if trimmed.starts_with('-') || trimmed.contains("..") || trimmed.contains('/') || trimmed.contains('\\') {
+    if trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+    {
         return Err("Systemd unit name contains forbidden characters.".to_string());
     }
     if !trimmed.ends_with(".service") {
@@ -115,6 +128,19 @@ pub fn validate_power_profile_name(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// Verifies a requested sysfs profile/governor appears verbatim in the kernel's choices list.
+pub fn validate_value_in_allowlist(raw: &str, allowed_whitespace_list: &str) -> Result<String, String> {
+    let clean = validate_power_profile_name(raw)?;
+    if allowed_whitespace_list
+        .split_whitespace()
+        .any(|choice| choice == clean)
+    {
+        Ok(clean)
+    } else {
+        Err(format!("Value '{clean}' is not supported by the kernel on this host."))
+    }
+}
+
 /// Strictly allowlists cache cleanup target IDs.
 pub fn validate_cache_target_id(raw: &str) -> Result<&'static str, String> {
     match raw.trim() {
@@ -128,12 +154,175 @@ pub fn validate_cache_target_id(raw: &str) -> Result<&'static str, String> {
     }
 }
 
+/// Resolves a requested profile ID or normalized mode alias (`power_saver`,
+/// `high_performance`, `balanced`, `saver`, `performance`) against discovered plans.
+pub fn resolve_power_plan_target<'a>(
+    plans: &'a [crate::tools::tier1_readonly::PowerPlanInfo],
+    requested: &str,
+) -> Option<&'a crate::tools::tier1_readonly::PowerPlanInfo> {
+    let key = requested.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    if let Some(exact) = plans
+        .iter()
+        .find(|p| p.guid.to_ascii_lowercase() == key || p.raw_name.to_ascii_lowercase() == key)
+    {
+        return Some(exact);
+    }
+    let normalized_mode = match key.as_str() {
+        "saver" | "power_saver" | "powersaver" | "power-saver" | "low-power" => "saver",
+        "performance" | "high_performance" | "highperformance" | "highperf" | "high-performance" => {
+            "performance"
+        }
+        "balanced" => "balanced",
+        _ => key.as_str(),
+    };
+    plans.iter().find(|p| p.mode_key == normalized_mode)
+}
+
+/// Picks the first existing absolute executable path from a fixed list (never uses `$PATH`).
+pub fn resolve_existing_abs_path<'a>(candidates: &'a [&'a str]) -> Option<&'a str> {
+    candidates
+        .iter()
+        .copied()
+        .find(|path| path.starts_with('/') && std::path::Path::new(path).exists())
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_helper_available() -> Result<(), String> {
+    let status = probe_helper_status();
+    if status.available {
+        Ok(())
+    } else {
+        Err(crate::i18n::tr_owned(
+            format!(
+                "This action requires the AegisPC privileged helper and polkit policy ({}). Read-only monitoring and user-owned actions remain available without root.",
+                status.bus_name
+            ),
+            format!(
+                "Tindakan ini memerlukan helper istimewa AegisPC dan kebijakan polkit ({}). Pemantauan hanya-baca dan tindakan milik pengguna tetap tersedia tanpa root.",
+                status.bus_name
+            ),
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn connect_system_bus() -> Result<zbus::blocking::Connection, String> {
+    zbus::blocking::connection::Builder::system()
+        .map_err(|e| format!("Failed to resolve system D-Bus address for {HELPER_BUS_NAME}: {e}"))?
+        .method_timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("Failed to connect to system D-Bus for {HELPER_BUS_NAME}: {e}"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn call_read_dmi_memory(interactive: bool) -> Result<(String, String), String> {
+    ensure_helper_available()?;
+    let conn = connect_system_bus()?;
+    let reply = conn
+        .call_method(
+            Some(HELPER_BUS_NAME),
+            HELPER_OBJECT_PATH,
+            Some(HELPER_INTERFACE),
+            "ReadDmiMemory",
+            &(interactive,),
+        )
+        .map_err(|e| format!("Privileged DMI memory read failed: {e}"))?;
+    reply
+        .body()
+        .deserialize::<(String, String)>()
+        .map_err(|e| format!("Invalid ReadDmiMemory response from helper: {e}"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn call_set_power_profile(profile: &str) -> Result<String, String> {
+    let validated = validate_power_profile_name(profile)?;
+    ensure_helper_available()?;
+    let conn = connect_system_bus()?;
+    let reply = conn
+        .call_method(
+            Some(HELPER_BUS_NAME),
+            HELPER_OBJECT_PATH,
+            Some(HELPER_INTERFACE),
+            "SetPowerProfile",
+            &(validated.as_str(),),
+        )
+        .map_err(|e| format!("Privileged power profile switch failed: {e}"))?;
+    reply
+        .body()
+        .deserialize::<String>()
+        .map_err(|e| format!("Invalid SetPowerProfile response from helper: {e}"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn call_control_service(unit: &str, action: &str) -> Result<String, String> {
+    let validated_unit = validate_systemd_unit_name(unit)?;
+    let validated_action = validate_systemd_action(action)?;
+    ensure_helper_available()?;
+    let conn = connect_system_bus()?;
+    let reply = conn
+        .call_method(
+            Some(HELPER_BUS_NAME),
+            HELPER_OBJECT_PATH,
+            Some(HELPER_INTERFACE),
+            "ControlService",
+            &(validated_unit.as_str(), validated_action),
+        )
+        .map_err(|e| format!("Privileged service control failed for '{validated_unit}': {e}"))?;
+    reply
+        .body()
+        .deserialize::<String>()
+        .map_err(|e| format!("Invalid ControlService response from helper: {e}"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn call_flush_dns() -> Result<String, String> {
+    ensure_helper_available()?;
+    let conn = connect_system_bus()?;
+    let reply = conn
+        .call_method(
+            Some(HELPER_BUS_NAME),
+            HELPER_OBJECT_PATH,
+            Some(HELPER_INTERFACE),
+            "FlushDns",
+            &(),
+        )
+        .map_err(|e| format!("Privileged DNS flush failed: {e}"))?;
+    reply
+        .body()
+        .deserialize::<String>()
+        .map_err(|e| format!("Invalid FlushDns response from helper: {e}"))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn call_read_dmi_memory(_interactive: bool) -> Result<(String, String), String> {
+    Err("Privileged DMI helper is supported on Linux only.".to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn call_set_power_profile(_profile: &str) -> Result<String, String> {
+    Err("Privileged power profile helper is supported on Linux only.".to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn call_control_service(_unit: &str, _action: &str) -> Result<String, String> {
+    Err("Privileged service control helper is supported on Linux only.".to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn call_flush_dns() -> Result<String, String> {
+    Err("Privileged DNS flush helper is supported on Linux only.".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        validate_cache_target_id, validate_power_profile_name, validate_systemd_action,
-        validate_systemd_unit_name,
+        resolve_power_plan_target, validate_cache_target_id, validate_power_profile_name,
+        validate_systemd_action, validate_systemd_unit_name, validate_value_in_allowlist,
     };
+    use crate::tools::tier1_readonly::PowerPlanInfo;
 
     #[test]
     fn validates_systemd_units_and_blocks_protected_or_malicious_names() {
@@ -183,6 +372,61 @@ mod tests {
         assert!(validate_power_profile_name("-evil").is_err());
         assert!(validate_power_profile_name("balanced;rm -rf /").is_err());
         assert!(validate_power_profile_name("").is_err());
+    }
+
+    #[test]
+    fn validates_sysfs_allowlist_entries() {
+        assert_eq!(
+            validate_value_in_allowlist("balanced", "low-power balanced performance").unwrap(),
+            "balanced"
+        );
+        assert!(
+            validate_value_in_allowlist("turbo-evil", "low-power balanced performance").is_err()
+        );
+        assert!(
+            validate_value_in_allowlist("balanced\nperformance", "balanced performance").is_err()
+        );
+    }
+
+    #[test]
+    fn resolves_power_plan_aliases_against_native_profiles() {
+        let plans = vec![
+            PowerPlanInfo {
+                guid: "powersave".to_string(),
+                raw_name: "powersave".to_string(),
+                friendly_name: "Power Saver".to_string(),
+                mode_key: "saver".to_string(),
+                active: false,
+            },
+            PowerPlanInfo {
+                guid: "balanced".to_string(),
+                raw_name: "balanced".to_string(),
+                friendly_name: "Balanced".to_string(),
+                mode_key: "balanced".to_string(),
+                active: true,
+            },
+            PowerPlanInfo {
+                guid: "throughput-performance".to_string(),
+                raw_name: "throughput-performance".to_string(),
+                friendly_name: "High Performance".to_string(),
+                mode_key: "performance".to_string(),
+                active: false,
+            },
+        ];
+
+        assert_eq!(
+            resolve_power_plan_target(&plans, "power_saver").unwrap().guid,
+            "powersave"
+        );
+        assert_eq!(
+            resolve_power_plan_target(&plans, "HighPerformance").unwrap().guid,
+            "throughput-performance"
+        );
+        assert_eq!(
+            resolve_power_plan_target(&plans, "throughput-performance").unwrap().guid,
+            "throughput-performance"
+        );
+        assert!(resolve_power_plan_target(&plans, "nonexistent").is_none());
     }
 
     #[test]

@@ -593,25 +593,40 @@ pub fn set_power_profile_impl(
     let plans = get_power_plans_impl();
     let prev_active = plans.iter().find(|p| p.active).cloned();
 
-    let key = guid_or_mode.trim().to_ascii_lowercase();
-    let target = plans
-        .iter()
-        .find(|p| p.guid == key || p.mode_key == key)
+    let target = crate::platform::helper::resolve_power_plan_target(&plans, guid_or_mode)
         .cloned()
         .ok_or_else(|| {
             tr_owned(
-                format!("Power Plan '{guid_or_mode}' is not available on this PC."),
-                format!("Power Plan '{guid_or_mode}' tidak tersedia pada PC ini."),
+                format!("Power profile '{guid_or_mode}' is not available on this device."),
+                format!("Profil daya '{guid_or_mode}' tidak tersedia pada perangkat ini."),
             )
         })?;
 
-    let out = hidden_command("powercfg")
+    #[cfg(target_os = "windows")]
+    let apply_result: Result<(), String> = hidden_command("powercfg")
         .args(["/setactive", &target.guid])
         .output()
-        .map_err(|e| format!("Failed to run powercfg: {e}"))?;
+        .map_err(|e| format!("Failed to run powercfg: {e}"))
+        .and_then(|out| {
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Windows failed to activate Power Plan {}.",
+                    target.friendly_name
+                ))
+            }
+        });
 
-    if !out.status.success() {
-        let msg = format!("Windows failed to activate Power Plan {}.", target.friendly_name);
+    #[cfg(target_os = "linux")]
+    let apply_result: Result<(), String> =
+        crate::platform::helper::call_set_power_profile(&target.guid).map(|_| ());
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    let apply_result: Result<(), String> =
+        Err("Power profile switching is not supported on this platform.".to_string());
+
+    if let Err(msg) = apply_result {
         let _ = db.insert_audit_log(
             actor,
             "set_power_profile",
@@ -797,20 +812,50 @@ pub fn execute_rollback_session_impl(db: &DbState, session_id: &str) -> Result<S
             let prev_name = parsed
                 .get("previousName")
                 .and_then(|v| v.as_str())
-                .unwrap_or("Previous Power Plan");
-            let out = hidden_command("powercfg")
-                .args(["/setactive", prev_guid])
-                .output()
-                .map_err(|e| format!("Failed to restore Power Plan: {e}"))?;
-            if !out.status.success() {
-                return Err("Windows failed to restore the previous Power Plan.".to_string());
+                .unwrap_or("Previous Power Profile");
+            #[cfg(target_os = "windows")]
+            {
+                let out = hidden_command("powercfg")
+                    .args(["/setactive", prev_guid])
+                    .output()
+                    .map_err(|e| format!("Failed to restore Power Plan: {e}"))?;
+                if !out.status.success() {
+                    return Err("Windows failed to restore the previous Power Plan.".to_string());
+                }
             }
-            format!(
-                "{}",
-                tr_owned(
-                    format!("Power Plan restored to {prev_name}."),
-                    format!("Power Plan berhasil dikembalikan ke {prev_name}."),
-                )
+            #[cfg(target_os = "linux")]
+            {
+                crate::platform::helper::call_set_power_profile(prev_guid)?;
+            }
+            #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+            {
+                return Err("Power profile rollback is not supported on this platform.".to_string());
+            }
+            tr_owned(
+                format!("Power profile restored to {prev_name}."),
+                format!("Profil daya berhasil dikembalikan ke {prev_name}."),
+            )
+        }
+        "startup_item" => {
+            let parsed: serde_json::Value =
+                serde_json::from_str(&session.snapshot_payload_json).unwrap_or_default();
+            let Some(item_id) = parsed.get("itemId").and_then(|v| v.as_str()) else {
+                return Err("Startup item identifier was not found in the snapshot.".to_string());
+            };
+            let prev_enabled = parsed
+                .get("previousEnabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            crate::monitor::startup_services::toggle_startup_app_impl(item_id, prev_enabled)?;
+            tr_owned(
+                format!(
+                    "Startup entry '{item_id}' restored to {}.",
+                    if prev_enabled { "enabled" } else { "disabled" }
+                ),
+                format!(
+                    "Entri startup '{item_id}' dikembalikan ke {}.",
+                    if prev_enabled { "aktif" } else { "nonaktif" }
+                ),
             )
         }
         _ => tr(
@@ -1022,5 +1067,76 @@ mod tests {
         assert!(target.exists(), "target of trashed symlink must remain");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rollback_executor_enforces_missing_permanent_and_repeat_guards() {
+        let db = crate::db::DbState::init_in_memory().expect("open in-memory db");
+
+        assert!(super::execute_rollback_session_impl(&db, "missing-id").is_err());
+
+        let perm = db
+            .insert_rollback_session(crate::db::NewRollbackSession {
+                trigger_title: "Cache Cleanup".to_string(),
+                category: "cleaner".to_string(),
+                summary_before_after: "Freed 10 MB".to_string(),
+                saved_ram_mb: 0.0,
+                saved_disk_mb: 10.0,
+                actions_count: 1,
+                snapshot_payload_json: "{}".to_string(),
+                restore_point_name: None,
+                can_rollback: false,
+            })
+            .expect("insert permanent session");
+        assert!(super::execute_rollback_session_impl(&db, &perm.id).is_err());
+
+        let bad_startup = db
+            .insert_rollback_session(crate::db::NewRollbackSession {
+                trigger_title: "Broken Startup Snapshot".to_string(),
+                category: "startup_item".to_string(),
+                summary_before_after: "bad snapshot".to_string(),
+                saved_ram_mb: 0.0,
+                saved_disk_mb: 0.0,
+                actions_count: 1,
+                snapshot_payload_json: "{}".to_string(),
+                restore_point_name: None,
+                can_rollback: true,
+            })
+            .expect("insert malformed startup session");
+        assert!(super::execute_rollback_session_impl(&db, &bad_startup.id).is_err());
+
+        let bad_power = db
+            .insert_rollback_session(crate::db::NewRollbackSession {
+                trigger_title: "Broken Power Snapshot".to_string(),
+                category: "power_plan".to_string(),
+                summary_before_after: "bad snapshot".to_string(),
+                saved_ram_mb: 0.0,
+                saved_disk_mb: 0.0,
+                actions_count: 1,
+                snapshot_payload_json: "{}".to_string(),
+                restore_point_name: None,
+                can_rollback: true,
+            })
+            .expect("insert malformed power session");
+        assert!(super::execute_rollback_session_impl(&db, &bad_power.id).is_err());
+
+        let ok = db
+            .insert_rollback_session(crate::db::NewRollbackSession {
+                trigger_title: "Generic Snapshot".to_string(),
+                category: "other".to_string(),
+                summary_before_after: "a -> b".to_string(),
+                saved_ram_mb: 0.0,
+                saved_disk_mb: 0.0,
+                actions_count: 1,
+                snapshot_payload_json: "{}".to_string(),
+                restore_point_name: None,
+                can_rollback: true,
+            })
+            .expect("insert rollbackable session");
+        assert!(super::execute_rollback_session_impl(&db, &ok.id).is_ok());
+        assert!(
+            super::execute_rollback_session_impl(&db, &ok.id).is_err(),
+            "repeating rollback must fail"
+        );
     }
 }

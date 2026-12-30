@@ -194,9 +194,10 @@ pub fn collect_platform_capabilities() -> PlatformCapabilities {
                 .to_string(),
         }
     } else {
+        let helper_available = cfg!(target_os = "linux") && helper::probe_helper_status().available;
         PlatformCapabilities {
             native_mica: false,
-            system_services: false,
+            system_services: helper_available,
             winget: false,
             windows_restore_points: false,
             powershell_diagnostics: false,
@@ -212,7 +213,7 @@ pub fn collect_platform_capabilities() -> PlatformCapabilities {
             package_manager: cfg!(target_os = "linux"),
             power_profiles: cfg!(target_os = "linux"),
             package_mutations: false,
-            power_profile_mutations: false,
+            power_profile_mutations: helper_available,
             hardware_mutations: false,
             cache_cleanup: cfg!(target_os = "linux"),
             credential_storage_message: "Linux credential storage is not enabled yet. Account sign-in stays disabled until Secret Service support is added.".to_string(),

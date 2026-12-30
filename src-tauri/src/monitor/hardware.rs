@@ -1139,15 +1139,16 @@ try {
 
 #[cfg(target_os = "linux")]
 fn probe_layer2_cim_isolated() -> Option<RawWmiExtended> {
-    // Linux Layer 2: dmidecode for memory modules (requires root or sudo)
-    // When unavailable, falls back to basic /proc/meminfo total (handled in Layer 1)
-    // User can run with sudo or configure polkit for detailed RAM stick info
-    let ram_modules = parse_dmidecode_memory();
+    // Linux Layer 2: read DMI memory tables once via the privileged polkit helper
+    // (`com.aegispc.Helper1`) when installed, otherwise direct `dmidecode`.
+    // When unavailable, falls back gracefully to /proc/meminfo total (Layer 1).
+    let (mem_text, arr_text) = read_linux_dmi_memory_texts()?;
+    let ram_modules = parse_dmidecode_memory_text(&mem_text);
     if ram_modules.is_empty() {
         return None;
     }
     let ram_slots_used = ram_modules.len();
-    let ram_slots_total = count_total_memory_slots();
+    let ram_slots_total = parse_dmidecode_slot_count(&arr_text);
     let ram_speed_mhz = ram_modules
         .iter()
         .filter_map(|m| m.speed_mhz)
@@ -1168,15 +1169,35 @@ fn probe_layer2_cim_isolated() -> Option<RawWmiExtended> {
 }
 
 #[cfg(target_os = "linux")]
-fn parse_dmidecode_memory() -> Vec<LinuxRamModule> {
-    let output = match hidden_command("dmidecode")
+fn read_linux_dmi_memory_texts() -> Option<(String, String)> {
+    // Pass interactive=false during automatic cached probes so app startup
+    // never pops up an unexpected polkit password dialog; cached auth tickets
+    // or local polkit rules still return full DMI memory stick details.
+    if crate::platform::helper::probe_helper_status().available {
+        if let Ok((mem_text, arr_text)) = crate::platform::helper::call_read_dmi_memory(false) {
+            return Some((mem_text, arr_text));
+        }
+    }
+    let mem_out = hidden_command("dmidecode")
         .args(["-t", "memory"])
         .output()
-    {
-        Ok(out) if out.status.success() => out,
-        _ => return Vec::new(),
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
+        .ok()
+        .filter(|out| out.status.success())?;
+    let arr_text = hidden_command("dmidecode")
+        .args(["-t", "16"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default();
+    Some((
+        String::from_utf8_lossy(&mem_out.stdout).into_owned(),
+        arr_text,
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn parse_dmidecode_memory_text(text: &str) -> Vec<LinuxRamModule> {
     let mut modules = Vec::new();
     let mut current = LinuxRamModule::default();
     let mut in_device = false;
@@ -1241,13 +1262,7 @@ fn parse_dmidecode_size(value: &str) -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn count_total_memory_slots() -> Option<u32> {
-    let output = hidden_command("dmidecode")
-        .args(["-t", "16"])
-        .output()
-        .ok()
-        .filter(|out| out.status.success())?;
-    let text = String::from_utf8_lossy(&output.stdout);
+fn parse_dmidecode_slot_count(text: &str) -> Option<u32> {
     for line in text.lines() {
         if let Some(value) = line.trim().strip_prefix("Number Of Devices: ") {
             if let Ok(count) = value.parse::<u32>() {
@@ -1927,5 +1942,39 @@ mod tests {
         assert!(anchor.contains("13.9 GB usable / 16.0 GB installed"));
         assert!(anchor.contains("PM981a NVMe Samsung 512GB"));
         assert!(!anchor.contains("SECRET-DEVICE-GUID-1234"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parses_dmidecode_memory_and_slot_count_fixtures() {
+        let mem_sample = "\
+# dmidecode 3.6
+Handle 0x0011, DMI type 17, 92 bytes
+Memory Device
+\tLocator: ChannelA-DIMM0
+\tSize: 16 GB
+\tSpeed: 4800 MT/s
+\tManufacturer: Samsung
+\tType: DDR5
+
+Handle 0x0012, DMI type 17, 92 bytes
+Memory Device
+\tLocator: ChannelB-DIMM0
+\tSize: No Module Installed
+\tType: Unknown
+";
+        let arr_sample = "\
+Handle 0x0010, DMI type 16, 23 bytes
+Physical Memory Array
+\tNumber Of Devices: 2
+";
+        let modules = super::parse_dmidecode_memory_text(mem_sample);
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].bank_label.as_deref(), Some("ChannelA-DIMM0"));
+        assert_eq!(modules[0].capacity_bytes, Some(16 * 1_073_741_824));
+        assert_eq!(modules[0].speed_mhz, Some(4800));
+        assert_eq!(modules[0].manufacturer.as_deref(), Some("Samsung"));
+        assert_eq!(modules[0].form_factor.as_deref(), Some("DDR5"));
+        assert_eq!(super::parse_dmidecode_slot_count(arr_sample), Some(2));
     }
 }
