@@ -132,7 +132,9 @@ export function FleetServerDashboard({
               <Server className="h-5 w-5" />
             </div>
             <div>
-              <p className="text-sm font-bold text-white">{status.serverName || "Fleet Server"}</p>
+              <p className="text-sm font-bold text-white">
+                {status.serverName || t.fleet.serverFallback}
+              </p>
               <p className="font-mono text-[11px] text-zinc-400">
                 {status.serverIp}:{status.serverPort}
               </p>

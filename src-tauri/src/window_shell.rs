@@ -365,8 +365,12 @@ pub fn update_stored_appearance(app: &AppHandle, config: AppearanceConfig) {
     }
 }
 
+fn tray_admin_active() -> bool {
+    cfg!(target_os = "windows") && crate::privilege::is_current_process_elevated()
+}
+
 pub fn update_tray_live_status(app: &AppHandle, cpu_pct: u8, ram_pct: u8) {
-    let mode = if crate::privilege::is_current_process_elevated() {
+    let mode = if tray_admin_active() {
         "Admin"
     } else {
         "Standard"
@@ -403,7 +407,7 @@ fn build_tray_menu(
     app: &AppHandle,
 ) -> tauri::Result<(Menu<tauri::Wry>, MenuItem<tauri::Wry>, CheckMenuItem<tauri::Wry>, &'static str)> {
     use crate::i18n::tr;
-    let is_admin = crate::privilege::is_current_process_elevated();
+    let is_admin = tray_admin_active();
     let mode_label = if is_admin { "Admin" } else { tr("Standard Mode", "Mode Standar") };
     let pill_open = app
         .get_webview_window(crate::pill_window::PILL_WINDOW_LABEL)
@@ -473,7 +477,8 @@ fn build_tray_menu(
         None::<&str>,
     )?;
 
-    let menu = if is_admin {
+    // Windows-only UAC restart action; Linux uses the future helper flow and never restarts the GUI as root.
+    let menu = if is_admin || !cfg!(target_os = "windows") {
         Menu::with_items(
             app,
             &[
@@ -603,7 +608,7 @@ pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
                 });
             }
             MENU_ADMIN_ID => {
-                if crate::privilege::launch_elevated_instance().is_ok() {
+                if cfg!(target_os = "windows") && crate::privilege::launch_elevated_instance().is_ok() {
                     crate::hotkeys::stop_global_hotkeys();
                     crate::pill_window::destroy_floating_pill(app);
                     if let Some(remote) = app.try_state::<crate::remote::RemoteMonitorState>() {

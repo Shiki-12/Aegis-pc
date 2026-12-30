@@ -69,7 +69,7 @@ export function AgentChatView({
   const [busyPlanId, setBusyPlanId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [hwProfile, setHwProfile] = useState<HardwareProfile | null>(null);
-  const [aiModeLabel, setAiModeLabel] = useState<string>("Aegis Cloud");
+  const [aiModeLabel, setAiModeLabel] = useState<string>(t.chat.modeCloud);
   const [aiSource, setAiSource] = useState<string>("aegis_cloud");
   const [quotaHit, setQuotaHit] = useState<boolean>(false);
 
@@ -194,7 +194,7 @@ export function AgentChatView({
         } else if (ev.kind === "plan_proposed" && ev.plan) {
           setLiveProposedPlan(ev.plan);
         } else if (ev.kind === "error") {
-          setErrorMsg(ev.detail || "AI error");
+          setErrorMsg(ev.detail || t.chat.aiError);
         }
       })
       .then((fn) => {
@@ -203,7 +203,7 @@ export function AgentChatView({
     return () => {
       if (unlisten) unlisten();
     };
-  }, [activeSessionId, t.chat.thinkingDefault]);
+  }, [activeSessionId, t.chat.thinkingDefault, t.chat.aiError]);
 
   const mapAttachmentError = (err: unknown): string => {
     const code = err instanceof Error ? err.message : String(err);

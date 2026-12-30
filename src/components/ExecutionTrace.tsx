@@ -44,7 +44,7 @@ export function ExecutionTrace({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close execution trace drawer"
+              aria-label={t.trace.closeDrawerAria}
               className="aegis-subtle-surface aegis-text-secondary rounded-full p-1.5"
             >
               <X className="h-4 w-4" />

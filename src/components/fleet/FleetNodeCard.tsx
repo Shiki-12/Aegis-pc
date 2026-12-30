@@ -55,7 +55,7 @@ export function FleetNodeCard({ node, onSelect }: FleetNodeCardProps) {
           </div>
           <p className="aegis-text-muted mt-0.5 truncate pl-4 font-mono text-[10px]">
             {node.ipAddress}
-            {node.isPreview ? " • Preview" : ""}
+            {node.isPreview ? ` • ${t.fleet.previewBadge}` : ""}
           </p>
         </div>
 

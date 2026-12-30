@@ -2,7 +2,7 @@
 //! Safe End Task / Open File Location, and One-Click Safe RAM Trim (`EmptyWorkingSet`).
 
 use crate::monitor::network::normalize_app_key;
-use crate::tools::denylist::is_protected_process;
+use crate::tools::denylist::{is_core_system_pid, is_protected_process, sanitize_user_path};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -106,7 +106,7 @@ pub fn collect_processes(
                 .map(|p| p.to_string_lossy().to_ascii_lowercase())
                 .unwrap_or_default();
 
-            let is_protected = is_protected_process(&name);
+            let is_protected = is_core_system_pid(pid_u32) || is_protected_process(&name);
             let group_type = classify_process_group(&name, &raw_exe_lower, is_protected);
             match group_type {
                 "APP" => app_count += 1,
@@ -278,8 +278,12 @@ pub fn group_heavy_processes(
 
 fn resolve_masked_path(path: &str) -> String {
     if path.contains("<USER>") {
-        if let Ok(profile) = std::env::var("USERPROFILE") {
-            let username = std::path::Path::new(&profile)
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .ok()
+            .or_else(|| dirs::home_dir().map(|p| p.to_string_lossy().into_owned()));
+        if let Some(home) = home {
+            let username = std::path::Path::new(&home)
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
@@ -289,6 +293,31 @@ fn resolve_masked_path(path: &str) -> String {
         }
     }
     path.to_string()
+}
+
+/// Returns the current process and all its ancestors, which must never be terminated/restarted.
+fn self_and_ancestor_pids(sys: &System) -> std::collections::HashSet<u32> {
+    let mut result = std::collections::HashSet::new();
+    let self_pid = std::process::id();
+    result.insert(self_pid);
+    let mut cursor = Some(Pid::from_u32(self_pid));
+    for _ in 0..64 {
+        let Some(pid) = cursor else {
+            break;
+        };
+        let Some(info) = sys.process(pid) else {
+            break;
+        };
+        let Some(parent) = info.parent() else {
+            break;
+        };
+        let parent_u32 = parent.as_u32();
+        if parent_u32 == 0 || !result.insert(parent_u32) {
+            break;
+        }
+        cursor = Some(parent);
+    }
+    result
 }
 
 fn build_plain_impact_label(
@@ -393,7 +422,11 @@ pub fn run_safe_ram_trim_impl() -> Result<RamTrimResult, String> {
 
 #[cfg(not(target_os = "windows"))]
 pub fn run_safe_ram_trim_impl() -> Result<RamTrimResult, String> {
-    Err("Safe RAM Trim is supported on Windows only.".to_string())
+    Err(crate::i18n::tr(
+        "Safe RAM Trim is not available on Linux yet; no safe unprivileged equivalent exists without kernel reclaim support.",
+        "Safe RAM Trim belum tersedia di Linux; belum ada padanan aman tanpa dukungan reclaim kernel.",
+    )
+    .to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -436,30 +469,54 @@ pub fn open_process_location_impl(pid: u32) -> Result<String, String> {
     })?;
     let path_str = exe_path.to_string_lossy().into_owned();
 
-    super::hidden_command("explorer.exe")
-        .arg(format!("/select,\"{path_str}\""))
-        .spawn()
-        .map_err(|e| format!("Failed to open Windows Explorer: {e}"))?;
+    #[cfg(target_os = "windows")]
+    {
+        super::hidden_command("explorer.exe")
+            .arg(format!("/select,\"{path_str}\""))
+            .spawn()
+            .map_err(|e| format!("Failed to open Windows Explorer: {e}"))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let parent_dir = std::path::Path::new(&path_str)
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from(&path_str));
+        std::process::Command::new("xdg-open")
+            .arg(&parent_dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open file manager with xdg-open: {e}"))?;
+    }
 
-    Ok(mask_user_path(&path_str))
+    Ok(sanitize_user_path(&path_str))
 }
 
 pub fn terminate_process_safe_impl(pid: u32, name: &str) -> Result<String, String> {
-    if pid <= 4 {
-        return Err("Denied: core Windows system PID (0 / 4) cannot be terminated.".to_string());
+    if is_core_system_pid(pid) {
+        return Err(if cfg!(target_os = "windows") {
+            "Denied: core Windows system PID (0 / 4) cannot be terminated.".to_string()
+        } else {
+            "Denied: core system PID cannot be terminated.".to_string()
+        });
     }
     if pid == std::process::id() {
         return Err("Denied: AegisPC cannot terminate its own process.".to_string());
     }
     if is_protected_process(name) {
         return Err(format!(
-            "Denied by Protected Denylist: '{name}' is a critical Windows process."
+            "Denied by Protected Denylist: '{name}' is a critical {} process.",
+            protected_os_label()
         ));
     }
 
     let mut sys = System::new().map_err(|e| format!("Failed to initialize sysinfo: {e}"))?;
     let target_pid = Pid::from_u32(pid);
     sys.refresh_processes(ProcessesToUpdate::Some(&[target_pid]), true);
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+
+    if self_and_ancestor_pids(&sys).contains(&pid) {
+        return Err("Denied: AegisPC cannot terminate its own process tree or parent shell.".to_string());
+    }
 
     let proc_info = sys
         .process(target_pid)
@@ -467,7 +524,8 @@ pub fn terminate_process_safe_impl(pid: u32, name: &str) -> Result<String, Strin
     let actual_name = proc_info.name().to_string_lossy().into_owned();
     if is_protected_process(&actual_name) {
         return Err(format!(
-            "Denied by Protected Denylist: '{actual_name}' is a critical Windows process."
+            "Denied by Protected Denylist: '{actual_name}' is a critical {} process.",
+            protected_os_label()
         ));
     }
 
@@ -477,8 +535,16 @@ pub fn terminate_process_safe_impl(pid: u32, name: &str) -> Result<String, Strin
         ))
     } else {
         Err(format!(
-            "Failed to terminate '{actual_name}' (PID {pid}). It may require Administrator privileges."
+            "Failed to terminate '{actual_name}' (PID {pid}). It may require elevated privileges."
         ))
+    }
+}
+
+fn protected_os_label() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Windows"
+    } else {
+        "system"
     }
 }
 
@@ -487,7 +553,7 @@ pub fn can_restart_process_name(name: &str) -> bool {
     if lower == "explorer.exe" {
         return true;
     }
-    if lower.is_empty() || lower == "aegis-pc.exe" {
+    if lower.is_empty() || lower == "aegis-pc.exe" || lower == "aegis-pc" {
         return false;
     }
     !is_protected_process(&lower)
@@ -497,13 +563,19 @@ pub fn can_restart_process_name(name: &str) -> bool {
 pub fn terminate_app_group_impl(process_name: &str, pids: Vec<u32>) -> Result<String, String> {
     if is_protected_process(process_name) {
         return Err(crate::i18n::tr_owned(
-            format!("Blocked by Protected Denylist: '{process_name}' is a critical Windows process."),
-            format!("Ditolak oleh Protected Denylist: '{process_name}' adalah Process vital Windows."),
+            format!(
+                "Blocked by Protected Denylist: '{process_name}' is a critical {} process.",
+                protected_os_label()
+            ),
+            format!(
+                "Ditolak oleh Protected Denylist: '{process_name}' adalah proses vital {}.",
+                if cfg!(target_os = "windows") { "Windows" } else { "sistem" }
+            ),
         ));
     }
-    let self_pid = std::process::id();
     let mut sys = System::new().map_err(|e| format!("sysinfo init error: {e}"))?;
     sys.refresh_processes(ProcessesToUpdate::All, true);
+    let protected_pids = self_and_ancestor_pids(&sys);
 
     let targets: Vec<Pid> = if !pids.is_empty() {
         pids.into_iter().map(Pid::from_u32).collect()
@@ -519,7 +591,7 @@ pub fn terminate_app_group_impl(process_name: &str, pids: Vec<u32>) -> Result<St
     let mut closed = 0usize;
     for target_pid in targets {
         let u = target_pid.as_u32();
-        if u <= 4 || u == self_pid {
+        if is_core_system_pid(u) || protected_pids.contains(&u) {
             continue;
         }
         if let Some(proc_info) = sys.process(target_pid) {
@@ -552,6 +624,7 @@ pub fn restart_process_safe_impl(pid: u32, name: &str) -> Result<String, String>
     let lower = name.trim().to_ascii_lowercase();
 
     // Special safe path: Windows Explorer shell restart
+    #[cfg(target_os = "windows")]
     if lower == "explorer.exe" {
         let _ = crate::monitor::hidden_command("taskkill")
             .args(["/F", "/IM", "explorer.exe"])
@@ -567,14 +640,26 @@ pub fn restart_process_safe_impl(pid: u32, name: &str) -> Result<String, String>
         .to_string());
     }
 
-    if pid <= 4 {
-        return Err(crate::i18n::tr(
-            "Core Windows system PID cannot be restarted.",
-            "PID inti Windows tidak dapat di-restart.",
-        )
-        .to_string());
+    if is_core_system_pid(pid) {
+        return Err(if cfg!(target_os = "windows") {
+            crate::i18n::tr(
+                "Core Windows system PID cannot be restarted.",
+                "PID inti Windows tidak dapat di-restart.",
+            )
+            .to_string()
+        } else {
+            crate::i18n::tr(
+                "Core system PID cannot be restarted.",
+                "PID inti sistem tidak dapat di-restart.",
+            )
+            .to_string()
+        });
     }
-    if pid == std::process::id() || lower == "aegis-pc.exe" {
+    if pid == std::process::id()
+        || lower == "aegis-pc.exe"
+        || lower == "aegis-pc"
+        || lower == "aegis-pc-agent"
+    {
         return Err(crate::i18n::tr(
             "Use AegisPC Settings or Tray menu to restart AegisPC.",
             "Gunakan Settings atau menu System Tray untuk me-restart AegisPC.",
@@ -590,6 +675,14 @@ pub fn restart_process_safe_impl(pid: u32, name: &str) -> Result<String, String>
 
     let mut sys = System::new().map_err(|e| format!("sysinfo init error: {e}"))?;
     sys.refresh_processes(ProcessesToUpdate::All, true);
+    let protected_pids = self_and_ancestor_pids(&sys);
+    if protected_pids.contains(&pid) {
+        return Err(crate::i18n::tr(
+            "AegisPC cannot restart its own process tree or parent shell.",
+            "AegisPC tidak dapat me-restart pohon prosesnya sendiri atau shell induknya.",
+        )
+        .to_string());
+    }
     let target_pid = Pid::from_u32(pid);
     let Some(proc_info) = sys.process(target_pid) else {
         return Err(crate::i18n::tr_owned(
@@ -613,15 +706,14 @@ pub fn restart_process_safe_impl(pid: u32, name: &str) -> Result<String, String>
         ));
     };
 
-    let self_pid = std::process::id();
     let lower_actual = actual_name.to_ascii_lowercase();
     let sibling_pids: Vec<Pid> = sys
         .processes()
         .iter()
         .filter(|(p, info)| {
             let u = p.as_u32();
-            u > 4
-                && u != self_pid
+            !is_core_system_pid(u)
+                && !protected_pids.contains(&u)
                 && info.name().to_string_lossy().to_ascii_lowercase() == lower_actual
         })
         .map(|(p, _)| *p)
@@ -645,14 +737,7 @@ pub fn restart_process_safe_impl(pid: u32, name: &str) -> Result<String, String>
 }
 
 fn mask_user_path(raw: &str) -> String {
-    let lower = raw.to_ascii_lowercase();
-    if let Some(idx) = lower.find("\\users\\") {
-        let after = &raw[idx + 7..];
-        if let Some(slash) = after.find('\\') {
-            return format!("{}\\Users\\<USER>{}", &raw[..idx], &after[slash..]);
-        }
-    }
-    raw.to_string()
+    sanitize_user_path(raw)
 }
 
 fn classify_process_group(name: &str, exe_lower: &str, is_protected: bool) -> &'static str {
@@ -674,11 +759,47 @@ fn classify_process_group(name: &str, exe_lower: &str, is_protected: bool) -> &'
         || lower == "sihost.exe"
         || lower == "fontdrvhost.exe"
         || exe_lower.starts_with("c:\\windows\\system32")
+        || exe_lower.starts_with("/usr/lib/systemd/")
+        || exe_lower.starts_with("/lib/systemd/")
+        || exe_lower.starts_with("/usr/libexec/")
+        || lower.starts_with("systemd-")
+        || lower.starts_with("kworker")
+        || lower.starts_with("ksoftirqd")
+        || lower.starts_with("migration/")
+        || lower.starts_with("rcu_")
+        || matches!(
+            lower.as_str(),
+            "xorg" | "xwayland" | "dbus-daemon" | "dbus-broker" | "polkitd"
+        )
     {
         return "WINDOWS";
     }
 
     const FOREGROUND_HINTS: &[&str] = &[
+        // Linux app/executable names (bare names without .exe)
+        "google-chrome",
+        "chromium",
+        "firefox",
+        "brave-browser",
+        "code",
+        "cursor",
+        "discord",
+        "spotify",
+        "slack",
+        "zoom",
+        "obs",
+        "blender",
+        "vlc",
+        "steam",
+        "gnome-terminal",
+        "konsole",
+        "alacritty",
+        "kitty",
+        "nautilus",
+        "dolphin",
+        "thunderbird",
+        "libreoffice",
+        "aegis-pc",
         "chrome.exe",
         "msedge.exe",
         "firefox.exe",
@@ -749,7 +870,26 @@ fn describe_process_plainly(name: &str, group_type: &str) -> (String, String) {
         "laragon.exe" => Some(("Laragon Control", "Local web server manager (Apache/Nginx/MySQL).")),
         "httpd.exe" | "nginx.exe" => Some(("Local Web Server", "Local HTTP server service.")),
         "mysqld.exe" => Some(("MySQL Database Server", "Local database server service.")),
-        "aegis-pc.exe" => Some(("AegisPC Agent", "Your autonomous system health monitoring agent.")),
+        "aegis-pc.exe" | "aegis-pc" => Some(("AegisPC Agent", "Your autonomous system health monitoring agent.")),
+        "systemd" => Some(("systemd", "Linux init and service manager (Protected).")),
+        "gnome-shell" => Some(("GNOME Shell", "GNOME desktop shell, window manager, and top bar (Protected).")),
+        "plasmashell" => Some(("KDE Plasma Shell", "KDE Plasma desktop shell and panels (Protected).")),
+        "kwin_wayland" | "kwin_x11" => Some(("KWin Compositor", "KDE window manager and compositor (Protected).")),
+        "xorg" | "xwayland" => Some(("X11 Display Server", "X11 display server/compatibility layer (Protected).")),
+        "dbus-daemon" | "dbus-broker" => Some(("D-Bus", "Desktop and system message bus (Protected).")),
+        "polkitd" => Some(("Polkit", "Desktop authorization policy service (Protected).")),
+        "pipewire" | "pipewire-pulse" | "pulseaudio" => Some(("Audio Server", "Linux audio and screen-capture media server (Protected).")),
+        "networkmanager" => Some(("NetworkManager", "Linux network connection manager (Protected).")),
+        "gnome-terminal" => Some(("GNOME Terminal", "GNOME desktop terminal emulator.")),
+        "konsole" => Some(("Konsole", "KDE terminal emulator.")),
+        "nautilus" => Some(("Files", "GNOME file manager.")),
+        "dolphin" => Some(("Dolphin", "KDE file manager.")),
+        "google-chrome" | "chromium" => Some(("Chromium Browser", "Web browser — each tab and extension can run in its own process.")),
+        "firefox" => Some(("Mozilla Firefox", "Independent web browser powered by Gecko.")),
+        "code" => Some(("Visual Studio Code", "Code editor and software development workspace.")),
+        "discord" => Some(("Discord", "Voice, text, and community collaboration app.")),
+        "spotify" => Some(("Spotify", "Music streaming player.")),
+        "steam" => Some(("Steam Client", "Game launcher and background helper.")),
         "explorer.exe" => Some(("Windows Explorer", "Windows Desktop, Taskbar, and File Explorer shell (Protected).")),
         "dwm.exe" => Some(("Desktop Window Manager", "Windows visual effects, animations, and glass transparency compositor.")),
         "svchost.exe" => Some(("Service Host (svchost)", "Official Windows host container for system services (Protected).")),
@@ -779,7 +919,10 @@ fn describe_process_plainly(name: &str, group_type: &str) -> (String, String) {
 
     let clean_base = name.trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
     let default_desc = match group_type {
-        "WINDOWS" => "Windows operating system component or service process.",
+        "WINDOWS" if cfg!(target_os = "windows") => {
+            "Windows operating system component or service process."
+        }
+        "WINDOWS" => "Operating system component or service process.",
         "APP" => "Active application launched by the user.",
         _ => "Background process from an installed app or driver.",
     };
@@ -839,6 +982,8 @@ mod tests {
         assert!(super::can_restart_process_name("chrome.exe"));
         assert!(!super::can_restart_process_name("csrss.exe"));
         assert!(!super::can_restart_process_name("aegis-pc.exe"));
+        assert!(!super::can_restart_process_name("aegis-pc"));
+        assert!(!super::can_restart_process_name("gnome-shell"));
     }
 
     #[test]

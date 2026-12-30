@@ -2,10 +2,13 @@ import { useState } from "react";
 import { Check, Lock, X } from "lucide-react";
 import { AegisLogo } from "./AegisLogo";
 import { useI18n } from "../i18n/I18nContext";
+import { isWindowsPlatform, supportsUacElevation } from "../services/platform";
+import type { PlatformInfo } from "../types/agent";
 
 interface OnboardingConsentModalProps {
   open: boolean;
   viewOnly?: boolean;
+  platform?: PlatformInfo;
   onAccept?: (opts: { defaultAdmin: boolean; autoStart: boolean }) => void;
   onClose?: () => void;
 }
@@ -13,10 +16,13 @@ interface OnboardingConsentModalProps {
 export function OnboardingConsentModal({
   open,
   viewOnly = false,
+  platform,
   onAccept,
   onClose,
 }: OnboardingConsentModalProps) {
   const { lang, setLang, t } = useI18n();
+  const windowsPlatform = platform ? isWindowsPlatform(platform) : true;
+  const canElevate = platform ? supportsUacElevation(platform) : false;
   const [tosChecked, setTosChecked] = useState(viewOnly);
   const [defaultAdmin, setDefaultAdmin] = useState(true);
   const [autoStart, setAutoStart] = useState(true);
@@ -150,18 +156,24 @@ export function OnboardingConsentModal({
               <span className="aegis-text-primary font-semibold">{t.onboarding.checkTos}</span>
             </label>
 
-            <label className="aegis-subtle-surface flex cursor-pointer items-start gap-2.5 rounded-2xl px-3.5 py-2.5">
-              <input
-                type="checkbox"
-                checked={defaultAdmin}
-                onChange={(e) => setDefaultAdmin(e.target.checked)}
-                className="mt-0.5 h-4 w-4 accent-[#141416]"
-              />
-              <div>
-                <p className="aegis-text-primary font-semibold">{t.onboarding.checkAdmin}</p>
-                <p className="aegis-text-muted text-[11px]">{t.onboarding.checkAdminHint}</p>
-              </div>
-            </label>
+            {canElevate ? (
+              <label className="aegis-subtle-surface flex cursor-pointer items-start gap-2.5 rounded-2xl px-3.5 py-2.5">
+                <input
+                  type="checkbox"
+                  checked={defaultAdmin}
+                  onChange={(e) => setDefaultAdmin(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-[#141416]"
+                />
+                <div>
+                  <p className="aegis-text-primary font-semibold">{t.onboarding.checkAdmin}</p>
+                  <p className="aegis-text-muted text-[11px]">{t.onboarding.checkAdminHint}</p>
+                </div>
+              </label>
+            ) : (
+              <p className="aegis-subtle-surface rounded-2xl px-3.5 py-2.5 text-[11px] leading-relaxed aegis-text-muted">
+                {t.platform.adminLinuxNote}
+              </p>
+            )}
 
             <label className="aegis-subtle-surface flex cursor-pointer items-start gap-2.5 rounded-2xl px-3.5 py-2.5">
               <input
@@ -171,8 +183,14 @@ export function OnboardingConsentModal({
                 className="mt-0.5 h-4 w-4 accent-[#141416]"
               />
               <div>
-                <p className="aegis-text-primary font-semibold">{t.onboarding.checkAutoStart}</p>
-                <p className="aegis-text-muted text-[11px]">{t.onboarding.checkAutoStartHint}</p>
+                <p className="aegis-text-primary font-semibold">
+                  {windowsPlatform ? t.onboarding.checkAutoStart : t.platform.autoStartTitle}
+                </p>
+                <p className="aegis-text-muted text-[11px]">
+                  {windowsPlatform
+                    ? t.onboarding.checkAutoStartHint
+                    : t.platform.autoStartLinuxHint}
+                </p>
               </div>
             </label>
           </div>
@@ -191,7 +209,7 @@ export function OnboardingConsentModal({
             <button
               type="button"
               disabled={!tosChecked}
-              onClick={() => onAccept?.({ defaultAdmin, autoStart })}
+              onClick={() => onAccept?.({ defaultAdmin: canElevate && defaultAdmin, autoStart })}
               className="w-full rounded-full bg-[#141416] px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {t.onboarding.agreeContinue}

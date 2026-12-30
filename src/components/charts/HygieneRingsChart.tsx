@@ -1,3 +1,5 @@
+import { useI18n } from "../../i18n/I18nContext";
+
 interface HygieneRingsChartProps {
   startupScore: number;
   cacheScore: number;
@@ -9,10 +11,11 @@ export function HygieneRingsChart({
   cacheScore,
   healthScore,
 }: HygieneRingsChartProps) {
+  const { t } = useI18n();
   const rings = [
-    { label: "Startup", score: startupScore, radius: 44, stroke: "var(--chart-stroke)" },
-    { label: "Cache", score: cacheScore, radius: 33, stroke: "var(--chart-secondary)" },
-    { label: "Health", score: healthScore, radius: 22, stroke: "#94A3B8" },
+    { label: t.dashboard.hygieneStartup, score: startupScore, radius: 44, stroke: "var(--chart-stroke)" },
+    { label: t.dashboard.hygieneCache, score: cacheScore, radius: 33, stroke: "var(--chart-secondary)" },
+    { label: t.dashboard.hygieneHealth, score: healthScore, radius: 22, stroke: "#94A3B8" },
   ];
 
   const overall = Math.round((startupScore + cacheScore + healthScore) / 3);
@@ -23,7 +26,7 @@ export function HygieneRingsChart({
         <svg
           viewBox="0 0 112 112"
           className="h-full w-full -rotate-90"
-          aria-label="System hygiene radial rings"
+          aria-label={t.dashboard.hygieneRingsAria}
         >
           {rings.map((ring) => {
             const circumference = 2 * Math.PI * ring.radius;

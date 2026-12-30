@@ -1,7 +1,7 @@
-//! Protected Windows System Process Denylist & Privacy Path Sanitizer.
-//! - Prevents any mutating action from targeting critical OS processes.
-//! - Masks Windows usernames in paths (`C:\Users\Budi\...` -> `C:\Users\<USER>\...`)
-//!   before storing logs or displaying/sending diagnostics.
+//! Protected OS process denylist and privacy path sanitizer.
+//! - Prevents mutating actions from targeting critical Windows or Linux processes.
+//! - Masks Windows usernames (`C:\Users\Budi\...` -> `C:\Users\<USER>\...`) and POSIX
+//!   home/user-runtime paths (`/home/budi/...`, `/root/...`, `/run/user/1000/...`).
 
 pub const PROTECTED_WINDOWS_PROCESSES: &[&str] = &[
     "system",
@@ -15,16 +15,191 @@ pub const PROTECTED_WINDOWS_PROCESSES: &[&str] = &[
     "explorer.exe",
 ];
 
+/// Critical Linux names (sysinfo may report either short `comm` or executable basename).
+pub const PROTECTED_LINUX_PROCESSES: &[&str] = &[
+    "systemd",
+    "init",
+    "kthreadd",
+    "systemd-journald",
+    "systemd-logind",
+    "systemd-udevd",
+    "systemd-user-sessions",
+    "dbus-daemon",
+    "dbus-broker",
+    "polkitd",
+    "auditd",
+    "sshd",
+    "networkmanager",
+    "xorg",
+    "xwayland",
+    "gnome-shell",
+    "gnome-session",
+    "gnome-session-binary",
+    "plasmashell",
+    "ksmserver",
+    "kwin_wayland",
+    "kwin_x11",
+    "xfce4-session",
+    "sway",
+    "hyprland",
+    "pipewire",
+    "pipewire-pulse",
+    "pulseaudio",
+    "wireplumber",
+    "systemd --user",
+    "aegis-pc",
+];
+
 pub fn is_protected_process(process_name: &str) -> bool {
     let normalized = process_name.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return false;
+    }
     PROTECTED_WINDOWS_PROCESSES
         .iter()
+        .chain(PROTECTED_LINUX_PROCESSES.iter())
         .any(|&entry| entry == normalized)
 }
 
-/// Masks Windows user profile folder names in any path or log string:
-/// e.g. `C:\Users\Budi\AppData\Local\...` -> `C:\Users\<USER>\AppData\Local\...`
-/// Preserves already-masked `<USER>` and built-in shared folders (`Public`, `Default`).
+/// Core kernel/init PIDs differ by platform.
+pub fn is_core_system_pid(pid: u32) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        pid <= 4
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // PID 1 is init/systemd, PID 2 is kthreadd (kernel threads).
+        pid <= 2
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        pid <= 1
+    }
+}
+
+fn should_mask_segment(segment: &str) -> bool {
+    !segment.is_empty() && segment != "<USER>" && segment != "<UID>"
+}
+
+fn sanitize_posix_paths(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+
+    while i < len {
+        // `/home/<user>/...` and `/var/home/<user>/...`
+        let home_prefix = if input[i..].starts_with("/var/home/") {
+            Some(10usize)
+        } else if input[i..].starts_with("/home/") {
+            Some(6usize)
+        } else {
+            None
+        };
+        if let Some(prefix_len) = home_prefix {
+            let prefix_end = i + prefix_len;
+            if prefix_end >= len || !bytes[prefix_end].is_ascii_alphabetic() && bytes[prefix_end] != b'~' && bytes[prefix_end] != b'.' {
+                // Trailing `/home/` with no name: keep as-is.
+                out.push_str(&input[i..prefix_end]);
+                i = prefix_end;
+                continue;
+            }
+            out.push_str(&input[i..prefix_end]);
+            let mut j = prefix_end;
+            while j < len {
+                let b = bytes[j];
+                if b == b'/'
+                    || b == b'\\'
+                    || b == b'"'
+                    || b == b'\''
+                    || b == b'\r'
+                    || b == b'\n'
+                    || b == b'\t'
+                    || b == b','
+                    || b == b';'
+                    || b == b')'
+                    || b == b']'
+                    || b == b' '
+                {
+                    break;
+                }
+                j += 1;
+            }
+            let segment = &input[prefix_end..j];
+            if should_mask_segment(segment) {
+                out.push_str("<USER>");
+            } else {
+                out.push_str(segment);
+            }
+            i = j;
+            continue;
+        }
+
+        // `/run/user/<uid>/...`
+        if input[i..].starts_with("/run/user/") {
+            let prefix_end = i + 10;
+            out.push_str(&input[i..prefix_end]);
+            let mut j = prefix_end;
+            while j < len {
+                let b = bytes[j];
+                if b == b'/'
+                    || b == b'\\'
+                    || b == b'"'
+                    || b == b'\''
+                    || b == b'\r'
+                    || b == b'\n'
+                    || b == b'\t'
+                    || b == b','
+                    || b == b';'
+                    || b == b')'
+                    || b == b']'
+                    || b == b' '
+                {
+                    break;
+                }
+                j += 1;
+            }
+            let segment = &input[prefix_end..j];
+            if segment.chars().all(|c| c.is_ascii_digit()) && !segment.is_empty() {
+                out.push_str("<UID>");
+            } else if should_mask_segment(segment) && segment != "<UID>" {
+                out.push_str("<UID>");
+            } else {
+                out.push_str(segment);
+            }
+            i = j;
+            continue;
+        }
+
+        // `/root` or `/root/...`
+        if input[i..].starts_with("/root") {
+            let after_idx = i + 5;
+            let next = bytes.get(after_idx).copied();
+            let boundary_ok = match next {
+                None => true,
+                Some(b) => !(b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.'),
+            };
+            if boundary_ok {
+                out.push_str("/<USER>");
+                i = after_idx;
+                continue;
+            }
+        }
+
+        if let Some(ch) = input[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    out
+}
+
+/// Masks user profile folder names in any Windows or POSIX path/log string.
+/// Preserves already-masked placeholders and Windows shared folders (`Public`, `Default`).
 pub fn sanitize_user_path(input: &str) -> String {
     let bytes = input.as_bytes();
     let len = bytes.len();
@@ -91,12 +266,12 @@ pub fn sanitize_user_path(input: &str) -> String {
         }
     }
 
-    out
+    sanitize_posix_paths(&out)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_protected_process, sanitize_user_path};
+    use super::{is_core_system_pid, is_protected_process, sanitize_user_path};
 
     #[test]
     fn protects_critical_windows_processes_case_insensitively() {
@@ -104,6 +279,23 @@ mod tests {
         assert!(is_protected_process(" svchost.exe "));
         assert!(is_protected_process("csrss.exe"));
         assert!(!is_protected_process("spotify.exe"));
+    }
+
+    #[test]
+    fn protects_critical_linux_processes_case_insensitively() {
+        assert!(is_protected_process("systemd"));
+        assert!(is_protected_process("gnome-shell"));
+        assert!(is_protected_process("kwin_wayland"));
+        assert!(is_protected_process("dbus-daemon"));
+        assert!(!is_protected_process("cargo"));
+    }
+
+    #[test]
+    fn core_pid_threshold_matches_platform() {
+        assert!(is_core_system_pid(1));
+        #[cfg(target_os = "linux")]
+        assert!(is_core_system_pid(2));
+        assert!(!is_core_system_pid(4242));
     }
 
     #[test]
@@ -124,5 +316,23 @@ mod tests {
             sanitize_user_path(r"C:\Users\<USER>\AppData\Local\Cache"),
             r"C:\Users\<USER>\AppData\Local\Cache"
         );
+    }
+
+    #[test]
+    fn sanitizes_posix_user_paths() {
+        assert_eq!(
+            sanitize_user_path("/home/budi/.config/AegisPC/preferences.json"),
+            "/home/<USER>/.config/AegisPC/preferences.json"
+        );
+        assert_eq!(sanitize_user_path("/root/.ssh/id_rsa"), "/<USER>/.ssh/id_rsa");
+        assert_eq!(
+            sanitize_user_path("/run/user/1000/bus"),
+            "/run/user/<UID>/bus"
+        );
+        assert_eq!(
+            sanitize_user_path("open /var/home/alice/Notes, line 2"),
+            "open /var/home/<USER>/Notes, line 2"
+        );
+        assert_eq!(sanitize_user_path("/home/<USER>/file"), "/home/<USER>/file");
     }
 }

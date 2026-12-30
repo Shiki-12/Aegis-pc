@@ -7,6 +7,7 @@ import {
   Film,
   X,
 } from "lucide-react";
+import { formatMessage } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nContext";
 import type { ChatAttachmentMeta, ChatMessage } from "../../types/agent";
 import { formatDuration, formatFileSize } from "../../utils/chatAttachments";
@@ -78,12 +79,23 @@ function AttachmentVideoItem({
             <button
               key={`${att.id}-f-${idx}`}
               type="button"
-              onClick={() => onOpenLightbox(frame, `${att.fileName} (#${idx + 1})`)}
+              onClick={() =>
+                onOpenLightbox(
+                  frame,
+                  formatMessage(t.chat.frameCaption, {
+                    name: att.fileName,
+                    index: idx + 1,
+                  }),
+                )
+              }
               className="overflow-hidden rounded-lg border border-white/15 transition hover:opacity-90"
             >
               <img
                 src={frame}
-                alt={`${att.fileName} frame ${idx + 1}`}
+                alt={formatMessage(t.chat.frameAlt, {
+                  name: att.fileName,
+                  index: idx + 1,
+                })}
                 className="h-14 w-full object-cover"
               />
             </button>

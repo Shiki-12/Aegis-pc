@@ -25,6 +25,7 @@ import type {
   ActiveView,
   DetailsSubTab,
   GlassTheme,
+  PlatformInfo,
   SimulationScenarioId,
   WindowMaterial,
 } from "../types/agent";
@@ -41,6 +42,7 @@ interface CommandItem {
 interface CommandPaletteProps {
   open: boolean;
   glassTheme: GlassTheme;
+  platform: PlatformInfo;
   onClose: () => void;
   onNavigate: (view: ActiveView) => void;
   onOpenDetailsSubTab?: (subTab: DetailsSubTab) => void;
@@ -55,6 +57,7 @@ interface CommandPaletteProps {
 export function CommandPalette({
   open,
   glassTheme,
+  platform,
   onClose,
   onNavigate,
   onOpenDetailsSubTab,
@@ -66,6 +69,7 @@ export function CommandPalette({
   onChangeMaterial,
 }: CommandPaletteProps) {
   const { t } = useI18n();
+  const capabilities = platform.capabilities;
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -80,14 +84,18 @@ export function CommandPalette({
         icon: Play,
         action: onRunDeepAudit,
       },
-      {
-        id: "focus-boost",
-        label: t.commandPalette.focusBoost,
-        section: t.commandPalette.secQuick,
-        keywords: "focus boost ram trim free memory ctrl shift b",
-        icon: Zap,
-        action: () => onRunFocusBoost?.(),
-      },
+      ...(capabilities.ramTrim
+        ? [
+            {
+              id: "focus-boost",
+              label: t.commandPalette.focusBoost,
+              section: t.commandPalette.secQuick,
+              keywords: "focus boost ram trim free memory ctrl shift b",
+              icon: Zap,
+              action: () => onRunFocusBoost?.(),
+            },
+          ]
+        : []),
       {
         id: "toggle-pill",
         label: t.commandPalette.togglePill,
@@ -243,14 +251,18 @@ export function CommandPalette({
         icon: Layers,
         action: () => onChangeMaterial("acrylic"),
       },
-      {
-        id: "mat-mica",
-        label: t.commandPalette.matMica,
-        section: t.commandPalette.secAppearance,
-        keywords: "mica blur material glass",
-        icon: Layers,
-        action: () => onChangeMaterial("mica"),
-      },
+      ...(capabilities.nativeMica
+        ? [
+            {
+              id: "mat-mica",
+              label: t.commandPalette.matMica,
+              section: t.commandPalette.secAppearance,
+              keywords: "mica blur material glass",
+              icon: Layers,
+              action: () => onChangeMaterial("mica"),
+            },
+          ]
+        : []),
       {
         id: "mat-solid",
         label: t.commandPalette.matSolid,
@@ -261,6 +273,8 @@ export function CommandPalette({
       },
     ],
     [
+      capabilities.nativeMica,
+      capabilities.ramTrim,
       glassTheme,
       onChangeMaterial,
       onNavigate,

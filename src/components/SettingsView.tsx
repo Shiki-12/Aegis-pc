@@ -25,8 +25,10 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { AegisLogo } from "./AegisLogo";
 import { AiProviderCard } from "./AiProviderCard";
+import { formatMessage } from "../i18n/format";
 import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
+import { isWindowsPlatform, supportsUacElevation } from "../services/platform";
 import type {
   AppearanceSettings,
   AppUpdateCheckResult,
@@ -39,6 +41,7 @@ import type {
   PillAnchor,
   PillConfig,
   PillMetricSlot,
+  PlatformInfo,
   PrivilegeStatus,
   SensorSourceDiagnostic,
   SimulationScenarioId,
@@ -47,6 +50,7 @@ import type {
 } from "../types/agent";
 
 interface SettingsViewProps {
+  platform: PlatformInfo;
   appearance: AppearanceSettings;
   daemonSettings: DaemonSettings;
   privilege: PrivilegeStatus;
@@ -74,24 +78,8 @@ interface SettingsViewProps {
   onToggleOffline: (offline: boolean) => void;
 }
 
-const CONTRAST_OPTIONS: Array<{ id: SurfaceContrast; label: string }> = [
-  { id: "soft", label: "Soft" },
-  { id: "balanced", label: "Balanced" },
-  { id: "high", label: "High" },
-];
-
-const THEME_OPTIONS: Array<{ id: GlassTheme; label: string; icon: typeof Sun }> = [
-  { id: "light", label: "Light Frost", icon: Sun },
-  { id: "dark", label: "Dark Smoked", icon: Moon },
-];
-
-const SCENARIOS: Array<{ id: SimulationScenarioId; label: string }> = [
-  { id: "app_crash_0xc0000005", label: "App Crash 0xc0000005" },
-  { id: "ram_bottleneck_bloat", label: "RAM Bottleneck 89%" },
-  { id: "outdated_driver_winget", label: "Driver & Winget" },
-];
-
 export function SettingsView({
+  platform,
   appearance,
   daemonSettings,
   privilege,
@@ -119,6 +107,9 @@ export function SettingsView({
   onToggleOffline,
 }: SettingsViewProps) {
   const { lang, setLang, t } = useI18n();
+  const capabilities = platform.capabilities;
+  const windowsPlatform = isWindowsPlatform(platform);
+  const canElevate = supportsUacElevation(platform);
   const [sensorDiagOpen, setSensorDiagOpen] = useState(false);
   const [sensorDiags, setSensorDiags] = useState<SensorSourceDiagnostic[]>([]);
   const [perfDiagOpen, setPerfDiagOpen] = useState(false);
@@ -293,15 +284,31 @@ export function SettingsView({
   ];
 
   const materialOptions: Array<{ id: WindowMaterial; label: string; desc: string }> = [
-    { id: "acrylic", label: "Acrylic", desc: "Apple Deep Frost" },
+    { id: "acrylic", label: t.settings.acrylic, desc: t.settings.acrylicDesc },
     {
       id: "mica",
-      label: "Mica / Soft Blur",
-      desc: privilege.supportsNativeMica
-        ? t.settings.mica
-        : t.settings.micaWin10Hint,
+      label: t.settings.mica,
+      desc: capabilities.nativeMica
+        ? t.settings.micaNativeDesc
+        : windowsPlatform
+          ? t.settings.micaWin10Hint
+          : t.platform.micaUnsupported,
     },
-    { id: "solid", label: "Solid", desc: "Opaque Minimal" },
+    { id: "solid", label: t.settings.solid, desc: t.settings.solidDesc },
+  ];
+  const themeOptions: Array<{ id: GlassTheme; label: string; icon: typeof Sun }> = [
+    { id: "light", label: t.settings.lightFrost, icon: Sun },
+    { id: "dark", label: t.settings.darkSmoked, icon: Moon },
+  ];
+  const contrastOptions: Array<{ id: SurfaceContrast; label: string }> = [
+    { id: "soft", label: t.settings.soft },
+    { id: "balanced", label: t.settings.balanced },
+    { id: "high", label: t.settings.high },
+  ];
+  const scenarioOptions: Array<{ id: SimulationScenarioId; label: string }> = [
+    { id: "app_crash_0xc0000005", label: t.sim.crashLabel },
+    { id: "ram_bottleneck_bloat", label: t.sim.ramLabel },
+    { id: "outdated_driver_winget", label: t.sim.driverLabel },
   ];
 
   return (
@@ -355,12 +362,12 @@ export function SettingsView({
           <div className="flex items-center gap-2.5">
             <Layers className="aegis-text-primary h-4 w-4" />
             <h3 className="aegis-text-primary text-sm font-semibold">
-              Appearance &amp; Glassmorphism
+              {t.settings.appearanceTitle}
             </h3>
           </div>
 
           <div className="aegis-subtle-surface inline-flex rounded-full p-1">
-            {THEME_OPTIONS.map((opt) => {
+            {themeOptions.map((opt) => {
               const Icon = opt.icon;
               const active = appearance.glassTheme === opt.id;
               return (
@@ -392,14 +399,21 @@ export function SettingsView({
         >
           <div className="aegis-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-2.5">
             <div>
-              <p className="aegis-text-primary text-xs font-semibold">Live Glass Preview</p>
+              <p className="aegis-text-primary text-xs font-semibold">
+                {t.settings.liveGlassPreview}
+              </p>
               <p className="aegis-text-muted text-[11px]">
-                Material: {appearance.material} · Opacity {appearance.opacity}% · Contrast{" "}
-                {appearance.contrast}
+                {formatMessage(t.settings.materialSummary, {
+                  material: appearance.material,
+                  opacity: appearance.opacity,
+                  contrast: appearance.contrast,
+                })}
               </p>
             </div>
             <span className="rounded-full bg-[#141416] px-3 py-1 text-[10px] font-semibold text-white tabular-nums">
-              {appearance.glassTheme === "dark" ? "Dark Glass" : "Light Frost"}
+              {appearance.glassTheme === "dark"
+                ? t.settings.darkSmoked
+                : t.settings.lightFrost}
             </span>
           </div>
         </div>
@@ -430,7 +444,7 @@ export function SettingsView({
         <div className="grid gap-4 pt-1 sm:grid-cols-2">
           <div className="aegis-subtle-surface rounded-2xl p-3.5">
             <div className="mb-2 flex items-center justify-between text-xs">
-              <span className="aegis-text-primary font-medium">Glass Opacity</span>
+              <span className="aegis-text-primary font-medium">{t.settings.glassOpacity}</span>
               <span className="aegis-text-primary font-semibold tabular-nums">
                 {appearance.opacity}%
               </span>
@@ -442,18 +456,20 @@ export function SettingsView({
               value={appearance.opacity}
               onChange={(e) => onChangeAppearance({ opacity: Number(e.target.value) })}
               className="h-1.5 w-full cursor-pointer accent-[#141416]"
-              aria-label="Glass Opacity"
+              aria-label={t.settings.glassOpacity}
             />
             <div className="aegis-text-muted mt-1 flex justify-between text-[10px] tabular-nums">
-              <span>15% Bening</span>
-              <span>95% Pekat</span>
+              <span>{t.settings.opacityMinLabel}</span>
+              <span>{t.settings.opacityMaxLabel}</span>
             </div>
           </div>
 
           <div className="aegis-subtle-surface rounded-2xl p-3.5">
-            <p className="aegis-text-primary mb-2 text-xs font-medium">Surface Contrast</p>
+            <p className="aegis-text-primary mb-2 text-xs font-medium">
+              {t.settings.surfaceContrast}
+            </p>
             <div className="grid grid-cols-3 gap-1 rounded-xl bg-zinc-500/10 p-1">
-              {CONTRAST_OPTIONS.map((opt) => {
+              {contrastOptions.map((opt) => {
                 const active = appearance.contrast === opt.id;
                 return (
                   <button
@@ -642,7 +658,7 @@ export function SettingsView({
             )}
             <div>
               <h3 className="aegis-text-primary text-sm font-semibold">
-                System Access &amp; Startup
+                {t.platform.adminSectionTitle}
               </h3>
               <p className="aegis-text-muted text-[11px]">
                 {privilege.osVersion} · {privilege.computerNameMasked}
@@ -664,17 +680,17 @@ export function SettingsView({
         <div className="aegis-subtle-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
           <p className="aegis-text-secondary max-w-md text-xs leading-relaxed">
             {privilege.isAdmin
-              ? lang === "en"
-                ? "Full access enabled: ACPI/SMART thermal sensors, exact EStats Mbps, HKLM Startup, and Windows System Restore Points."
-                : "Akses penuh aktif: sensor ACPI/SMART, Mbps presisi EStats, HKLM Startup, dan Restore Point."
-              : standardFallbackActive
-                ? t.settings.fallbackNote
-                : lang === "en"
-                  ? "Standard Mode supports lightweight monitoring and safe cache cleanup. Enable Administrator Mode for full sensors and EStats."
-                  : "Standard Mode cukup untuk pemantauan ringan & Cache aman. Aktifkan mode Administrator untuk sensor & EStats penuh."}
+              ? windowsPlatform
+                ? t.platform.adminWindowsNote
+                : t.platform.adminLinuxNote
+              : !windowsPlatform
+                ? t.platform.adminLinuxNote
+                : standardFallbackActive
+                  ? t.settings.fallbackNote
+                  : t.platform.adminStandardNote}
           </p>
 
-          {!privilege.isAdmin && (
+          {!privilege.isAdmin && canElevate && (
             <button
               type="button"
               onClick={onRestartAsAdmin}
@@ -689,16 +705,18 @@ export function SettingsView({
           <div className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
             <div>
               <p className="aegis-text-primary text-xs font-semibold">
-                {t.settings.autoStartTitle}
+                {windowsPlatform ? t.settings.autoStartTitle : t.platform.autoStartTitle}
               </p>
-              <p className="aegis-text-muted text-[11px]">{t.settings.autoStartSub}</p>
+              <p className="aegis-text-muted text-[11px]">
+                {windowsPlatform ? t.settings.autoStartSub : t.platform.autoStartLinuxHint}
+              </p>
             </div>
             <button
               type="button"
               onClick={() =>
                 onChangeAutostart(
                   !autostart.enabled,
-                  privilege.isAdmin ? true : autostart.runAsAdmin,
+                  windowsPlatform ? (privilege.isAdmin ? true : autostart.runAsAdmin) : false,
                   autostart.startMinimized,
                 )
               }
@@ -712,39 +730,43 @@ export function SettingsView({
             </button>
           </div>
 
-          <div className="aegis-subtle-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
-            <div>
-              <p className="aegis-text-primary text-xs font-semibold">
-                {t.settings.autoStartAdminBtn}
-              </p>
-              <p className="aegis-text-muted text-[11px]">
-                Windows Task Scheduler (<code>AegisPC_AutoStart</code>).
-              </p>
+          {capabilities.taskManagerStartup && (
+            <div className="aegis-subtle-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
+              <div>
+                <p className="aegis-text-primary text-xs font-semibold">
+                  {t.settings.autoStartAdminBtn}
+                </p>
+                <p className="aegis-text-muted text-[11px]">
+                  {t.settings.autoStartTaskSchedulerNote}
+                </p>
+              </div>
+              {privilege.isAdmin ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeAutostart(true, !autostart.runAsAdmin, autostart.startMinimized)
+                  }
+                  className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-semibold transition ${
+                    autostart.enabled && autostart.runAsAdmin
+                      ? "bg-[#141416] text-white"
+                      : "aegis-subtle-surface aegis-text-secondary"
+                  }`}
+                >
+                  {autostart.enabled && autostart.runAsAdmin
+                    ? t.settings.onLabel
+                    : t.common.enabled}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onElevateAndEnableAdminAutostart}
+                  className="shrink-0 rounded-full bg-[#141416] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-zinc-800"
+                >
+                  {t.settings.autoStartAdminBtn}
+                </button>
+              )}
             </div>
-            {privilege.isAdmin ? (
-              <button
-                type="button"
-                onClick={() =>
-                  onChangeAutostart(true, !autostart.runAsAdmin, autostart.startMinimized)
-                }
-                className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-semibold transition ${
-                  autostart.enabled && autostart.runAsAdmin
-                    ? "bg-[#141416] text-white"
-                    : "aegis-subtle-surface aegis-text-secondary"
-                }`}
-              >
-                {autostart.enabled && autostart.runAsAdmin ? t.settings.onLabel : t.common.enabled}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={onElevateAndEnableAdminAutostart}
-                className="shrink-0 rounded-full bg-[#141416] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-zinc-800"
-              >
-                {t.settings.autoStartAdminBtn}
-              </button>
-            )}
-          </div>
+          )}
 
           <div className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
             <div>
@@ -844,29 +866,33 @@ export function SettingsView({
             <div className="space-y-2">
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 <div className="aegis-subtle-surface rounded-xl px-3 py-2 text-[11px]">
-                  <p className="aegis-text-muted text-[10px]">Rust Core</p>
+                  <p className="aegis-text-muted text-[10px]">{t.settings.perfRustCore}</p>
                   <p className="aegis-text-primary font-bold tabular-nums">
                     {perfDiag.aegisRssMb} MB
                   </p>
                 </div>
                 <div className="aegis-subtle-surface rounded-xl px-3 py-2 text-[11px]">
                   <p className="aegis-text-muted text-[10px]">
-                    WebView2 ({perfDiag.webview2ProcessCount})
+                    {formatMessage(t.settings.perfWebView, {
+                      count: perfDiag.webview2ProcessCount,
+                    })}
                   </p>
                   <p className="aegis-text-primary font-bold tabular-nums">
                     {perfDiag.webview2RssMb} MB
                   </p>
                 </div>
                 <div className="aegis-subtle-surface rounded-xl px-3 py-2 text-[11px]">
-                  <p className="aegis-text-muted text-[10px]">Total RSS</p>
+                  <p className="aegis-text-muted text-[10px]">{t.settings.perfTotalRss}</p>
                   <p className="aegis-text-primary font-bold tabular-nums">
                     {perfDiag.totalRssMb} MB
                   </p>
                 </div>
                 <div className="aegis-subtle-surface rounded-xl px-3 py-2 text-[11px]">
-                  <p className="aegis-text-muted text-[10px]">Icon Cache</p>
+                  <p className="aegis-text-muted text-[10px]">{t.settings.perfIconCache}</p>
                   <p className="aegis-text-primary font-bold tabular-nums">
-                    {perfDiag.iconCacheEntries} item
+                    {formatMessage(t.settings.perfIconCacheItems, {
+                      count: perfDiag.iconCacheEntries,
+                    })}
                   </p>
                 </div>
               </div>
@@ -895,22 +921,28 @@ export function SettingsView({
           <div className="aegis-subtle-surface rounded-2xl px-4 py-3 text-xs">
             <p className="aegis-text-primary inline-flex items-center gap-1.5 font-semibold">
               <Keyboard className="h-3.5 w-3.5" />
-              Global Keyboard Shortcuts
+              {t.platform.globalShortcutsTitle}
             </p>
-            <div className="mt-2 space-y-1 text-[11px] aegis-text-secondary">
-              <div className="flex justify-between">
-                <span>Toggle AegisPC</span>
-                <kbd className="font-mono font-semibold">Ctrl+Shift+A</kbd>
+            {capabilities.globalHotkeys ? (
+              <div className="mt-2 space-y-1 text-[11px] aegis-text-secondary">
+                <div className="flex justify-between">
+                  <span>{t.settings.hotkeyToggleMain}</span>
+                  <kbd className="font-mono font-semibold">Ctrl+Shift+A</kbd>
+                </div>
+                <div className="flex justify-between">
+                  <span>{t.settings.hotkeyTogglePill}</span>
+                  <kbd className="font-mono font-semibold">Ctrl+Shift+P</kbd>
+                </div>
+                <div className="flex justify-between">
+                  <span>{t.settings.hotkeyFocusBoost}</span>
+                  <kbd className="font-mono font-semibold">Ctrl+Shift+B</kbd>
+                </div>
               </div>
-              <div className="flex justify-between">
-                <span>Toggle Floating Pill</span>
-                <kbd className="font-mono font-semibold">Ctrl+Shift+P</kbd>
-              </div>
-              <div className="flex justify-between">
-                <span>Instant Focus Boost</span>
-                <kbd className="font-mono font-semibold">Ctrl+Shift+B</kbd>
-              </div>
-            </div>
+            ) : (
+              <p className="mt-2 text-[11px] aegis-text-muted">
+                {t.platform.globalShortcutsUnavailable}
+              </p>
+            )}
           </div>
 
           <button
@@ -932,14 +964,14 @@ export function SettingsView({
         <div className="flex items-center gap-2.5">
           <SlidersHorizontal className="aegis-text-primary h-4 w-4" />
           <h3 className="aegis-text-primary text-sm font-semibold">
-            Daemon &amp; Proactive Thresholds
+            {t.settings.daemonTitle}
           </h3>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-3">
           <div className="aegis-subtle-surface rounded-2xl p-3.5">
             <div className="mb-2 flex items-center justify-between text-xs">
-              <span className="aegis-text-secondary font-medium">RAM Alert</span>
+              <span className="aegis-text-secondary font-medium">{t.settings.ramThreshold}</span>
               <span className="aegis-text-primary font-semibold tabular-nums">
                 {daemonSettings.ramThresholdPercent}%
               </span>
@@ -953,13 +985,13 @@ export function SettingsView({
                 onChangeDaemonSettings({ ramThresholdPercent: Number(e.target.value) })
               }
               className="h-1.5 w-full cursor-pointer accent-[#141416]"
-              aria-label="RAM Alert Threshold"
+              aria-label={t.settings.ramThreshold}
             />
           </div>
 
           <div className="aegis-subtle-surface rounded-2xl p-3.5">
             <div className="mb-2 flex items-center justify-between text-xs">
-              <span className="aegis-text-secondary font-medium">Disk C: Low</span>
+              <span className="aegis-text-secondary font-medium">{t.platform.diskLowLabel}</span>
               <span className="aegis-text-primary font-semibold tabular-nums">
                 {daemonSettings.diskThresholdGb} GB
               </span>
@@ -973,12 +1005,14 @@ export function SettingsView({
                 onChangeDaemonSettings({ diskThresholdGb: Number(e.target.value) })
               }
               className="h-1.5 w-full cursor-pointer accent-[#141416]"
-              aria-label="Disk Low Threshold"
+              aria-label={t.settings.diskThreshold}
             />
           </div>
 
           <div className="aegis-subtle-surface rounded-2xl p-3.5">
-            <p className="aegis-text-secondary mb-2 text-xs font-medium">Polling Interval</p>
+            <p className="aegis-text-secondary mb-2 text-xs font-medium">
+              {t.settings.pollInterval}
+            </p>
             <div className="grid grid-cols-2 gap-1 rounded-xl bg-zinc-500/10 p-1">
               {([2, 5] as const).map((sec) => (
                 <button
@@ -1008,7 +1042,7 @@ export function SettingsView({
             <FlaskConical className="aegis-text-primary h-4 w-4" />
             <div>
               <h3 className="aegis-text-primary text-sm font-semibold">
-                Demo &amp; Testing (Judge Simulation Mode)
+                {t.settings.demoTitle}
               </h3>
               <p className="aegis-text-muted text-[11px]">
                 {t.settings.demoSub}
@@ -1025,12 +1059,12 @@ export function SettingsView({
                 : "aegis-subtle-surface aegis-text-primary"
             }`}
           >
-            {simulationMode ? "Simulation ON" : "Real Telemetry"}
+            {simulationMode ? t.settings.simOn : t.settings.realTelemetry}
           </button>
         </div>
 
         <div className="flex flex-wrap gap-2">
-          {SCENARIOS.map((sc) => (
+          {scenarioOptions.map((sc) => (
             <button
               key={sc.id}
               type="button"
@@ -1045,7 +1079,7 @@ export function SettingsView({
         <div className="aegis-subtle-surface flex items-center justify-between rounded-2xl px-4 py-2.5">
           <div className="aegis-text-primary flex items-center gap-2 text-xs font-medium">
             <WifiOff className="aegis-text-muted h-3.5 w-3.5" />
-            Simulate Offline Mode (Graceful Degradation)
+            {t.settings.offlineLabel}
           </div>
           <button
             type="button"
@@ -1056,7 +1090,7 @@ export function SettingsView({
                 : "aegis-subtle-surface aegis-text-secondary"
             }`}
           >
-            {offlineMode ? "Offline ON" : "Online"}
+            {offlineMode ? t.settings.offlineOnLabel : t.common.online}
           </button>
         </div>
       </section>

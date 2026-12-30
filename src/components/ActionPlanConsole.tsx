@@ -45,7 +45,7 @@ export function ActionPlanConsole({
   onOpenRollback,
   onReturnToMonitoring,
 }: ActionPlanConsoleProps) {
-  const { lang, t } = useI18n();
+  const { t } = useI18n();
   const [expandedTechIds, setExpandedTechIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -98,7 +98,7 @@ export function ActionPlanConsole({
         )}
         <h2 className="aegis-text-primary mt-4 text-base font-bold">
           {isInProgress
-            ? `${lang === "en" ? "Agent Working" : "Agen Sedang Bekerja"} (${agentState})`
+            ? `${t.plan.agentWorking} (${agentState})`
             : t.plan.emptyTitle}
         </h2>
         <p className="aegis-text-muted mt-1.5 max-w-md text-xs leading-relaxed">
@@ -140,7 +140,7 @@ export function ActionPlanConsole({
             </div>
           </div>
           <span className="aegis-subtle-surface aegis-text-primary rounded-full px-3 py-1 text-[10px] font-bold">
-            Token Gate Active
+            {t.plan.tokenGateActive}
           </span>
         </div>
       )}
@@ -213,7 +213,7 @@ export function ActionPlanConsole({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
-              Plain-Language Diagnosis
+              {t.plan.plainLanguageDiagnosis}
             </p>
             <h2 className="mt-1 text-base font-bold text-white">{activePlan.triggerTitle}</h2>
           </div>
@@ -362,7 +362,7 @@ export function ActionPlanConsole({
                   {!isPwshCmd && techExpanded && (
                     <div className="mt-2 rounded-2xl bg-[#141416] p-3 font-mono text-[11px] text-zinc-200">
                       <p className="text-zinc-400">
-                        Tier-2 Whitelisted Tool:{" "}
+                        {t.plan.tier2ToolLabel}{" "}
                         <span className="font-semibold text-white">{item.toolName}</span>
                       </p>
                       <pre className="mt-1 overflow-x-auto text-[11px] text-emerald-300">
@@ -382,7 +382,7 @@ export function ActionPlanConsole({
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-semibold text-emerald-600">
               <ShieldAlert className="h-3.5 w-3.5" />
-              Auto-Snapshot Ready
+              {t.plan.autoSnapshotReady}
             </span>
             <span className="aegis-text-secondary text-xs font-medium tabular-nums">
               {selectedCount} / {activePlan.items.length}

@@ -1,7 +1,10 @@
-//! Real Windows Startup Apps (HKCU/HKLM Run + StartupApproved + Startup Folder)
-//! and real Windows Services via Win32 Service Control Manager (`EnumServicesStatusExW`).
+//! Startup Apps and system services.
+//! - Windows: Registry Run/StartupApproved + Startup Folder and Win32 SCM services.
+//! - Linux: XDG autostart entries (`~/.config/autostart`, `/etc/xdg/autostart`) with
+//!   user-level Hidden overrides; systemd service listing/control is deferred (empty/read-only).
 
 use crate::privilege::is_current_process_elevated;
+use crate::tools::denylist::sanitize_user_path;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -64,9 +67,29 @@ const PROTECTED_SERVICES: &[&str] = &[
     "schedule",
 ];
 
+pub const PROTECTED_LINUX_UNITS: &[&str] = &[
+    "systemd-journald.service",
+    "systemd-logind.service",
+    "systemd-udevd.service",
+    "dbus.service",
+    "dbus-broker.service",
+    "polkit.service",
+    "NetworkManager.service",
+    "systemd-resolved.service",
+    "sshd.service",
+    "gdm.service",
+    "sddm.service",
+    "lightdm.service",
+];
+
 pub fn is_protected_service(service_name: &str) -> bool {
     let lower = service_name.trim().to_ascii_lowercase();
     PROTECTED_SERVICES.iter().any(|&s| s == lower)
+        || PROTECTED_LINUX_UNITS
+            .iter()
+            .any(|&s| s.to_ascii_lowercase() == lower)
+        || lower.ends_with(".mount")
+        || lower == "-.mount"
 }
 
 pub fn collect_startup_and_services() -> StartupServicesSnapshot {
@@ -164,7 +187,32 @@ fn read_startup_apps(is_admin: bool) -> Vec<StartupAppEntry> {
     items
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn read_startup_apps(_is_admin: bool) -> Vec<StartupAppEntry> {
+    crate::platform::xdg::list_autostart_entries()
+        .into_iter()
+        .map(|entry| {
+            let location = if entry.is_user_override {
+                "XDG Autostart (~/.config)".to_string()
+            } else {
+                "XDG Autostart (/etc/xdg)".to_string()
+            };
+            let command = sanitize_user_path(&entry.exec);
+            let impact_hint = estimate_startup_impact(&entry.name, &command);
+            StartupAppEntry {
+                id: entry.filename.clone(),
+                name: entry.name.clone(),
+                command,
+                location,
+                enabled: entry.enabled_for_current_desktop(),
+                impact_hint,
+                can_toggle: true,
+            }
+        })
+        .collect()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn read_startup_apps(_is_admin: bool) -> Vec<StartupAppEntry> {
     Vec::new()
 }
@@ -339,9 +387,18 @@ pub fn toggle_startup_app_impl(id: &str, enabled: bool) -> Result<String, String
     ))
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub fn toggle_startup_app_impl(id: &str, enabled: bool) -> Result<String, String> {
+    crate::platform::xdg::set_autostart_enabled(id, enabled)?;
+    Ok(format!(
+        "Startup entry '{id}' {}.",
+        if enabled { "enabled" } else { "disabled" }
+    ))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn toggle_startup_app_impl(_id: &str, _enabled: bool) -> Result<String, String> {
-    Err("Supported on Windows only.".to_string())
+    Err("Supported on Windows and Linux desktop sessions only.".to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -556,7 +613,16 @@ pub fn control_windows_service_impl(service_name: &str, action: &str) -> Result<
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub fn control_windows_service_impl(_service_name: &str, _action: &str) -> Result<String, String> {
+    Err(crate::i18n::tr(
+        "Controlling systemd services on Linux requires the future privileged helper and polkit policy. Read-only monitoring is available; controls stay disabled for now.",
+        "Mengontrol layanan systemd di Linux memerlukan helper istimewa dan kebijakan polkit pada rilis berikutnya. Pemantauan hanya-baca tersedia; kontrol dinonaktifkan untuk saat ini.",
+    )
+    .to_string())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn control_windows_service_impl(_service_name: &str, _action: &str) -> Result<String, String> {
     Err("Supported on Windows only.".to_string())
 }
@@ -575,14 +641,7 @@ unsafe fn pwstr_to_string(ptr: *const u16) -> String {
 }
 
 fn mask_user_path(raw: &str) -> String {
-    let lower = raw.to_ascii_lowercase();
-    if let Some(idx) = lower.find("\\users\\") {
-        let after = &raw[idx + 7..];
-        if let Some(slash) = after.find('\\') {
-            return format!("{}\\Users\\<USER>{}", &raw[..idx], &after[slash..]);
-        }
-    }
-    raw.to_string()
+    sanitize_user_path(raw)
 }
 
 fn estimate_startup_impact(name: &str, command: &str) -> String {
@@ -633,5 +692,14 @@ mod tests {
         assert!(is_protected_service("RpcSs"));
         assert!(is_protected_service("WinDefend"));
         assert!(!is_protected_service("Spooler"));
+    }
+
+    #[test]
+    fn protects_critical_linux_units_and_mounts() {
+        assert!(is_protected_service("systemd-logind.service"));
+        assert!(is_protected_service("NetworkManager.service"));
+        assert!(is_protected_service("-.mount"));
+        assert!(is_protected_service("home.mount"));
+        assert!(!is_protected_service("cups.service"));
     }
 }

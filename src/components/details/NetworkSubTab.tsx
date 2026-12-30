@@ -1,19 +1,26 @@
 import { useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, Gauge, Globe, Network, Search, ShieldCheck, Sparkles } from "lucide-react";
-import type { DiagnosticTriggerContext, NetworkSnapshot } from "../../types/agent";
+import { formatMessage } from "../../i18n/format";
+import { useI18n } from "../../i18n/I18nContext";
+import { supportsUacElevation } from "../../services/platform";
+import type { DiagnosticTriggerContext, NetworkSnapshot, PlatformInfo } from "../../types/agent";
 import { formatBps, formatBytesTotal } from "./formatters";
 
 interface NetworkSubTabProps {
   data: NetworkSnapshot | null;
+  platform: PlatformInfo;
   onRestartAsAdmin?: () => void;
   onAnalyzeWithAI: (ctx: DiagnosticTriggerContext) => void;
 }
 
 export function NetworkSubTab({
   data,
+  platform,
   onRestartAsAdmin,
   onAnalyzeWithAI,
 }: NetworkSubTabProps) {
+  const { t } = useI18n();
+  const canElevate = Boolean(onRestartAsAdmin) && supportsUacElevation(platform);
   const [query, setQuery] = useState("");
   const [stateFilter, setStateFilter] = useState<"ALL" | "ESTABLISHED" | "LISTEN">("ALL");
 
@@ -36,7 +43,7 @@ export function NetworkSubTab({
   if (!data) {
     return (
       <div className="aegis-card flex min-h-[280px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
-        Scanning Windows network adapters and TCP/UDP connections...
+        {t.platform.scanningNetwork}
       </div>
     );
   }
@@ -48,10 +55,13 @@ export function NetworkSubTab({
           <div className="flex items-start justify-between gap-2">
             <div>
               <p className="text-[11px] font-medium tracking-wider text-zinc-400 uppercase">
-                Live Network Traffic
+                {t.platform.networkTrafficTitle}
               </p>
               <p className="mt-1 text-xs text-zinc-300">
-                {data.establishedCount} active connections · {data.listeningCount} listening ports
+                {formatMessage(t.details.networkConnectionsSummary, {
+                  established: data.establishedCount,
+                  listening: data.listeningCount,
+                })}
               </p>
             </div>
             <button
@@ -59,14 +69,19 @@ export function NetworkSubTab({
               onClick={() =>
                 onAnalyzeWithAI({
                   sourceTab: "network",
-                  title: "Audit Trafik Jaringan & Stabilitas DNS",
-                  summary: `Download ${formatBps(data.totalDownloadBps)}, Upload ${formatBps(data.totalUploadBps)}, ${data.establishedCount} koneksi ESTABLISHED & ${data.listeningCount} port LISTEN terdeteksi.`,
+                  title: t.details.networkAiTitle,
+                  summary: formatMessage(t.details.networkAiSummary, {
+                    download: formatBps(data.totalDownloadBps),
+                    upload: formatBps(data.totalUploadBps),
+                    established: data.establishedCount,
+                    listening: data.listeningCount,
+                  }),
                 })
               }
               className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-[#141416] transition hover:bg-zinc-200"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              Analisis AI
+              {t.details.analyzeWithAi}
             </button>
           </div>
 
@@ -74,25 +89,29 @@ export function NetworkSubTab({
             <div className="rounded-2xl bg-white/8 p-3">
               <div className="flex items-center gap-1.5 text-[10px] text-zinc-400">
                 <ArrowDown className="h-3 w-3 text-emerald-400" />
-                Download
+                {t.details.downloadLabel}
               </div>
               <p className="mt-1 text-lg font-semibold text-white tabular-nums">
                 {formatBps(data.totalDownloadBps)}
               </p>
               <p className="text-[10px] text-zinc-400 tabular-nums">
-                Total: {formatBytesTotal(data.totalReceivedBytes)}
+                {formatMessage(t.details.totalLabel, {
+                  value: formatBytesTotal(data.totalReceivedBytes),
+                })}
               </p>
             </div>
             <div className="rounded-2xl bg-white/8 p-3">
               <div className="flex items-center gap-1.5 text-[10px] text-zinc-400">
                 <ArrowUp className="h-3 w-3 text-sky-400" />
-                Upload
+                {t.details.uploadLabel}
               </div>
               <p className="mt-1 text-lg font-semibold text-white tabular-nums">
                 {formatBps(data.totalUploadBps)}
               </p>
               <p className="text-[10px] text-zinc-400 tabular-nums">
-                Total: {formatBytesTotal(data.totalTransmittedBytes)}
+                {formatMessage(t.details.totalLabel, {
+                  value: formatBytesTotal(data.totalTransmittedBytes),
+                })}
               </p>
             </div>
           </div>
@@ -101,7 +120,9 @@ export function NetworkSubTab({
         <section className="aegis-card flex flex-col gap-2.5 rounded-[24px] p-5 lg:col-span-7">
           <div className="flex items-center gap-2">
             <Network className="aegis-text-primary h-4 w-4" />
-            <h3 className="aegis-text-primary text-sm font-semibold">Network Adapters</h3>
+            <h3 className="aegis-text-primary text-sm font-semibold">
+              {t.platform.networkAdaptersTitle}
+            </h3>
           </div>
           <div className="aegis-scroll max-h-40 space-y-2 overflow-y-auto pr-1">
             {data.adapters.slice(0, 6).map((adapter) => (
@@ -123,7 +144,7 @@ export function NetworkSubTab({
                     </span>
                   </div>
                   <p className="aegis-text-muted font-mono text-[10px]">
-                    {adapter.ipv4List.join(", ") || "No IPv4"} · MAC {adapter.macAddress}
+                    {adapter.ipv4List.join(", ") || t.details.noIpv4} · MAC {adapter.macAddress}
                   </p>
                 </div>
                 <div className="flex items-center gap-3 text-[11px] tabular-nums">
@@ -146,40 +167,40 @@ export function NetworkSubTab({
           <div className="flex items-center gap-2">
             <Gauge className="aegis-text-primary h-4 w-4" />
             <h3 className="aegis-text-primary text-sm font-semibold">
-              Penyedot Internet Terkenceng (Per Aplikasi)
+              {t.details.topBandwidthTitle}
             </h3>
           </div>
           <span className="aegis-subtle-surface aegis-text-secondary inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-semibold">
             {data.measurementMode === "EXACT_ESTATS" ? (
               <>
                 <ShieldCheck className="h-3 w-3 text-emerald-500" />
-                Presisi Tinggi (TCP EStats
-                {data.estatsTrackedConnections ? ` · ${data.estatsTrackedConnections} kon.` : ""})
+                {t.platform.networkPrecisionHigh}
+                {data.estatsTrackedConnections ? ` · ${data.estatsTrackedConnections}` : ""}
               </>
             ) : (
-              "Estimasi Standard Mode"
+              t.platform.networkEstimate
             )}
           </span>
         </div>
 
-        {data.measurementMode !== "EXACT_ESTATS" && onRestartAsAdmin && (
+        {data.measurementMode !== "EXACT_ESTATS" && (
           <div className="aegis-subtle-surface flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2 text-xs">
-            <span className="aegis-text-secondary">
-              Standard Mode estimates per-app Mbps from active I/O &amp; connections.
-            </span>
-            <button
-              type="button"
-              onClick={onRestartAsAdmin}
-              className="rounded-full bg-[#141416] px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-zinc-800"
-            >
-              Enable Admin Mode for Exact Mbps
-            </button>
+            <span className="aegis-text-secondary">{t.platform.networkEstimateExplain}</span>
+            {canElevate && onRestartAsAdmin && (
+              <button
+                type="button"
+                onClick={onRestartAsAdmin}
+                className="rounded-full bg-[#141416] px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-zinc-800"
+              >
+                {t.platform.enableExactMbps}
+              </button>
+            )}
           </div>
         )}
 
         {data.appUsage.length === 0 ? (
           <p className="aegis-text-muted py-4 text-center text-xs">
-            No apps with significant network activity right now.
+            {t.details.noNetworkApps}
           </p>
         ) : (
           <div className="space-y-2.5">
@@ -200,7 +221,9 @@ export function NetworkSubTab({
                       </span>
                       {app.processCount > 1 && (
                         <span className="aegis-text-muted text-[10px] tabular-nums">
-                          {app.processCount} proses
+                          {formatMessage(t.details.processCountSuffix, {
+                            count: app.processCount,
+                          })}
                         </span>
                       )}
                     </div>
@@ -232,7 +255,10 @@ export function NetworkSubTab({
                   <div className="aegis-text-muted flex items-center justify-between text-[10px]">
                     <span>{app.plainStatus}</span>
                     <span className="tabular-nums">
-                      {app.sharePercent.toFixed(0)}% porsi • {app.activeConnections} koneksi aktif
+                      {formatMessage(t.details.shareAndConnections, {
+                        share: app.sharePercent.toFixed(0),
+                        count: app.activeConnections,
+                      })}
                     </span>
                   </div>
                 </div>
@@ -248,7 +274,9 @@ export function NetworkSubTab({
           <div className="flex items-center gap-2">
             <Globe className="aegis-text-primary h-4 w-4" />
             <h3 className="aegis-text-primary text-sm font-semibold">
-              Koneksi Aktif per Proses ({filteredConnections.length})
+              {formatMessage(t.details.activeConnectionsTitle, {
+                count: filteredConnections.length,
+              })}
             </h3>
           </div>
 
@@ -259,7 +287,7 @@ export function NetworkSubTab({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search process, port, or remote host..."
+                placeholder={t.details.searchConnectionsPlaceholder}
                 className="aegis-text-primary w-44 bg-transparent text-xs outline-none placeholder:text-zinc-400"
               />
             </div>
@@ -285,11 +313,11 @@ export function NetworkSubTab({
           <table className="w-full min-w-[680px] text-left text-xs">
             <thead className="sticky top-0 z-10 border-b border-zinc-500/12 bg-zinc-500/10 backdrop-blur-md">
               <tr className="aegis-text-muted text-[10px] font-bold tracking-wider uppercase">
-                <th className="px-4 py-2.5">Process</th>
-                <th className="px-3 py-2.5">Service Purpose</th>
-                <th className="px-3 py-2.5">Local</th>
-                <th className="px-3 py-2.5">Remote</th>
-                <th className="px-4 py-2.5 text-right">Status</th>
+                <th className="px-4 py-2.5">{t.details.colProcess}</th>
+                <th className="px-3 py-2.5">{t.details.colServicesPurpose}</th>
+                <th className="px-3 py-2.5">{t.details.colLocal}</th>
+                <th className="px-3 py-2.5">{t.details.colRemote}</th>
+                <th className="px-4 py-2.5 text-right">{t.details.colStatus}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-500/10">

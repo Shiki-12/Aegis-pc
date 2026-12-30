@@ -8,6 +8,7 @@ pub mod hotkeys;
 pub mod i18n;
 pub mod monitor;
 pub mod pill_window;
+pub mod platform;
 pub mod preferences;
 pub mod privilege;
 pub mod remote;
@@ -39,6 +40,7 @@ pub struct BootstrapStatus {
     pub db_path: String,
     pub tier1_tools: Vec<&'static str>,
     pub appearance: AppearanceConfig,
+    pub platform: platform::PlatformInfo,
 }
 
 #[tauri::command]
@@ -61,6 +63,7 @@ fn get_bootstrap_status(shell_state: State<'_, WindowShellState>) -> BootstrapSt
         db_path,
         tier1_tools: tools::tier1_readonly::list_tier1_tools(),
         appearance,
+        platform: platform::collect_platform_info(),
     }
 }
 
@@ -271,6 +274,7 @@ pub fn run() {
     let is_handover = args.iter().any(|a| a == "--elevated-handover");
     let is_from_task = args.iter().any(|a| a == "--from-task");
     let is_startup_run = args.iter().any(|a| a == "--startup-run");
+    #[cfg(target_os = "windows")]
     let is_standard_fallback_arg = args.iter().any(|a| a == "--standard-fallback");
 
     // 1. Respect user disabling AegisPC in Windows Task Manager -> Startup tab
@@ -281,32 +285,41 @@ pub fn run() {
     // 2. Load cross-privilege preferences (`%APPDATA%\AegisPC\preferences.json`) and initialize language
     let prefs = preferences::load_preferences();
     i18n::set_active_lang(i18n::Lang::parse(&prefs.language).unwrap_or(i18n::Lang::En));
-    let mut standard_fallback_active = false;
-
-    // 3. Coordinate HKCU\Run (`--startup-run`) -> prefer elevated Task Scheduler task if present
-    if is_startup_run && !privilege::is_current_process_elevated() && autostart::has_admin_autostart_task() {
-        if autostart::trigger_admin_autostart_task() {
-            return;
+    #[cfg(target_os = "windows")]
+    let standard_fallback_active = {
+        let mut fallback = false;
+        // 3. Coordinate HKCU\Run (`--startup-run`) -> prefer elevated Task Scheduler task if present
+        if is_startup_run
+            && !privilege::is_current_process_elevated()
+            && autostart::has_admin_autostart_task()
+        {
+            if autostart::trigger_admin_autostart_task() {
+                return;
+            }
         }
-    }
 
-    // 4. Default Always-Admin auto-elevation after TOS consent (release builds only so `tauri dev`
-    // stays attached to its console/Vite parent; users can still elevate manually from Settings or
-    // run the dev terminal as Administrator).
-    if !cfg!(debug_assertions)
-        && prefs.tos_accepted
-        && prefs.default_admin
-        && !privilege::is_current_process_elevated()
-        && !is_handover
-        && !is_standard_fallback_arg
-        && !is_startup_run
-    {
-        if launch_elevated_instance().is_ok() {
-            return;
+        // 4. Default Always-Admin auto-elevation after TOS consent (release builds only so `tauri dev`
+        // stays attached to its console/Vite parent; users can still elevate manually from Settings or
+        // run the dev terminal as Administrator).
+        if !cfg!(debug_assertions)
+            && prefs.tos_accepted
+            && prefs.default_admin
+            && !privilege::is_current_process_elevated()
+            && !is_handover
+            && !is_standard_fallback_arg
+            && !is_startup_run
+        {
+            if launch_elevated_instance().is_ok() {
+                return;
+            }
+            // User declined UAC or elevation failed -> continue safely in Standard Mode
+            fallback = true;
         }
-        // User declined UAC or elevation failed -> continue safely in Standard Mode
-        standard_fallback_active = true;
-    }
+        fallback
+    };
+    // Linux never restarts the GUI as root; privileged actions will use a helper in a later phase.
+    #[cfg(not(target_os = "windows"))]
+    let standard_fallback_active = false;
 
     #[cfg(target_os = "windows")]
     let _single_instance_guard = match acquire_single_instance_or_focus(is_handover) {
@@ -346,8 +359,12 @@ pub fn run() {
             init_system_tray(handle)?;
             hotkeys::start_global_hotkeys(handle.clone());
 
-            // Auto-sync dual autostart registration if user accepted TOS with auto-start enabled
-            if prefs.tos_accepted && prefs.auto_start_requested && privilege::is_current_process_elevated() {
+            // Auto-sync autostart registration if user accepted TOS with auto-start enabled.
+            // Windows task registration requires elevation; Linux XDG autostart is user-owned.
+            if prefs.tos_accepted
+                && prefs.auto_start_requested
+                && (privilege::is_current_process_elevated() || !platform::is_windows())
+            {
                 let start_min = prefs.start_minimized;
                 tauri::async_runtime::spawn(async move {
                     let _ = tokio::task::spawn_blocking(move || {

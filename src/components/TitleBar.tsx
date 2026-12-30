@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n/I18nContext";
+import { formatMessage } from "../i18n/format";
 import { aegisBridge } from "../services/aegisBridge";
 import type { ActiveView, AgentState, GlassTheme } from "../types/agent";
 import { AegisLogo } from "./AegisLogo";
@@ -92,7 +93,9 @@ export function TitleBar({
           >
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
             <Smartphone className="h-3 w-3" />
-            <span className="hidden sm:inline tabular-nums">Remote • {remoteClients}</span>
+            <span className="hidden sm:inline tabular-nums">
+              {formatMessage(t.titleBar.remoteChipLabel, { count: remoteClients })}
+            </span>
           </button>
         )}
 
@@ -122,7 +125,7 @@ export function TitleBar({
           type="button"
           onClick={onTogglePill}
           title={pillOpen ? t.titleBar.pillCloseTooltip : t.titleBar.pillOpenTooltip}
-          aria-label="Toggle Floating Pill"
+          aria-label={t.titleBar.togglePillAria}
           className={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition-all duration-200 ${
             pillOpen
               ? "border-[#141416] bg-[#141416] text-white"
@@ -136,7 +139,7 @@ export function TitleBar({
           type="button"
           onClick={onToggleTheme}
           title={glassTheme === "light" ? t.titleBar.themeToDark : t.titleBar.themeToLight}
-          aria-label="Toggle Glass Theme"
+          aria-label={t.titleBar.toggleThemeAria}
           className="aegis-subtle-surface aegis-text-primary inline-flex h-8 w-8 items-center justify-center rounded-full transition hover:opacity-85"
         >
           {glassTheme === "light" ? (

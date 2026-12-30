@@ -1,4 +1,6 @@
 import { useRef, type ClipboardEvent, type KeyboardEvent } from "react";
+import { formatMessage } from "../i18n/format";
+import { useI18n } from "../i18n/I18nContext";
 
 interface OtpCodeInputProps {
   value: string;
@@ -7,6 +9,7 @@ interface OtpCodeInputProps {
 }
 
 export function OtpCodeInput({ value, onChange, disabled }: OtpCodeInputProps) {
+  const { t } = useI18n();
   const refs = useRef<Array<HTMLInputElement | null>>([]);
   const digits = Array.from({ length: 6 }, (_, i) => value[i] ?? "");
 
@@ -74,7 +77,7 @@ export function OtpCodeInput({ value, onChange, disabled }: OtpCodeInputProps) {
           onChange={(e) => updateAt(idx, e.target.value)}
           onKeyDown={(e) => handleKeyDown(idx, e)}
           onPaste={handlePaste}
-          aria-label={`Digit ${idx + 1}`}
+          aria-label={formatMessage(t.account.digitAria, { index: idx + 1 })}
           className="aegis-subtle-surface aegis-text-primary h-12 w-11 rounded-xl border border-zinc-500/25 text-center font-mono text-lg font-bold outline-none transition focus:border-zinc-300 focus:ring-2 focus:ring-zinc-400/35 disabled:opacity-45"
         />
       ))}

@@ -14,19 +14,64 @@ import {
   Wifi,
   AlertTriangle,
 } from "lucide-react";
+import { formatMessage } from "../i18n/format";
 import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
-import type { RemoteMonitorStatus } from "../types/agent";
+import { isLinuxPlatform, isWindowsPlatform } from "../services/platform";
+import type { PlatformInfo, RemoteMonitorStatus } from "../types/agent";
 
 interface RemoteMonitorViewProps {
+  platform: PlatformInfo;
   status: RemoteMonitorStatus;
   onStatusChange: (next: RemoteMonitorStatus) => void;
 }
 
-const CLOUDFLARED_INSTALL_CMD = "winget install Cloudflare.cloudflared";
+const WINDOWS_CLOUDFLARED_INSTALL_CMD = "winget install Cloudflare.cloudflared";
+const CLOUDFLARED_DOCS_HINT = "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/";
 
-export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewProps) {
+function linuxCloudflaredInstallCommand(platform: PlatformInfo): string {
+  const distro = `${platform.distro} ${platform.osVersion}`.toLowerCase();
+  if (distro.includes("arch") || distro.includes("manjaro")) {
+    return "sudo pacman -S cloudflared";
+  }
+  if (
+    distro.includes("fedora") ||
+    distro.includes("rhel") ||
+    distro.includes("red hat") ||
+    distro.includes("centos") ||
+    distro.includes("rocky") ||
+    distro.includes("alma")
+  ) {
+    return "sudo dnf install cloudflared";
+  }
+  if (distro.includes("suse") || distro.includes("opensuse")) {
+    return "sudo zypper install cloudflared";
+  }
+  if (
+    distro.includes("debian") ||
+    distro.includes("ubuntu") ||
+    distro.includes("mint") ||
+    distro.includes("pop")
+  ) {
+    return "sudo apt install cloudflared";
+  }
+  return CLOUDFLARED_DOCS_HINT;
+}
+
+export function RemoteMonitorView({
+  platform,
+  status,
+  onStatusChange,
+}: RemoteMonitorViewProps) {
   const { t } = useI18n();
+  const windowsPlatform = isWindowsPlatform(platform);
+  const linuxPlatform = isLinuxPlatform(platform);
+  const cloudflaredInstallCmd = windowsPlatform
+    ? WINDOWS_CLOUDFLARED_INSTALL_CMD
+    : linuxPlatform
+      ? linuxCloudflaredInstallCommand(platform)
+      : CLOUDFLARED_DOCS_HINT;
+  const cloudflaredInstallKey = "cloudflared-install";
   const [busy, setBusy] = useState(false);
   const [wantTunnel, setWantTunnel] = useState(
     status.tunnelState === "STARTING" || status.tunnelState === "CONNECTED",
@@ -172,20 +217,33 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
   };
 
   const tunnelBadge = (() => {
-    if (!status.running) return { label: "Standby", cls: "aegis-subtle-surface aegis-text-muted" };
+    if (!status.running)
+      return { label: t.remote.standby, cls: "aegis-subtle-surface aegis-text-muted" };
     if (status.tunnelState === "CONNECTED") {
-      return { label: "Tunnel Aktif", cls: "bg-emerald-500/15 text-emerald-600 border border-emerald-500/25" };
+      return {
+        label: t.remote.tunnelActive,
+        cls: "bg-emerald-500/15 text-emerald-600 border border-emerald-500/25",
+      };
     }
     if (status.tunnelState === "STARTING") {
-      return { label: "Menghubungkan...", cls: "bg-amber-500/15 text-amber-600 border border-amber-500/30" };
+      return {
+        label: t.remote.tunnelConnecting,
+        cls: "bg-amber-500/15 text-amber-600 border border-amber-500/30",
+      };
     }
     if (status.tunnelState === "UNAVAILABLE") {
-      return { label: "cloudflared N/A", cls: "bg-amber-500/15 text-amber-600 border border-amber-500/30" };
+      return {
+        label: t.remote.tunnelUnavailable,
+        cls: "bg-amber-500/15 text-amber-600 border border-amber-500/30",
+      };
     }
     if (status.tunnelState === "ERROR") {
-      return { label: "Tunnel Error", cls: "bg-rose-500/15 text-rose-600 border border-rose-500/30" };
+      return {
+        label: t.remote.tunnelError,
+        cls: "bg-rose-500/15 text-rose-600 border border-rose-500/30",
+      };
     }
-    return { label: "Off", cls: "aegis-subtle-surface aegis-text-muted" };
+    return { label: t.remote.tunnelOff, cls: "aegis-subtle-surface aegis-text-muted" };
   })();
 
   return (
@@ -212,8 +270,8 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
             }`}
           />
           {status.running
-            ? `Active • ${status.connectedClients} device(s) connected`
-            : "Off (0% Overhead)"}
+            ? formatMessage(t.remote.activeWithClients, { count: status.connectedClients })
+            : t.remote.offNoOverhead}
         </span>
       </div>
 
@@ -235,11 +293,10 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                 </span>
                 <div>
                   <h3 className="aegis-text-primary text-sm font-semibold">
-                    Local Wi-Fi Server
+                    {t.remote.localWifiTitle}
                   </h3>
                   <p className="aegis-text-muted mt-0.5 text-xs">
-                    PIN-protected local server on your Wi-Fi / LAN network (port{" "}
-                    <span className="font-mono tabular-nums">{status.port}</span>).
+                    {formatMessage(t.remote.localWifiSub, { port: status.port })}
                   </p>
                 </div>
               </div>
@@ -255,7 +312,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                 }`}
               >
                 <Power className="h-3.5 w-3.5" />
-                {status.running ? "Active" : "Enable"}
+                {status.running ? t.common.active : t.remote.enable}
               </button>
             </div>
 
@@ -268,7 +325,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="aegis-text-primary text-sm font-semibold">
-                        Internet Tunnel (4G / 5G)
+                        {t.remote.internetTunnelTitle}
                       </h3>
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${tunnelBadge.cls}`}
@@ -277,7 +334,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                       </span>
                     </div>
                     <p className="aegis-text-muted mt-0.5 text-xs">
-                      Akses aman dari luar rumah lewat Cloudflare Quick Tunnel (gratis, tanpa akun).
+                      {t.remote.internetTunnelSub}
                     </p>
                   </div>
                 </div>
@@ -305,24 +362,26 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                   <div className="flex items-center gap-2 text-[11px] font-semibold text-amber-600">
                     <Terminal className="h-3.5 w-3.5 shrink-0" />
                     <span>
-                      `cloudflared` optional — Local Wi-Fi Mode works directly without it.
+                      {windowsPlatform
+                        ? t.remote.cloudflaredOptionalWindows
+                        : t.remote.cloudflaredOptionalGeneric}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2 rounded-xl bg-black/8 px-3 py-1.5">
                     <code className="aegis-text-primary truncate font-mono text-[11px]">
-                      {CLOUDFLARED_INSTALL_CMD}
+                      {cloudflaredInstallCmd}
                     </code>
                     <button
                       type="button"
-                      onClick={() => copyText("winget-cf", CLOUDFLARED_INSTALL_CMD)}
+                      onClick={() => copyText(cloudflaredInstallKey, cloudflaredInstallCmd)}
                       className="aegis-text-secondary inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold hover:bg-white/40"
                     >
-                      {copiedKey === "winget-cf" ? (
+                      {copiedKey === cloudflaredInstallKey ? (
                         <Check className="h-3 w-3 text-emerald-600" />
                       ) : (
                         <Copy className="h-3 w-3" />
                       )}
-                      {copiedKey === "winget-cf" ? "Tersalin" : "Salin"}
+                      {copiedKey === cloudflaredInstallKey ? t.common.copied : t.common.copy}
                     </button>
                   </div>
                 </div>
@@ -332,7 +391,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                 <div className="aegis-subtle-surface mt-3 flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2 text-xs">
                   <div className="min-w-0">
                     <span className="aegis-text-muted text-[10px] font-semibold uppercase">
-                      Tailscale IPv4 Terdeteksi
+                      {t.remote.tailscaleDetected}
                     </span>
                     <p className="aegis-text-primary truncate font-mono text-[11px]">
                       {status.tailscaleUrl}
@@ -348,7 +407,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                     ) : (
                       <Copy className="h-3 w-3" />
                     )}
-                    Salin
+                    {t.remote.copy}
                   </button>
                 </div>
               )}
@@ -361,7 +420,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
               <div>
                 <p className="inline-flex items-center gap-1.5 text-[11px] font-medium tracking-wider text-zinc-400 uppercase">
                   <KeyRound className="h-3.5 w-3.5" />
-                  6-Digit Pairing PIN
+                  {t.remote.pinLabel}
                 </p>
                 <div className="mt-2 flex items-center gap-3">
                   <span className="font-mono text-4xl font-semibold tracking-[0.22em] text-white tabular-nums">
@@ -372,7 +431,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                       type="button"
                       disabled={busy}
                       onClick={() => void handleRegeneratePin()}
-                      title="Ganti PIN & Reset Session Token"
+                      title={t.remote.regenPinTitle}
                       className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/20 disabled:opacity-50"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
@@ -389,7 +448,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                 }`}
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
-                {status.remoteControlEnabled ? "Remote Control Aktif" : "Read-Only Mode"}
+                {status.remoteControlEnabled ? t.remote.remoteControlOn : t.remote.readOnlyMode}
               </span>
             </div>
 
@@ -431,7 +490,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                   className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3.5 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-50"
                 >
                   <Power className="h-3.5 w-3.5" />
-                  Disconnect All Sessions
+                  {t.remote.disconnectAll}
                 </button>
               )}
             </div>
@@ -440,9 +499,11 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
           {/* Remote Command Audit Log */}
           <section className="aegis-card flex flex-col gap-3 rounded-[24px] p-5">
             <div className="flex items-center justify-between">
-              <h3 className="aegis-text-primary text-sm font-semibold">Remote Command Log</h3>
+              <h3 className="aegis-text-primary text-sm font-semibold">
+                {t.remote.commandLogTitle}
+              </h3>
               <span className="aegis-text-muted text-[11px] tabular-nums">
-                {status.recentActions.length} latest
+                {formatMessage(t.remote.latestCount, { count: status.recentActions.length })}
               </span>
             </div>
             {status.recentActions.length === 0 ? (
@@ -464,7 +525,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                               : "bg-rose-500/15 text-rose-600"
                           }`}
                         >
-                          {entry.success ? "OK" : "DITOLAK"}
+                          {entry.success ? t.remote.statusOk : t.remote.statusDenied}
                         </span>
                       </p>
                       <p className="aegis-text-muted mt-0.5 text-[11px]">{entry.message}</p>
@@ -482,7 +543,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
         {/* Right Column: QR Code & Quick Preview */}
         <section className="aegis-card flex flex-col items-center gap-4 rounded-[24px] p-5 text-center lg:col-span-5">
           <div className="flex w-full items-center justify-between gap-2">
-            <h3 className="aegis-text-primary text-sm font-semibold">Scan QR from Phone</h3>
+            <h3 className="aegis-text-primary text-sm font-semibold">{t.remote.scanQrTitle}</h3>
             {status.running && status.publicUrlWithToken && (
               <div className="aegis-subtle-surface flex rounded-full p-0.5 text-[10px] font-semibold">
                 <button
@@ -494,7 +555,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                       : "aegis-text-secondary"
                   }`}
                 >
-                  Wi-Fi
+                  {t.remote.wifiTab}
                 </button>
                 <button
                   type="button"
@@ -505,7 +566,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                       : "aegis-text-secondary"
                   }`}
                 >
-                  4G/5G
+                  {t.remote.cellularTab}
                 </button>
               </div>
             )}
@@ -515,15 +576,13 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
             <div
               className="flex h-[228px] w-[228px] items-center justify-center rounded-[20px] border border-zinc-200 bg-white p-2 shadow-sm"
               dangerouslySetInnerHTML={{ __html: qrSvg }}
-              aria-label="QR Code to open AegisPC Remote Monitor on your phone"
+              aria-label={t.remote.qrAria}
             />
           ) : (
             <div className="aegis-subtle-surface flex h-[228px] w-[228px] flex-col items-center justify-center gap-2 rounded-[20px] p-5">
               <Smartphone className="aegis-text-muted h-9 w-9 opacity-60" />
               <p className="aegis-text-muted text-xs leading-relaxed">
-                {status.running
-                  ? "Waiting for active network address..."
-                  : "Enable Local Wi-Fi Server to generate an automatic pairing QR Code."}
+                {status.running ? t.remote.waitingNetwork : t.remote.enableServerForQr}
               </p>
             </div>
           )}
@@ -545,7 +604,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                   ) : (
                     <Copy className="h-3.5 w-3.5" />
                   )}
-                  {copiedKey === "qr-url" ? "Copied" : "Copy Link"}
+                  {copiedKey === "qr-url" ? t.common.copied : t.remote.copyLink}
                 </button>
 
                 <button
@@ -554,11 +613,11 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                   className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#141416] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-zinc-800"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
-                  PC Preview
+                  {t.remote.pcPreview}
                 </button>
               </div>
               <p className="aegis-text-muted text-[10px]">
-                QR link includes a temporary session token. Opening without a token requires the 6-digit PIN.
+                {t.remote.qrTokenNote}
               </p>
             </div>
           )}

@@ -9,6 +9,7 @@ import type {
   GroupedProcessesSnapshot,
   PillConfig,
   PillMetricSlot,
+  PlatformCapabilities,
   RamTrimResult,
   ThermalSnapshot,
 } from "../types/agent";
@@ -17,8 +18,10 @@ import {
   buildBrowserNetworkLeaderboardFallback,
   buildBrowserRamTrimFallback,
 } from "../services/monitorFallbacks";
+import { formatMessage } from "../i18n/format";
 import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
+import { resolveCapabilities } from "../services/platform";
 import { PillCollapsedBar } from "./PillCollapsedBar";
 import { PillExpandedPanel, type PillTab } from "./PillExpandedPanel";
 import "../App.css";
@@ -116,7 +119,10 @@ interface ErrorBoundaryState {
   message: string;
 }
 
-class PillErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+class PillErrorBoundary extends Component<
+  { children: ReactNode; hudError: string; hudUnknown: string },
+  ErrorBoundaryState
+> {
   state: ErrorBoundaryState = { hasError: false, message: "" };
 
   static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
@@ -134,7 +140,9 @@ class PillErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundary
     if (this.state.hasError) {
       return (
         <div className="aegis-pill-dark flex h-[42px] w-full items-center justify-center rounded-full px-3 text-[11px] font-medium text-rose-300">
-          HUD error: {this.state.message || "unknown"}
+          {formatMessage(this.props.hudError, {
+            message: this.state.message || this.props.hudUnknown,
+          })}
         </div>
       );
     }
@@ -143,8 +151,9 @@ class PillErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundary
 }
 
 export function FloatingPillApp() {
+  const { t } = useI18n();
   return (
-    <PillErrorBoundary>
+    <PillErrorBoundary hudError={t.pill.hudError} hudUnknown={t.pill.hudUnknownError}>
       <FloatingPillInner />
     </PillErrorBoundary>
   );
@@ -177,9 +186,22 @@ function FloatingPillInner() {
   const [trimBusy, setTrimBusy] = useState(false);
   const [trimToast, setTrimToast] = useState<string | null>(null);
   const [activePowerMode, setActivePowerMode] = useState<string>("balanced");
+  const [capabilities, setCapabilities] = useState<PlatformCapabilities>(() =>
+    resolveCapabilities(null),
+  );
 
   const expandGuardUntil = useRef(0);
   const isDark = glassTheme === "dark";
+
+  // Hydrate backend platform capabilities (this window never runs the main bootstrap).
+  useEffect(() => {
+    if (!tauri) return;
+    const unsubscribe = aegisBridge.subscribe((snapshot) => {
+      setCapabilities(snapshot.platform.capabilities);
+    });
+    void aegisBridge.hydratePlatform();
+    return () => unsubscribe();
+  }, [tauri]);
 
   // Keep local JS clock ticking every second (zero IPC)
   useEffect(() => {
@@ -422,6 +444,11 @@ function FloatingPillInner() {
   };
 
   const handleFocusBoost = async () => {
+    if (!capabilities.ramTrim) {
+      setTrimToast(t.platform.ramTrimUnavailable);
+      window.setTimeout(() => setTrimToast(null), 3200);
+      return;
+    }
     setTrimBusy(true);
     try {
       const res = tauri
@@ -450,6 +477,7 @@ function FloatingPillInner() {
 
   useEffect(() => {
     if (!expanded || activeTab !== "system" || !tauri) return;
+    if (!capabilities.powershellDiagnostics) return;
     void aegisBridge
       .getPowerPlans()
       .then((plans) => {
@@ -457,13 +485,14 @@ function FloatingPillInner() {
         if (active) setActivePowerMode(active.modeKey);
       })
       .catch(() => {});
-  }, [activeTab, expanded, tauri]);
+  }, [activeTab, capabilities.powershellDiagnostics, expanded, tauri]);
 
   const handleSelectPowerMode = async (mode: "saver" | "balanced" | "performance") => {
+    if (!capabilities.powershellDiagnostics) return;
     try {
       const updated = await aegisBridge.setPowerProfile(mode);
       setActivePowerMode(updated.modeKey);
-      setTrimToast(`Power: ${updated.friendlyName}`);
+      setTrimToast(formatMessage(t.pill.powerProfileToast, { name: updated.friendlyName }));
       window.setTimeout(() => setTrimToast(null), 2600);
     } catch {
       setTrimToast(t.pill.powerFailed);
@@ -483,16 +512,12 @@ function FloatingPillInner() {
   const primaryTempC = thermal?.cpuTempC ?? thermal?.gpuTempC ?? thermal?.diskTempC ?? null;
   const primaryTempStatus =
     primaryTempC === null
-      ? "Standby"
+      ? t.details.standby
       : primaryTempC >= 82
-        ? lang === "en"
-          ? "Hot"
-          : "Panas"
+        ? t.details.thermalStatusHot
         : primaryTempC >= 68
-          ? lang === "en"
-            ? "Warm"
-            : "Hangat"
-          : "Normal";
+          ? t.details.thermalStatusWarm
+          : t.details.thermalStatusNormal;
 
   return (
     <div className="flex h-screen w-screen items-start justify-center overflow-hidden bg-transparent p-[2px]">
@@ -514,13 +539,18 @@ function FloatingPillInner() {
           customizing={customizing}
           pillConfig={pillConfig}
           networkData={networkData}
-          activeAdapterName={networkData ? "Wi-Fi / LAN" : null}
+          activeAdapterName={networkData ? t.pill.activeAdapterFallback : null}
           groupedApps={groupedApps}
           fleetStatus={fleetStatus}
           trimBusy={trimBusy}
           trimToast={trimToast}
           activePowerMode={activePowerMode}
-          onSelectPowerMode={(mode) => void handleSelectPowerMode(mode)}
+          canTrim={capabilities.ramTrim}
+          onSelectPowerMode={
+            capabilities.powershellDiagnostics
+              ? (mode) => void handleSelectPowerMode(mode)
+              : undefined
+          }
           onSelectTab={setActiveTab}
           onToggleCustomize={() => setCustomizing((c) => !c)}
           onChangeConfig={(cfg) => void handleConfigChange(cfg)}

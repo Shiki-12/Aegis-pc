@@ -104,19 +104,25 @@ export function InlineActionPlanCard({
       {isCompleted && card.plan.beforeAfter && (
         <div className="mt-3 grid grid-cols-3 gap-2">
           <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-2.5">
-            <p className="aegis-text-muted text-[9.5px] font-semibold uppercase">RAM</p>
+            <p className="aegis-text-muted text-[9.5px] font-semibold uppercase">
+              {t.chat.beforeAfterRam}
+            </p>
             <p className="aegis-text-primary text-xs font-bold tabular-nums">
               {card.plan.beforeAfter.ramBeforePercent}% → {card.plan.beforeAfter.ramAfterPercent}%
             </p>
           </div>
           <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-2.5">
-            <p className="aegis-text-muted text-[9.5px] font-semibold uppercase">Disk C:</p>
+            <p className="aegis-text-muted text-[9.5px] font-semibold uppercase">
+              {t.chat.beforeAfterDisk}
+            </p>
             <p className="aegis-text-primary text-xs font-bold tabular-nums">
               {card.plan.beforeAfter.diskBeforeFreeGb} → {card.plan.beforeAfter.diskAfterFreeGb} GB
             </p>
           </div>
           <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-2.5">
-            <p className="aegis-text-muted text-[9.5px] font-semibold uppercase">Score</p>
+            <p className="aegis-text-muted text-[9.5px] font-semibold uppercase">
+              {t.chat.beforeAfterScore}
+            </p>
             <p className="aegis-text-primary text-xs font-bold tabular-nums">
               {card.plan.beforeAfter.healthBefore} → {card.plan.beforeAfter.healthAfter}
             </p>

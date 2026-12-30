@@ -1,0 +1,245 @@
+//! Cross-platform capability and runtime information.
+//!
+//! Windows remains the reference platform. Linux code reports honest capabilities so the
+//! backend and UI can degrade gracefully instead of pretending Windows-only features exist.
+
+pub mod paths;
+pub mod xdg;
+
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformCapabilities {
+    pub native_mica: bool,
+    pub system_services: bool,
+    pub winget: bool,
+    pub windows_restore_points: bool,
+    pub powershell_diagnostics: bool,
+    pub ram_trim: bool,
+    pub xdg_autostart: bool,
+    pub task_manager_startup: bool,
+    pub credential_storage: bool,
+    pub global_hotkeys: bool,
+    pub notifications: bool,
+    pub tray: bool,
+    pub credential_storage_message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformInfo {
+    pub platform: String,
+    pub os_version: String,
+    pub kernel_version: String,
+    pub distro: String,
+    pub session_type: String,
+    pub desktop_environment: String,
+    pub elevation_method: String,
+    pub capabilities: PlatformCapabilities,
+}
+
+pub fn is_windows() -> bool {
+    cfg!(target_os = "windows")
+}
+
+pub fn is_linux() -> bool {
+    cfg!(target_os = "linux")
+}
+
+/// Reads the effective UID without pulling in an extra native dependency.
+/// On Linux `/proc/self/status` exposes real, effective, saved, and filesystem UIDs.
+#[cfg(target_os = "linux")]
+fn linux_effective_uid() -> Option<u32> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let uid_line = status.lines().find(|line| line.starts_with("Uid:"))?;
+    let mut fields = uid_line.split_whitespace();
+    fields.next()?; // "Uid:"
+    fields.next()?; // real uid
+    fields.next()?.parse::<u32>().ok()
+}
+
+#[cfg(target_os = "linux")]
+pub fn is_effective_root() -> bool {
+    linux_effective_uid() == Some(0)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn is_effective_root() -> bool {
+    false
+}
+
+/// Parses `/etc/os-release` style content into a human-readable distro name.
+pub fn parse_os_release_pretty(content: &str) -> Option<String> {
+    let mut fallback_name: Option<String> = None;
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let unquoted = value.trim().trim_matches('"').trim_matches('\'').to_string();
+        if unquoted.is_empty() {
+            continue;
+        }
+        match key.trim() {
+            "PRETTY_NAME" => return Some(unquoted),
+            "NAME" => fallback_name = Some(unquoted),
+            _ => {}
+        }
+    }
+    fallback_name
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_distro() -> String {
+    std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|content| parse_os_release_pretty(&content))
+        .unwrap_or_else(|| "Linux".to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_linux_distro() -> String {
+    String::new()
+}
+
+fn detect_session_type() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::env::var("XDG_SESSION_TYPE") {
+            let trimmed = raw.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() {
+                return trimmed;
+            }
+        }
+        if std::env::var("WAYLAND_DISPLAY")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+        {
+            return "wayland".to_string();
+        }
+        if std::env::var("DISPLAY")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+        {
+            return "x11".to_string();
+        }
+        "tty".to_string()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "desktop".to_string()
+    }
+}
+
+fn detect_desktop_environment() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var("XDG_CURRENT_DESKTOP")
+            .or_else(|_| std::env::var("DESKTOP_SESSION"))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        String::new()
+    }
+}
+
+pub fn collect_platform_capabilities() -> PlatformCapabilities {
+    if cfg!(target_os = "windows") {
+        PlatformCapabilities {
+            native_mica: true,
+            system_services: true,
+            winget: true,
+            windows_restore_points: true,
+            powershell_diagnostics: true,
+            ram_trim: true,
+            xdg_autostart: false,
+            task_manager_startup: true,
+            credential_storage: true,
+            global_hotkeys: true,
+            notifications: true,
+            tray: true,
+            credential_storage_message: "Windows DPAPI credential protection is available."
+                .to_string(),
+        }
+    } else {
+        PlatformCapabilities {
+            native_mica: false,
+            system_services: false,
+            winget: false,
+            windows_restore_points: false,
+            powershell_diagnostics: false,
+            ram_trim: false,
+            xdg_autostart: true,
+            task_manager_startup: false,
+            credential_storage: false,
+            global_hotkeys: false,
+            notifications: true,
+            tray: true,
+            credential_storage_message: "Linux credential storage is not enabled yet. Account sign-in stays disabled until Secret Service support is added.".to_string(),
+        }
+    }
+}
+
+pub fn collect_platform_info() -> PlatformInfo {
+    let platform = std::env::consts::OS.to_string();
+    let os_version = sysinfo::System::long_os_version().unwrap_or_else(|_| {
+        if cfg!(target_os = "windows") {
+            "Windows 10/11".to_string()
+        } else {
+            "Linux".to_string()
+        }
+    });
+    let kernel_version = sysinfo::System::kernel_version().unwrap_or_default();
+    let session_type = detect_session_type();
+    let desktop_environment = detect_desktop_environment();
+    let distro = if cfg!(target_os = "linux") {
+        read_linux_distro()
+    } else {
+        String::new()
+    };
+    let elevation_method = if cfg!(target_os = "windows") {
+        "uac".to_string()
+    } else {
+        "polkit-helper-pending".to_string()
+    };
+
+    PlatformInfo {
+        platform,
+        os_version,
+        kernel_version,
+        distro,
+        session_type,
+        desktop_environment,
+        elevation_method,
+        capabilities: collect_platform_capabilities(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_os_release_pretty;
+
+    #[test]
+    fn parses_quoted_and_unquoted_os_release_values() {
+        let sample = r#"
+NAME="Fedora Linux"
+PRETTY_NAME="Fedora Linux 45 (Workstation Edition)"
+ID=fedora
+"#;
+        assert_eq!(
+            parse_os_release_pretty(sample).as_deref(),
+            Some("Fedora Linux 45 (Workstation Edition)")
+        );
+
+        let fallback = "NAME='Test Linux'\nID=test\n";
+        assert_eq!(parse_os_release_pretty(fallback).as_deref(), Some("Test Linux"));
+        assert_eq!(parse_os_release_pretty(""), None);
+    }
+}

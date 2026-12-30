@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { MouseEvent } from "react";
+import { useI18n } from "../../i18n/I18nContext";
 import type { TelemetryPoint } from "../../types/agent";
 
 interface TelemetrySplineChartProps {
@@ -28,6 +29,7 @@ function toSmoothPath(coords: Array<{ x: number; y: number }>): string {
 }
 
 export function TelemetrySplineChart({ points }: TelemetrySplineChartProps) {
+  const { t } = useI18n();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const width = 420;
@@ -119,7 +121,7 @@ export function TelemetrySplineChart({ points }: TelemetrySplineChartProps) {
           viewBox={`0 0 ${width} ${height}`}
           className="h-32 w-full cursor-crosshair overflow-visible"
           role="img"
-          aria-label="Live RAM and CPU adaptive spline chart"
+          aria-label={t.dashboard.splineChartAria}
           onMouseMove={handleMouseMove}
           onMouseLeave={() => setHoverIdx(null)}
         >

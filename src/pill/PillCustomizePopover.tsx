@@ -108,8 +108,8 @@ export function PillCustomizePopover({
 
       <div className={`flex items-center justify-between rounded-2xl px-3 py-2 ${surfaceCls}`}>
         <div>
-          <p className="text-[11px] font-semibold">Auto-Collapse</p>
-          <p className={`text-[9.5px] ${mutedCls}`}>{t.settings.pillAutoCollapse}</p>
+          <p className="text-[11px] font-semibold">{t.settings.pillAutoCollapse}</p>
+          <p className={`text-[9.5px] ${mutedCls}`}>{t.settings.pillAutoCollapseSub}</p>
         </div>
         <button
           type="button"
@@ -134,8 +134,8 @@ export function PillCustomizePopover({
 
       <div className={`flex items-center justify-between rounded-2xl px-3 py-2 ${surfaceCls}`}>
         <div>
-          <p className="text-[11px] font-semibold">Auto-Hide Fullscreen</p>
-          <p className={`text-[9.5px] ${mutedCls}`}>{t.settings.pillAutoHideFs}</p>
+          <p className="text-[11px] font-semibold">{t.settings.pillAutoHideFs}</p>
+          <p className={`text-[9.5px] ${mutedCls}`}>{t.settings.pillAutoHideFsSub}</p>
         </div>
         <button
           type="button"

@@ -25,12 +25,14 @@ import type {
   DiagnosticTriggerContext,
   DriverHealthReport,
   MaintenanceSubTab,
+  PlatformInfo,
   PowerPlanInfo,
   WindowsDriverUpdateReport,
   WingetCheckReport,
 } from "../types/agent";
 
 interface MaintenanceViewProps {
+  platform: PlatformInfo;
   initialSubTab?: MaintenanceSubTab;
   isAdmin: boolean;
   onSubTabChange?: (tab: MaintenanceSubTab) => void;
@@ -38,12 +40,17 @@ interface MaintenanceViewProps {
 }
 
 export function MaintenanceView({
+  platform,
   initialSubTab = "cleaner",
   isAdmin,
   onSubTabChange,
   onAnalyzeWithAI,
 }: MaintenanceViewProps) {
   const { lang, t } = useI18n();
+  const capabilities = platform.capabilities;
+  const crashDiagnosticsSupported = capabilities.powershellDiagnostics;
+  const driverDiagnosticsSupported = capabilities.powershellDiagnostics;
+  const wingetSupported = capabilities.winget;
   const [subTab, setSubTab] = useState<MaintenanceSubTab>(initialSubTab);
 
   useEffect(() => {
@@ -92,13 +99,17 @@ export function MaintenanceView({
   }, []);
 
   const loadPowerPlans = useCallback(async () => {
+    if (!capabilities.powershellDiagnostics) {
+      setPowerPlans([]);
+      return;
+    }
     try {
       const plans = await aegisBridge.getPowerPlans();
       setPowerPlans(plans);
     } catch {
       // ignore gracefully
     }
-  }, []);
+  }, [capabilities.powershellDiagnostics]);
 
   const runCacheScan = useCallback(async () => {
     setScanBusy(true);
@@ -115,6 +126,10 @@ export function MaintenanceView({
   }, [showNotice]);
 
   const runCrashScan = useCallback(async () => {
+    if (!crashDiagnosticsSupported) {
+      setCrashLoaded(true);
+      return;
+    }
     setCrashBusy(true);
     try {
       const logs = await aegisBridge.readWindowsEventLogs(48, 40);
@@ -125,9 +140,12 @@ export function MaintenanceView({
     } finally {
       setCrashBusy(false);
     }
-  }, [showNotice]);
+  }, [crashDiagnosticsSupported, showNotice]);
 
   const runDriverScan = useCallback(async () => {
+    if (!driverDiagnosticsSupported) {
+      return;
+    }
     setDriverBusy(true);
     try {
       const report = await aegisBridge.checkDriverHealth();
@@ -137,9 +155,12 @@ export function MaintenanceView({
     } finally {
       setDriverBusy(false);
     }
-  }, [showNotice]);
+  }, [driverDiagnosticsSupported, showNotice]);
 
   const runWingetScan = useCallback(async () => {
+    if (!wingetSupported) {
+      return;
+    }
     setWingetBusy(true);
     try {
       const report = await aegisBridge.checkWingetPackages();
@@ -149,7 +170,7 @@ export function MaintenanceView({
     } finally {
       setWingetBusy(false);
     }
-  }, [showNotice]);
+  }, [showNotice, wingetSupported]);
 
   useEffect(() => {
     setSubTab(initialSubTab);
@@ -302,36 +323,38 @@ export function MaintenanceView({
         </div>
 
         {/* Compact Power Plan Switcher */}
-        <div className="aegis-card flex items-center gap-1 rounded-full p-1">
-          <span className="aegis-text-muted hidden items-center gap-1 pl-2.5 pr-1 text-[11px] font-semibold sm:inline-flex">
-            <BatteryCharging className="h-3.5 w-3.5" />
-            {t.maintenance.powerLabel}
-          </span>
-          {(
-            [
-              { key: "saver", label: t.common.powerSaver },
-              { key: "balanced", label: t.common.powerBalanced },
-              { key: "performance", label: t.common.powerPerformance },
-            ] as const
-          ).map((mode) => {
-            const isAct = activeMode === mode.key;
-            return (
-              <button
-                key={mode.key}
-                type="button"
-                disabled={powerBusy}
-                onClick={() => void handleSwitchPower(mode.key)}
-                className={`rounded-full px-3 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
-                  isAct
-                    ? "bg-[#141416] text-white"
-                    : "aegis-text-secondary hover:bg-zinc-500/10"
-                }`}
-              >
-                {mode.label}
-              </button>
-            );
-          })}
-        </div>
+        {capabilities.powershellDiagnostics && (
+          <div className="aegis-card flex items-center gap-1 rounded-full p-1">
+            <span className="aegis-text-muted hidden items-center gap-1 pl-2.5 pr-1 text-[11px] font-semibold sm:inline-flex">
+              <BatteryCharging className="h-3.5 w-3.5" />
+              {t.maintenance.powerLabel}
+            </span>
+            {(
+              [
+                { key: "saver", label: t.common.powerSaver },
+                { key: "balanced", label: t.common.powerBalanced },
+                { key: "performance", label: t.common.powerPerformance },
+              ] as const
+            ).map((mode) => {
+              const isAct = activeMode === mode.key;
+              return (
+                <button
+                  key={mode.key}
+                  type="button"
+                  disabled={powerBusy}
+                  onClick={() => void handleSwitchPower(mode.key)}
+                  className={`rounded-full px-3 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+                    isAct
+                      ? "bg-[#141416] text-white"
+                      : "aegis-text-secondary hover:bg-zinc-500/10"
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {toast && (
@@ -459,18 +482,24 @@ export function MaintenanceView({
               <h2 className="aegis-text-primary text-sm font-bold">{t.maintenance.crashTitle}</h2>
               <p className="aegis-text-muted text-xs">{t.maintenance.crashSub}</p>
             </div>
-            <button
-              type="button"
-              disabled={crashBusy}
-              onClick={() => void runCrashScan()}
-              className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${crashBusy ? "animate-spin" : ""}`} />
-              {t.maintenance.reloadLogs}
-            </button>
+            {crashDiagnosticsSupported && (
+              <button
+                type="button"
+                disabled={crashBusy}
+                onClick={() => void runCrashScan()}
+                className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${crashBusy ? "animate-spin" : ""}`} />
+                {t.maintenance.reloadLogs}
+              </button>
+            )}
           </div>
 
-          {crashBusy && !crashLoaded ? (
+          {!crashDiagnosticsSupported ? (
+            <div className="aegis-card rounded-[22px] p-8 text-center text-xs aegis-text-muted">
+              {t.platform.maintenanceUnavailable}
+            </div>
+          ) : crashBusy && !crashLoaded ? (
             <div className="aegis-card rounded-[22px] p-8 text-center text-xs aegis-text-muted">
               {t.maintenance.scanningEvents}
             </div>
@@ -544,7 +573,9 @@ export function MaintenanceView({
               <h2 className="mt-1 text-lg font-bold text-white">
                 {driverReport
                   ? `${driverReport.manufacturer} ${driverReport.model}`
-                  : t.maintenance.scanningDevices}
+                  : driverDiagnosticsSupported
+                    ? t.maintenance.scanningDevices
+                    : t.platform.driverUpdateUnavailable}
               </h2>
               {driverReport && (
                 <p className="mt-1 text-xs text-zinc-300 tabular-nums">
@@ -553,26 +584,34 @@ export function MaintenanceView({
                 </p>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={winUpdateBusy}
-                onClick={() => void handleCheckWinUpdateDrivers()}
-                className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-bold text-[#141416] transition hover:bg-zinc-200 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${winUpdateBusy ? "animate-spin" : ""}`} />
-                {winUpdateBusy ? t.maintenance.checkingWinUpdate : t.maintenance.checkWinUpdate}
-              </button>
-              <button
-                type="button"
-                onClick={() => void aegisBridge.openWindowsUpdateOptionalDrivers()}
-                className="inline-flex items-center gap-1.5 rounded-full bg-white/12 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/20"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                {t.maintenance.openWinUpdate}
-              </button>
-            </div>
+            {driverDiagnosticsSupported && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={winUpdateBusy}
+                  onClick={() => void handleCheckWinUpdateDrivers()}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-bold text-[#141416] transition hover:bg-zinc-200 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${winUpdateBusy ? "animate-spin" : ""}`} />
+                  {winUpdateBusy ? t.maintenance.checkingWinUpdate : t.maintenance.checkWinUpdate}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void aegisBridge.openWindowsUpdateOptionalDrivers()}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-white/12 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/20"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  {t.maintenance.openWinUpdate}
+                </button>
+              </div>
+            )}
           </section>
+
+          {!driverDiagnosticsSupported && (
+            <div className="aegis-card rounded-[22px] p-8 text-center text-xs aegis-text-muted">
+              {t.platform.driverUpdateUnavailable}
+            </div>
+          )}
 
           {winUpdateReport && (
             <section className="aegis-card rounded-[20px] p-4">
@@ -740,20 +779,30 @@ export function MaintenanceView({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="aegis-text-primary text-sm font-bold">{t.maintenance.wingetTitle}</h2>
-              <p className="aegis-text-muted text-xs">{wingetReport?.statusMessage ?? ""}</p>
+              <p className="aegis-text-muted text-xs">
+                {wingetSupported
+                  ? wingetReport?.statusMessage ?? ""
+                  : t.platform.wingetUnavailable}
+              </p>
             </div>
-            <button
-              type="button"
-              disabled={wingetBusy}
-              onClick={() => void runWingetScan()}
-              className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${wingetBusy ? "animate-spin" : ""}`} />
-              {t.maintenance.wingetRecheck}
-            </button>
+            {wingetSupported && (
+              <button
+                type="button"
+                disabled={wingetBusy}
+                onClick={() => void runWingetScan()}
+                className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${wingetBusy ? "animate-spin" : ""}`} />
+                {t.maintenance.wingetRecheck}
+              </button>
+            )}
           </div>
 
-          {wingetBusy && !wingetReport ? (
+          {!wingetSupported ? (
+            <div className="aegis-card rounded-[22px] p-8 text-center text-xs aegis-text-muted">
+              {t.platform.wingetUnavailable}
+            </div>
+          ) : wingetBusy && !wingetReport ? (
             <div className="aegis-card rounded-[22px] p-8 text-center text-xs aegis-text-muted">
               {t.maintenance.wingetScanning}
             </div>

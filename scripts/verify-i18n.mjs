@@ -368,7 +368,7 @@ function scanFile(filePath, patterns, label, options = {}) {
 
   // Narrow, documented allowlist ONLY for Windows OS Indonesian locale parser tokens
   const osLocaleAllowlist = [
-    path.join("src-tauri", "src", "autostart.rs") + ":69",
+    path.join("src-tauri", "src", "autostart.rs") + ":72",
     path.join("src-tauri", "src", "tools", "tier1_readonly.rs") + ":722",
     path.join("src-tauri", "src", "tools", "tier1_readonly.rs") + ":726",
     path.join("src-tauri", "src", "tools", "tier1_readonly.rs") + ":782",

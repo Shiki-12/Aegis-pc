@@ -254,7 +254,177 @@ fn extract_exe_icon_uncached(exe_path: &str) -> Option<String> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn extract_exe_icon_uncached(exe_path: &str) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use std::path::{Path, PathBuf};
+
+    let exe = Path::new(exe_path);
+    if !exe.is_file() {
+        return None;
+    }
+    let exe_name = exe.file_name()?.to_string_lossy().into_owned();
+    let exe_lower = exe_name.to_ascii_lowercase();
+
+    // 1. Resolve matching .desktop entry to get the icon theme name.
+    let mut icon_name: Option<String> = None;
+    let mut app_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(data_home) = dirs::data_dir() {
+        app_dirs.push(data_home.join("applications"));
+    }
+    let data_dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| {
+        "/usr/local/share:/usr/share:/var/lib/flatpak/exports/share".to_string()
+    });
+    for base in data_dirs.split(':').filter(|s| !s.trim().is_empty()) {
+        app_dirs.push(PathBuf::from(base).join("applications"));
+    }
+    for dir in &app_dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut exec_basename: Option<String> = None;
+            let mut icon_value: Option<String> = None;
+            let mut in_entry = false;
+            for line in raw.lines() {
+                let line = line.trim();
+                if line.starts_with('[') {
+                    in_entry = line == "[Desktop Entry]";
+                    continue;
+                }
+                if !in_entry || line.starts_with('#') {
+                    continue;
+                }
+                let Some((key, value)) = line.split_once('=') else {
+                    continue;
+                };
+                match key.trim() {
+                    "Exec" if exec_basename.is_none() => {
+                        let val = value.trim();
+                        let token = if let Some(rest) = val.strip_prefix('"') {
+                            rest.split('"').next().unwrap_or("")
+                        } else {
+                            val.split_whitespace().next().unwrap_or("")
+                        };
+                        if !token.is_empty() {
+                            exec_basename = Path::new(token)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned());
+                        }
+                    }
+                    "Icon" if icon_value.is_none() => {
+                        let trimmed = value.trim();
+                        if !trimmed.is_empty() {
+                            icon_value = Some(trimmed.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let matches = exec_basename
+                .as_deref()
+                .map(|b| b.eq_ignore_ascii_case(&exe_lower))
+                .unwrap_or(false);
+            if matches {
+                if let Some(icon) = icon_value {
+                    if icon.starts_with('/') {
+                        if let Ok(bytes) = std::fs::read(&icon) {
+                            let mime = if icon.ends_with(".svg") {
+                                "image/svg+xml"
+                            } else {
+                                "image/png"
+                            };
+                            return Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
+                        }
+                    } else {
+                        icon_name = Some(icon);
+                        break;
+                    }
+                }
+            }
+        }
+        if icon_name.is_some() {
+            break;
+        }
+    }
+
+    let candidates: Vec<String> = icon_name
+        .into_iter()
+        .chain(std::iter::once(exe_name.clone()))
+        .collect();
+
+    let mut icon_roots: Vec<PathBuf> = Vec::new();
+    if let Some(data_home) = dirs::data_dir() {
+        icon_roots.push(data_home.join("icons"));
+    }
+    for base in data_dirs.split(':').filter(|s| !s.trim().is_empty()) {
+        icon_roots.push(PathBuf::from(base).join("icons"));
+    }
+    icon_roots.push(PathBuf::from("/usr/share/icons"));
+    icon_roots.push(PathBuf::from("/usr/share/pixmaps"));
+
+    match resolve_linux_icon_file(&candidates, &icon_roots) {
+        Some((path, mime)) => std::fs::read(path)
+            .ok()
+            .map(|bytes| format!("data:{mime};base64,{}", STANDARD.encode(bytes))),
+        None => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_linux_icon_file(
+    names: &[String],
+    roots: &[std::path::PathBuf],
+) -> Option<(std::path::PathBuf, &'static str)> {
+    let sizes = ["32x32", "48x48", "64x64", "scalable", "256x256", "512x512"];
+    let themes = ["hicolor", "Adwaita", "breeze", "Papirus"];
+    for raw_name in names {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let base = name.trim_end_matches(".png").trim_end_matches(".svg");
+        for root in roots {
+            // Direct /usr/share/pixmaps/<name>.png
+            for ext in ["png", "svg"] {
+                let direct = root.join(format!("{base}.{ext}"));
+                if direct.is_file() {
+                    return Some((
+                        direct,
+                        if ext == "svg" { "image/svg+xml" } else { "image/png" },
+                    ));
+                }
+            }
+            for theme in themes {
+                for size in sizes {
+                    for ext in ["png", "svg"] {
+                        let candidate = root
+                            .join(theme)
+                            .join(size)
+                            .join("apps")
+                            .join(format!("{base}.{ext}"));
+                        if candidate.is_file() {
+                            return Some((
+                                candidate,
+                                if ext == "svg" { "image/svg+xml" } else { "image/png" },
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn extract_exe_icon_uncached(_exe_path: &str) -> Option<String> {
     None
 }

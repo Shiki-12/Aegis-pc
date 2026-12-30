@@ -29,7 +29,7 @@ export function FleetClientPanel({ status, onDisconnect }: FleetClientPanelProps
               {status.clientWaitingApproval ? t.fleet.waitingApprovalTitle : t.fleet.managedBy}
             </p>
             <h2 className="text-lg font-bold text-white">
-              {status.clientServerName || "Fleet Server"}
+              {status.clientServerName || t.fleet.serverFallback}
             </h2>
             <p className="font-mono text-[11px] text-zinc-400">
               {status.clientWaitingApproval
@@ -75,7 +75,7 @@ export function FleetClientPanel({ status, onDisconnect }: FleetClientPanelProps
               <div className="aegis-subtle-surface rounded-xl p-3">
                 <p className="aegis-text-muted flex items-center gap-1 text-[10px]">
                   <Cpu className="h-3 w-3" />
-                  CPU / RAM
+                  {t.fleet.cpuRamLabel}
                 </p>
                 <p className="aegis-text-primary font-semibold">{hw.cpuModel}</p>
                 <p className="aegis-text-secondary text-[11px]">{hw.ramSummary}</p>

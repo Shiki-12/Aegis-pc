@@ -12,9 +12,11 @@ import {
   Thermometer,
   X,
 } from "lucide-react";
+import { formatMessage } from "../i18n/format";
 import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import { agentBridge } from "../services/agentBridge";
+import { supportsUacElevation } from "../services/platform";
 import type {
   DetailsSubTab,
   DiagnosticTriggerContext,
@@ -22,6 +24,7 @@ import type {
   HardwareProfile,
   NetworkSnapshot,
   PerformanceSnapshot,
+  PlatformInfo,
   ProcessesSnapshot,
   StartupServicesSnapshot,
   ThermalSnapshot,
@@ -34,6 +37,7 @@ import { StartupServicesSubTab } from "./details/StartupServicesSubTab";
 import { ThermalSubTab } from "./details/ThermalSubTab";
 
 interface DetailsViewProps {
+  platform: PlatformInfo;
   initialSubTab?: DetailsSubTab;
   onSubTabChange?: (tab: DetailsSubTab) => void;
   onAnalyzeWithAI: (ctx: DiagnosticTriggerContext) => void;
@@ -41,12 +45,15 @@ interface DetailsViewProps {
 }
 
 export function DetailsView({
+  platform,
   initialSubTab = "performance",
   onSubTabChange,
   onAnalyzeWithAI,
   onAskAiAboutPc,
 }: DetailsViewProps) {
   const { t } = useI18n();
+  const canElevate = supportsUacElevation(platform);
+  const restartAsAdmin = canElevate ? () => void aegisBridge.restartAsAdmin() : undefined;
   const [subTab, setSubTab] = useState<DetailsSubTab>(initialSubTab);
   const [livePaused, setLivePaused] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -145,7 +152,7 @@ export function DetailsView({
   const handleOpenLocation = async (pid: number) => {
     try {
       const path = await aegisBridge.openProcessLocation(pid);
-      setFeedback({ kind: "ok", message: `Opened location: ${path}` });
+      setFeedback({ kind: "ok", message: formatMessage(t.details.openedLocation, { path }) });
     } catch (err) {
       setFeedback({ kind: "err", message: String(err) });
     }
@@ -243,7 +250,7 @@ export function DetailsView({
               className="aegis-subtle-surface aegis-text-primary inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition hover:opacity-85"
             >
               {livePaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-              {livePaused ? "Resume Live" : "Pause"}
+              {livePaused ? t.details.resumeLive : t.details.pauseLive}
             </button>
           )}
           <button
@@ -253,7 +260,7 @@ export function DetailsView({
             className="inline-flex items-center gap-1.5 rounded-full bg-[#141416] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            Refresh
+            {t.common.refresh}
           </button>
         </div>
       </div>
@@ -261,7 +268,7 @@ export function DetailsView({
       {/* Sub-Tabs Navigation */}
       <nav
         className="aegis-card flex flex-wrap gap-1.5 rounded-[20px] p-1.5"
-        aria-label="Details Monitor Sub-tabs"
+        aria-label={t.details.subTabsAria}
       >
         {subTabs.map((tab) => {
           const Icon = tab.icon;
@@ -307,11 +314,16 @@ export function DetailsView({
       )}
 
       {subTab === "performance" && (
-        <PerformanceSubTab data={performance} onAnalyzeWithAI={onAnalyzeWithAI} />
+        <PerformanceSubTab
+          data={performance}
+          platform={platform}
+          onAnalyzeWithAI={onAnalyzeWithAI}
+        />
       )}
       {subTab === "processes" && (
         <ProcessesSubTab
           data={processes}
+          platform={platform}
           groupedData={groupedProcesses}
           onOpenLocation={(pid) => void handleOpenLocation(pid)}
           onTerminateProcess={(pid, name) => void handleTerminateProcess(pid, name)}
@@ -322,32 +334,36 @@ export function DetailsView({
       {subTab === "network" && (
         <NetworkSubTab
           data={network}
-          onRestartAsAdmin={() => void aegisBridge.restartAsAdmin()}
+          platform={platform}
+          onRestartAsAdmin={restartAsAdmin}
           onAnalyzeWithAI={onAnalyzeWithAI}
         />
       )}
       {subTab === "startup" && (
         <StartupServicesSubTab
           data={startupServices}
+          platform={platform}
           onToggleStartup={(id, enabled) => void handleToggleStartup(id, enabled)}
           onControlService={(svc, act) => void handleControlService(svc, act)}
-          onRestartAsAdmin={() => void aegisBridge.restartAsAdmin()}
+          onRestartAsAdmin={restartAsAdmin}
           onAnalyzeWithAI={onAnalyzeWithAI}
         />
       )}
       {subTab === "thermal" && (
         <ThermalSubTab
           data={thermal}
-          onRestartAsAdmin={() => void aegisBridge.restartAsAdmin()}
+          platform={platform}
+          onRestartAsAdmin={restartAsAdmin}
           onAnalyzeWithAI={onAnalyzeWithAI}
         />
       )}
       {subTab === "about" && (
         <AboutComputerSubTab
           profile={hardwareProfile}
+          platform={platform}
           refreshing={loading}
           onRefresh={() => void fetchActiveSubTab(true)}
-          onRestartAsAdmin={() => void aegisBridge.restartAsAdmin()}
+          onRestartAsAdmin={restartAsAdmin}
           onAskAiAboutPc={(prompt) => onAskAiAboutPc?.(prompt)}
         />
       )}

@@ -162,6 +162,32 @@ pub struct AccountStatus {
     pub auto_sync: bool,
     pub email_verified: bool,
     pub auth_provider: String,
+    pub credential_storage_supported: bool,
+    pub credential_storage_message: Option<String>,
+}
+
+fn credential_storage_supported() -> bool {
+    cfg!(target_os = "windows")
+}
+
+fn credential_storage_message() -> String {
+    if credential_storage_supported() {
+        "Windows DPAPI credential protection is available.".to_string()
+    } else {
+        tr(
+            "Secure credential storage is not available on Linux yet. Account sign-in stays disabled until Secret Service keyring support is added.",
+            "Penyimpanan kredensial aman belum tersedia di Linux. Login akun dinonaktifkan sampai dukungan keyring Secret Service ditambahkan.",
+        )
+        .to_string()
+    }
+}
+
+fn ensure_credential_storage() -> Result<(), String> {
+    if credential_storage_supported() {
+        Ok(())
+    } else {
+        Err(credential_storage_message())
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -240,7 +266,7 @@ struct DriveFileEntry {
 }
 
 fn account_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|base| base.join("AegisPC"))
+    crate::platform::paths::config_dir()
 }
 
 fn config_path() -> Option<PathBuf> {
@@ -288,60 +314,74 @@ fn mask_client_id(id: &str) -> Option<String> {
 }
 
 fn load_session() -> Option<StoredAccountSession> {
-    let mut sess = session_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|raw| serde_json::from_str::<StoredAccountSession>(&raw).ok())?;
-
-    // Transparently migrate legacy `v1:` XOR tokens (and plaintext access_token) to `v2:dpapi:`
-    let mut migrated = false;
-    if let Some(ref rt) = sess.refresh_token_enc {
-        if rt.starts_with("v1:") {
-            match unprotect_secret_result(rt) {
-                Ok(plain) => {
-                    sess.refresh_token_enc = Some(protect_secret(&plain));
-                    migrated = true;
-                }
-                Err(_) => return None,
-            }
-        }
-    }
-    if let Some(ref jwt) = sess.aegis_jwt_enc {
-        if jwt.starts_with("v1:") {
-            match unprotect_secret_result(jwt) {
-                Ok(plain) => {
-                    sess.aegis_jwt_enc = Some(protect_secret(&plain));
-                    migrated = true;
-                }
-                Err(_) => return None,
-            }
-        }
-    }
-    if !sess.access_token.is_empty() && !sess.access_token.starts_with("v2:dpapi:") {
-        sess.access_token = protect_secret(&sess.access_token);
-        migrated = true;
+    // Fail closed outside Windows until a real Secret Service keyring backend is wired.
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
     }
 
-    // Validate DPAPI integrity on load; if moved to another Windows user/PC, gracefully fall back to Local Profile
-    if let Some(ref jwt) = sess.aegis_jwt_enc {
-        if jwt.starts_with("v2:dpapi:") && unprotect_secret_result(jwt).is_err() {
-            return None;
+    #[cfg(target_os = "windows")]
+    {
+        let mut sess = session_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|raw| serde_json::from_str::<StoredAccountSession>(&raw).ok())?;
+
+        // Transparently migrate legacy `v1:` XOR tokens (and plaintext access_token) to `v2:dpapi:`
+        let mut migrated = false;
+        if let Some(ref rt) = sess.refresh_token_enc {
+            if rt.starts_with("v1:") {
+                match unprotect_secret_result(rt) {
+                    Ok(plain) => {
+                        sess.refresh_token_enc = Some(protect_secret(&plain).ok()?);
+                        migrated = true;
+                    }
+                    Err(_) => return None,
+                }
+            }
         }
+        if let Some(ref jwt) = sess.aegis_jwt_enc {
+            if jwt.starts_with("v1:") {
+                match unprotect_secret_result(jwt) {
+                    Ok(plain) => {
+                        sess.aegis_jwt_enc = Some(protect_secret(&plain).ok()?);
+                        migrated = true;
+                    }
+                    Err(_) => return None,
+                }
+            }
+        }
+        if !sess.access_token.is_empty() && !sess.access_token.starts_with("v2:dpapi:") {
+            sess.access_token = protect_secret(&sess.access_token).ok()?;
+            migrated = true;
+        }
+
+        // Validate DPAPI integrity on load; if moved to another Windows user/PC, gracefully fall back to Local Profile
+        if let Some(ref jwt) = sess.aegis_jwt_enc {
+            if jwt.starts_with("v2:dpapi:") && unprotect_secret_result(jwt).is_err() {
+                return None;
+            }
+        }
+        if migrated {
+            let _ = save_session(&sess);
+        }
+        Some(sess)
     }
-    if migrated {
-        let _ = save_session(&sess);
-    }
-    Some(sess)
 }
 
 fn save_session(sess: &StoredAccountSession) -> Result<(), String> {
-    let path = session_path().ok_or_else(|| "Could not resolve %APPDATA% directory.".to_string())?;
+    if !credential_storage_supported() {
+        return Err(credential_storage_message());
+    }
+    let path = session_path()
+        .ok_or_else(|| "Could not resolve the AegisPC configuration directory.".to_string())?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
+        crate::platform::paths::ensure_private_dir(parent)
             .map_err(|e| format!("Failed to create AegisPC config folder: {e}"))?;
     }
     let json = serde_json::to_string_pretty(sess)
         .map_err(|e| format!("Failed to serialize account session: {e}"))?;
-    std::fs::write(path, json).map_err(|e| format!("Failed to save account session: {e}"))
+    crate::platform::paths::write_private_file(&path, json.as_bytes())
+        .map_err(|e| format!("Failed to save account session: {e}"))
 }
 
 fn delete_session() {
@@ -425,6 +465,7 @@ fn dpapi_unprotect_bytes(cipher: &[u8]) -> Result<Vec<u8>, String> {
     Ok(owned)
 }
 
+#[cfg(target_os = "windows")]
 fn legacy_xor_unprotect(body: &str) -> Result<String, String> {
     let raw = URL_SAFE_NO_PAD
         .decode(body)
@@ -440,22 +481,28 @@ fn legacy_xor_unprotect(body: &str) -> Result<String, String> {
 
 /// Encrypts sensitive tokens bound to the current Windows user via native Win32 DPAPI.
 /// Output format: `v2:dpapi:<base64url>`.
-fn protect_secret(plain: &str) -> String {
+/// On Linux this fails closed until a Secret Service keyring backend is integrated.
+fn protect_secret(plain: &str) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
         if let Ok(cipher) = dpapi_protect_bytes(plain.as_bytes()) {
-            return format!("{DPAPI_PREFIX}{}", URL_SAFE_NO_PAD.encode(cipher));
+            return Ok(format!("{DPAPI_PREFIX}{}", URL_SAFE_NO_PAD.encode(cipher)));
         }
+        // Preserve the legacy Windows fallback only when DPAPI itself is unavailable.
+        let key = b"AEGIS_LOCAL_CRED_V1";
+        let xored: Vec<u8> = plain
+            .as_bytes()
+            .iter()
+            .enumerate()
+            .map(|(i, b)| b ^ key[i % key.len()])
+            .collect();
+        Ok(format!("v1:{}", URL_SAFE_NO_PAD.encode(xored)))
     }
-    // Non-Windows fallback for cross-platform compilation only
-    let key = b"AEGIS_LOCAL_CRED_V1";
-    let xored: Vec<u8> = plain
-        .as_bytes()
-        .iter()
-        .enumerate()
-        .map(|(i, b)| b ^ key[i % key.len()])
-        .collect();
-    format!("v1:{}", URL_SAFE_NO_PAD.encode(xored))
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = plain;
+        Err(credential_storage_message())
+    }
 }
 
 fn unprotect_secret_result(encoded: &str) -> Result<String, String> {
@@ -472,11 +519,19 @@ fn unprotect_secret_result(encoded: &str) -> Result<String, String> {
         #[cfg(not(target_os = "windows"))]
         {
             let _ = raw;
-            return Err("DPAPI is only available on Windows.".to_string());
+            return Err(credential_storage_message());
         }
     }
     if let Some(body) = encoded.strip_prefix("v1:") {
-        return legacy_xor_unprotect(body);
+        #[cfg(target_os = "windows")]
+        {
+            return legacy_xor_unprotect(body);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = body;
+            return Err(credential_storage_message());
+        }
     }
     Err("Unrecognized secret encoding format.".to_string())
 }
@@ -634,6 +689,8 @@ fn build_status_snapshot() -> AccountStatus {
             auto_sync: prefs.auto_sync,
             email_verified: sess.email_verified,
             auth_provider: sess.auth_provider,
+            credential_storage_supported: credential_storage_supported(),
+            credential_storage_message: Some(credential_storage_message()),
         }
     } else {
         AccountStatus {
@@ -659,6 +716,8 @@ fn build_status_snapshot() -> AccountStatus {
             auto_sync: prefs.auto_sync,
             email_verified: false,
             auth_provider: "local".to_string(),
+            credential_storage_supported: credential_storage_supported(),
+            credential_storage_message: Some(credential_storage_message()),
         }
     }
 }
@@ -807,10 +866,10 @@ pub async fn save_google_oauth_config(
     client_secret: Option<String>,
 ) -> Result<AccountStatus, String> {
     tokio::task::spawn_blocking(move || -> Result<AccountStatus, String> {
-        let path =
-            config_path().ok_or_else(|| "Could not resolve %APPDATA% directory.".to_string())?;
+        let path = config_path()
+            .ok_or_else(|| "Could not resolve the AegisPC configuration directory.".to_string())?;
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
+            crate::platform::paths::ensure_private_dir(parent)
                 .map_err(|e| format!("Failed to create config folder: {e}"))?;
         }
         let cfg = AccountOAuthConfig {
@@ -819,7 +878,8 @@ pub async fn save_google_oauth_config(
         };
         let json = serde_json::to_string_pretty(&cfg)
             .map_err(|e| format!("Failed to serialize OAuth config: {e}"))?;
-        std::fs::write(path, json).map_err(|e| format!("Failed to write OAuth config: {e}"))?;
+        crate::platform::paths::write_private_file(&path, json.as_bytes())
+            .map_err(|e| format!("Failed to write OAuth config: {e}"))?;
         Ok(build_status_snapshot())
     })
     .await
@@ -828,6 +888,7 @@ pub async fn save_google_oauth_config(
 
 #[tauri::command]
 pub async fn sign_in_with_google(app: tauri::AppHandle) -> Result<AccountStatus, String> {
+    ensure_credential_storage()?;
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()
@@ -1013,7 +1074,7 @@ pub async fn sign_in_with_google(app: tauri::AppHandle) -> Result<AccountStatus,
             last_synced_at: Some(Local::now().format("%H:%M").to_string()),
             last_sync_status: Some(tr("Connected via Aegis Cloud", "Terhubung via Aegis Cloud").to_string()),
             provider: "aegis_cloud".to_string(),
-            aegis_jwt_enc: Some(protect_secret(jwt)),
+            aegis_jwt_enc: Some(protect_secret(jwt)?),
             plan_tier: user_obj.get("planTier").and_then(|v| v.as_str()).unwrap_or("free").to_string(),
             quota,
             sync_revision: 0,
@@ -1072,9 +1133,12 @@ pub async fn sign_in_with_google(app: tauri::AppHandle) -> Result<AccountStatus,
         name: info.name.unwrap_or_else(|| "Google User".to_string()),
         email: info.email.unwrap_or_default(),
         picture: info.picture,
-        access_token: protect_secret(&tokens.access_token),
+        access_token: protect_secret(&tokens.access_token)?,
         expires_at_unix,
-        refresh_token_enc: tokens.refresh_token.map(|rt| protect_secret(&rt)),
+        refresh_token_enc: tokens
+            .refresh_token
+            .map(|rt| protect_secret(&rt))
+            .transpose()?,
         last_synced_at: None,
         last_sync_status: Some(tr("Connected", "Terhubung").to_string()),
         provider: "direct_google".to_string(),
@@ -1151,7 +1215,7 @@ async fn finalize_cloud_auth_session(
         last_synced_at: Some(Local::now().format("%H:%M").to_string()),
         last_sync_status: Some(tr("Connected via Aegis Cloud", "Terhubung via Aegis Cloud").to_string()),
         provider: "aegis_cloud".to_string(),
-        aegis_jwt_enc: Some(protect_secret(jwt)),
+        aegis_jwt_enc: Some(protect_secret(jwt)?),
         plan_tier: user_obj.get("planTier").and_then(|v| v.as_str()).unwrap_or("free").to_string(),
         quota,
         sync_revision: 0,
@@ -1231,6 +1295,7 @@ pub async fn register_with_email(
     email: String,
     password: String,
 ) -> Result<EmailAuthStepResponse, String> {
+    ensure_credential_storage()?;
     let cloud_url = require_cloud_url()?;
     let http = build_http_client()?;
     let resp = http
@@ -1265,6 +1330,7 @@ pub async fn verify_email_otp(
     email: String,
     code: String,
 ) -> Result<AccountStatus, String> {
+    ensure_credential_storage()?;
     let cloud_url = require_cloud_url()?;
     let http = build_http_client()?;
     let prefs = load_preferences();
@@ -1331,6 +1397,7 @@ pub async fn sign_in_with_email(
     email: String,
     password: String,
 ) -> Result<AccountStatus, String> {
+    ensure_credential_storage()?;
     let cloud_url = require_cloud_url()?;
     let http = build_http_client()?;
     let prefs = load_preferences();
@@ -1509,10 +1576,10 @@ async fn ensure_valid_access_token(
         .json()
         .await
         .map_err(|e| format!("Invalid refresh JSON: {e}"))?;
-    sess.access_token = protect_secret(&tokens.access_token);
+    sess.access_token = protect_secret(&tokens.access_token)?;
     sess.expires_at_unix = Utc::now().timestamp() + tokens.expires_in.unwrap_or(3600) - 60;
     if let Some(new_rt) = tokens.refresh_token {
-        sess.refresh_token_enc = Some(protect_secret(&new_rt));
+        sess.refresh_token_enc = Some(protect_secret(&new_rt)?);
     }
     save_session(sess)?;
     Ok(tokens.access_token)
@@ -1758,8 +1825,10 @@ pub async fn import_local_profile_json(json_content: String) -> Result<String, S
 mod tests {
     use super::{
         apply_imported_sync_bundle, build_safe_sync_bundle, compute_pkce_challenge,
-        protect_secret, unprotect_secret, SyncRollbackSummary,
+        protect_secret, SyncRollbackSummary,
     };
+    #[cfg(target_os = "windows")]
+    use super::unprotect_secret;
     use crate::preferences::AppPreferences;
 
     #[test]
@@ -1816,12 +1885,19 @@ mod tests {
         assert!(!restored.auto_check_updates);
         assert_eq!(restored.fleet_watchlist, vec!["roblox".to_string()]);
 
-        let enc = protect_secret("rt-test-secret-123");
-        assert_ne!(enc, "rt-test-secret-123");
-        assert!(!enc.contains("rt-test-secret-123"));
         #[cfg(target_os = "windows")]
-        assert!(enc.starts_with("v2:dpapi:"));
-        assert_eq!(unprotect_secret(&enc).as_deref(), Some("rt-test-secret-123"));
+        {
+            let enc = protect_secret("rt-test-secret-123").expect("windows DPAPI secret");
+            assert_ne!(enc, "rt-test-secret-123");
+            assert!(!enc.contains("rt-test-secret-123"));
+            assert!(enc.starts_with("v2:dpapi:"));
+            assert_eq!(unprotect_secret(&enc).as_deref(), Some("rt-test-secret-123"));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(protect_secret("rt-test-secret-123").is_err());
+            assert!(super::unprotect_secret_result("v1:abc").is_err());
+        }
         assert!(super::unprotect_secret_result("v2:dpapi:NOT_VALID_CIPHERTEXT!!!").is_err());
         assert!(super::unprotect_secret_result("unknown-prefix:abc").is_err());
     }

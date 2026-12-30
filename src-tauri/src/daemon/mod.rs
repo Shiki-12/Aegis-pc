@@ -230,7 +230,7 @@ impl TelemetryState {
                     disks.refresh(true);
                 }
                 let cpu_pct = guard.system.as_ref().map(read_cpu_percent).unwrap_or(0);
-                let (ram_used, ram_total, ram_pct) = read_windows_memory();
+                let (ram_used, ram_total, ram_pct) = read_system_memory();
                 let (disk_free, disk_total, disk_free_pct) =
                     read_system_drive(guard.disks.as_ref());
                 guard.hygiene = collect_hygiene_metrics(cpu_pct, ram_pct, disk_free_pct);
@@ -287,7 +287,7 @@ impl TelemetryState {
                         }
                     }
                     let cpu_pct = guard.system.as_ref().map(read_cpu_percent).unwrap_or(0);
-                    let (ram_used, ram_total, ram_pct) = read_windows_memory();
+                    let (ram_used, ram_total, ram_pct) = read_system_memory();
                     let (disk_free, disk_total, disk_free_pct) =
                         read_system_drive(guard.disks.as_ref());
 
@@ -412,18 +412,30 @@ impl TelemetryState {
                                 &app,
                                 "DISK_LOW",
                                 if is_id {
-                                    "AegisPC — Ruang Disk C: Menipis"
+                                    "AegisPC — Ruang Disk Sistem Menipis"
                                 } else {
                                     "AegisPC — Low System Disk Space"
                                 },
                                 &if is_id {
+                                    if cfg!(target_os = "windows") {
+                                        format!(
+                                            "Drive C: hanya tersisa {:.1} GB ({}%). Buka tab Perawatan -> Cleaner untuk membersihkan Cache aman.",
+                                            snap.disk_free_gb, snap.disk_free_percent
+                                        )
+                                    } else {
+                                        format!(
+                                            "Partisi / hanya tersisa {:.1} GB ({}%). Buka tab Perawatan -> Cleaner untuk membersihkan Cache aman.",
+                                            snap.disk_free_gb, snap.disk_free_percent
+                                        )
+                                    }
+                                } else if cfg!(target_os = "windows") {
                                     format!(
-                                        "Drive C: hanya tersisa {:.1} GB ({}%). Buka tab Perawatan -> Cleaner untuk membersihkan Cache aman.",
+                                        "Drive C: has only {:.1} GB ({}%) free. Open Maintenance -> Cleaner to remove safe cache files.",
                                         snap.disk_free_gb, snap.disk_free_percent
                                     )
                                 } else {
                                     format!(
-                                        "Drive C: has only {:.1} GB ({}%) free. Open Maintenance -> Cleaner to remove safe cache files.",
+                                        "Root filesystem / has only {:.1} GB ({}%) free. Open Maintenance -> Cleaner to remove safe cache files.",
                                         snap.disk_free_gb, snap.disk_free_percent
                                     )
                                 },
@@ -459,13 +471,23 @@ impl TelemetryState {
                                         } else {
                                             "AegisPC — Application Crash Detected"
                                         },
-                                        &if is_id {
+                                        &if cfg!(target_os = "windows") {
+                                            if is_id {
+                                                format!(
+                                                    "Windows mencatat error baru pada {app_label} (Event ID {ev_id}). Buka Perawatan -> Crash & Log untuk penjelasan mudah."
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Windows logged a new error for {app_label} (Event ID {ev_id}). Open Maintenance -> Crash & Logs for details."
+                                                )
+                                            }
+                                        } else if is_id {
                                             format!(
-                                                "Windows mencatat error baru pada {app_label} (Event ID {ev_id}). Buka Perawatan -> Crash & Log untuk penjelasan mudah."
+                                                "Sistem mencatat error baru pada {app_label} (Event ID {ev_id}). Buka Perawatan -> Crash & Log untuk penjelasan mudah."
                                             )
                                         } else {
                                             format!(
-                                                "Windows logged a new error for {app_label} (Event ID {ev_id}). Open Maintenance -> Crash & Logs for details."
+                                                "System logs recorded a new error for {app_label} (Event ID {ev_id}). Open Maintenance -> Crash & Logs for details."
                                             )
                                         },
                                     );
@@ -503,7 +525,7 @@ fn read_cpu_percent(system: &System) -> u8 {
 
 /// Exact 1:1 Task Manager RAM telemetry via Win32 `GlobalMemoryStatusEx`.
 #[cfg(target_os = "windows")]
-fn read_windows_memory() -> (f64, f64, u8) {
+fn read_system_memory() -> (f64, f64, u8) {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
     let mut status = MEMORYSTATUSEX {
@@ -523,9 +545,88 @@ fn read_windows_memory() -> (f64, f64, u8) {
     (0.0, 0.0, 0)
 }
 
+/// Parses `/proc/meminfo`-style key/value kB lines into (total_bytes, available_bytes).
+pub(crate) fn parse_meminfo_total_available(raw: &str) -> Option<(u64, u64)> {
+    let mut total_kb: Option<u64> = None;
+    let mut available_kb: Option<u64> = None;
+    let mut free_kb: Option<u64> = None;
+    let mut buffers_kb: u64 = 0;
+    let mut cached_kb: u64 = 0;
+
+    for line in raw.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let mut fields = value.split_whitespace();
+        let Some(num) = fields.next().and_then(|v| v.parse::<u64>().ok()) else {
+            continue;
+        };
+        match key.trim() {
+            "MemTotal" => total_kb = Some(num),
+            "MemAvailable" => available_kb = Some(num),
+            "MemFree" => free_kb = Some(num),
+            "Buffers" => buffers_kb = num,
+            "Cached" => cached_kb = num,
+            _ => {}
+        }
+    }
+
+    let total_kb = total_kb?;
+    let available_kb = available_kb.unwrap_or_else(|| {
+        free_kb.unwrap_or(0)
+            .saturating_add(buffers_kb)
+            .saturating_add(cached_kb)
+    });
+    Some((
+        total_kb.saturating_mul(1024),
+        available_kb.min(total_kb).saturating_mul(1024),
+    ))
+}
+
 #[cfg(not(target_os = "windows"))]
-fn read_windows_memory() -> (f64, f64, u8) {
+fn read_system_memory() -> (f64, f64, u8) {
+    let parsed = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|raw| parse_meminfo_total_available(&raw));
+    if let Some((total_bytes, avail_bytes)) = parsed {
+        const GIB: f64 = 1_073_741_824.0;
+        let total_gb = ((total_bytes as f64 / GIB) * 10.0).round() / 10.0;
+        let used = total_bytes.saturating_sub(avail_bytes);
+        let used_gb = ((used as f64 / GIB) * 10.0).round() / 10.0;
+        let percent = if total_bytes > 0 {
+            ((used as f64 / total_bytes as f64) * 100.0).round().clamp(0.0, 100.0) as u8
+        } else {
+            0
+        };
+        return (used_gb, total_gb, percent);
+    }
+
+    // Fallback for non-Linux Unix targets (and rare /proc-less environments).
+    if let Ok(mut sys) = System::new() {
+        sys.refresh_memory();
+        let total = sys.total_memory();
+        let used = sys.used_memory();
+        if total > 0 {
+            const GIB: f64 = 1_073_741_824.0;
+            let total_gb = ((total as f64 / GIB) * 10.0).round() / 10.0;
+            let used_gb = ((used as f64 / GIB) * 10.0).round() / 10.0;
+            let percent = ((used as f64 / total as f64) * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u8;
+            return (used_gb, total_gb, percent);
+        }
+    }
     (0.0, 0.0, 0)
+}
+
+#[cfg(target_os = "windows")]
+fn preferred_mount_point() -> &'static str {
+    "C:\\"
+}
+
+#[cfg(not(target_os = "windows"))]
+fn preferred_mount_point() -> &'static str {
+    "/"
 }
 
 fn read_system_drive(disks: Option<&Disks>) -> (f64, f64, u8) {
@@ -533,9 +634,10 @@ fn read_system_drive(disks: Option<&Disks>) -> (f64, f64, u8) {
         return (0.0, 0.0, 0);
     };
     const GIB: f64 = 1_073_741_824.0;
+    let preferred = preferred_mount_point();
     let target = disks
         .iter()
-        .find(|d| d.mount_point().to_string_lossy().eq_ignore_ascii_case("C:\\"))
+        .find(|d| d.mount_point().to_string_lossy().eq_ignore_ascii_case(preferred))
         .or_else(|| disks.first());
 
     if let Some(disk) = target {
@@ -604,6 +706,7 @@ fn count_hkcu_run_entries() -> usize {
     0
 }
 
+#[cfg(target_os = "windows")]
 fn count_startup_folder_entries() -> usize {
     let Some(app_data) = dirs::data_dir() else {
         return 0;
@@ -622,12 +725,22 @@ fn count_startup_folder_entries() -> usize {
         .unwrap_or(0)
 }
 
-/// Bounded non-blocking directory size estimate for `%TEMP%` (max depth 2, max 1200 entries)
+#[cfg(not(target_os = "windows"))]
+fn count_startup_folder_entries() -> usize {
+    crate::platform::xdg::count_enabled_autostart_entries()
+}
+
+/// Bounded non-blocking directory size estimate (max depth 2, max 1200 entries)
 /// so idle CPU remains well below 1.5%.
 fn estimate_temp_reclaimable_gb() -> f64 {
-    let temp_dir = std::env::temp_dir();
+    #[cfg(target_os = "windows")]
+    let scan_dir = std::env::temp_dir();
+    #[cfg(not(target_os = "windows"))]
+    let scan_dir = crate::platform::paths::cache_dir()
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
     let mut visited = 0usize;
-    let total_bytes = sum_dir_bounded(&temp_dir, 0, 2, &mut visited, 1_200);
+    let total_bytes = sum_dir_bounded(&scan_dir, 0, 2, &mut visited, 1_200);
     ((total_bytes as f64 / 1_073_741_824.0) * 100.0).round() / 100.0
 }
 
@@ -671,7 +784,11 @@ fn sum_dir_bounded(
 }
 
 fn collect_hygiene_metrics(cpu_pct: u8, ram_pct: u8, disk_free_pct: u8) -> HygieneMetrics {
-    let startup_count = count_hkcu_run_entries() + count_startup_folder_entries();
+    let startup_count = if cfg!(target_os = "windows") {
+        count_hkcu_run_entries() + count_startup_folder_entries()
+    } else {
+        count_startup_folder_entries()
+    };
     let startup_score = (100usize.saturating_sub(startup_count * 4)).clamp(45, 100) as u8;
 
     let reclaimable_gb = estimate_temp_reclaimable_gb();
@@ -714,7 +831,7 @@ fn sample_snapshot(
     hygiene: &HygieneMetrics,
 ) -> LiveTelemetrySnapshot {
     let cpu_pct = system.map(|s| read_cpu_percent(s)).unwrap_or(0);
-    let (ram_used, ram_total, ram_pct) = read_windows_memory();
+    let (ram_used, ram_total, ram_pct) = read_system_memory();
     let (disk_free, disk_total, disk_free_pct) = read_system_drive(disks);
     let health_score = compute_health_score(
         cpu_pct,
@@ -747,5 +864,14 @@ mod tests {
     fn health_score_stays_within_bounds() {
         assert!(compute_health_score(10, 40, 50, 95, 95) >= 70);
         assert!(compute_health_score(95, 95, 5, 45, 45) <= 45);
+    }
+
+    #[test]
+    fn parses_linux_meminfo() {
+        let sample = "MemTotal:       16384000 kB\nMemFree:         2000000 kB\nMemAvailable:    8192000 kB\nBuffers:          100000 kB\nCached:          3000000 kB\n";
+        let (total, avail) =
+            super::parse_meminfo_total_available(sample).expect("meminfo should parse");
+        assert_eq!(total, 16_384_000 * 1024);
+        assert_eq!(avail, 8_192_000 * 1024);
     }
 }

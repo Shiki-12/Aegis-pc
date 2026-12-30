@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "../i18n/I18nContext";
 import { AegisLogo } from "./AegisLogo";
+import { supportsCredentialStorage } from "../services/platform";
 import type {
   AccountStatus,
   ActiveView,
@@ -33,6 +34,7 @@ import type {
   DetailsSubTab,
   FleetRole,
   MaintenanceSubTab,
+  PlatformInfo,
 } from "../types/agent";
 
 const ACCORDION_STORAGE_KEY = "aegis.sidebar.accordions.v2";
@@ -71,6 +73,7 @@ interface SidebarProps {
   fleetTotalCount: number;
   remoteRunning: boolean;
   account: AccountStatus;
+  platform: PlatformInfo;
   accountBusy: boolean;
   onSelectView: (view: ActiveView) => void;
   onSelectDetailsSubTab: (subTab: DetailsSubTab) => void;
@@ -95,6 +98,7 @@ export function Sidebar({
   fleetTotalCount,
   remoteRunning,
   account,
+  platform,
   accountBusy,
   onSelectView,
   onSelectDetailsSubTab,
@@ -108,6 +112,7 @@ export function Sidebar({
   onSignOut,
 }: SidebarProps) {
   const { t } = useI18n();
+  const credentialStorageSupported = supportsCredentialStorage(platform.capabilities, account);
   const [manualCollapsed, setManualCollapsed] = useState<boolean | null>(null);
   const [narrowViewport, setNarrowViewport] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth < 1080 : false,
@@ -165,7 +170,9 @@ export function Sidebar({
       ? account.lastSyncedAt
         ? `${t.nav.synced} • ${account.lastSyncedAt}`
         : account.lastSyncStatus || t.nav.synced
-      : t.nav.localOnly;
+      : !credentialStorageSupported
+        ? t.platform.credentialSignInDisabled
+        : t.nav.localOnly;
 
   const detailsItems: Array<{ id: DetailsSubTab; label: string }> = [
     { id: "performance", label: t.details.tabPerformance },
@@ -290,12 +297,17 @@ export function Sidebar({
             {!account.signedIn ? (
               <button
                 type="button"
-                disabled={accountBusy}
+                disabled={accountBusy || !credentialStorageSupported}
+                title={
+                  credentialStorageSupported
+                    ? t.nav.signInGoogle
+                    : t.platform.credentialSignInDisabled
+                }
                 onClick={() => {
                   setAccountMenuOpen(false);
                   onSignInGoogle();
                 }}
-                className="aegis-text-primary flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium hover:bg-zinc-500/12 disabled:opacity-50"
+                className="aegis-text-primary flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium hover:bg-zinc-500/12 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <LogIn className="h-3.5 w-3.5 text-emerald-500" />
                 {t.nav.signInGoogle}
@@ -303,16 +315,27 @@ export function Sidebar({
             ) : (
               <button
                 type="button"
-                disabled={accountBusy}
+                disabled={accountBusy || !credentialStorageSupported}
+                title={
+                  credentialStorageSupported
+                    ? t.nav.syncNow
+                    : t.platform.credentialSignInDisabled
+                }
                 onClick={() => {
                   setAccountMenuOpen(false);
                   onSyncCloud();
                 }}
-                className="aegis-text-primary flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium hover:bg-zinc-500/12 disabled:opacity-50"
+                className="aegis-text-primary flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium hover:bg-zinc-500/12 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${accountBusy ? "animate-spin" : ""}`} />
                 {t.nav.syncNow}
               </button>
+            )}
+
+            {!credentialStorageSupported && (
+              <p className="aegis-text-muted px-2.5 pb-1 text-[10px] leading-snug">
+                {t.platform.credentialSignInDisabled}
+              </p>
             )}
 
             <button

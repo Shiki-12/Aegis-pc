@@ -64,12 +64,59 @@ export interface DaemonSettings {
   pollIntervalSecs: 2 | 5;
 }
 
+export interface PlatformCapabilities {
+  nativeMica: boolean;
+  systemServices: boolean;
+  winget: boolean;
+  windowsRestorePoints: boolean;
+  powershellDiagnostics: boolean;
+  ramTrim: boolean;
+  xdgAutostart: boolean;
+  taskManagerStartup: boolean;
+  credentialStorage: boolean;
+  globalHotkeys: boolean;
+  notifications: boolean;
+  tray: boolean;
+  credentialStorageMessage: string;
+}
+
+export interface PlatformInfo {
+  platform: string;
+  osVersion: string;
+  kernelVersion: string;
+  distro: string;
+  sessionType: string;
+  desktopEnvironment: string;
+  elevationMethod: string;
+  capabilities: PlatformCapabilities;
+}
+
 export interface PrivilegeStatus {
   isAdmin: boolean;
   osVersion: string;
   computerNameMasked: string;
   supportsNativeMica: boolean;
   isWindows11?: boolean;
+  platform?: string;
+  distro?: string;
+  sessionType?: string;
+  elevationMethod?: string;
+  capabilities?: PlatformCapabilities;
+  platformInfo?: PlatformInfo;
+}
+
+export interface BootstrapStatus {
+  app: string;
+  state: AgentState;
+  daemon: {
+    status: DaemonStatusMode;
+    [key: string]: unknown;
+  };
+  simulationMode: boolean;
+  dbPath: string;
+  tier1Tools: string[];
+  appearance: AppearanceSettings;
+  platform: PlatformInfo;
 }
 
 export interface AutoStartStatus {
@@ -138,6 +185,8 @@ export interface AccountStatus {
   autoSync?: boolean;
   emailVerified?: boolean;
   authProvider?: "google" | "email" | "both" | "local" | string;
+  credentialStorageSupported?: boolean;
+  credentialStorageMessage?: string | null;
 }
 
 export interface AiProviderConfigView {
@@ -1108,6 +1157,7 @@ export interface PillConfig {
 
 export interface AegisStoreSnapshot {
   isTauriRuntime: boolean;
+  platform: PlatformInfo;
   appearance: AppearanceSettings;
   daemonSettings: DaemonSettings;
   privilege: PrivilegeStatus;

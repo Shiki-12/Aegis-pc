@@ -11,16 +11,21 @@ import {
   Search,
   ShieldAlert,
 } from "lucide-react";
+import { formatMessage } from "../../i18n/format";
+import { useI18n } from "../../i18n/I18nContext";
+import { isWindowsPlatform } from "../../services/platform";
 import type {
   DetailedProcessInfo,
   GroupedAppProcess,
   GroupedProcessesSnapshot,
+  PlatformInfo,
   ProcessesSnapshot,
 } from "../../types/agent";
 import { formatBps } from "./formatters";
 
 interface ProcessesSubTabProps {
   data: ProcessesSnapshot | null;
+  platform: PlatformInfo;
   groupedData?: GroupedProcessesSnapshot | null;
   onOpenLocation: (pid: number) => void;
   onTerminateProcess: (pid: number, name: string) => void;
@@ -34,12 +39,20 @@ type FlatSortKey = "memoryMb" | "cpuPercent" | "disk" | "name";
 
 export function ProcessesSubTab({
   data,
+  platform,
   groupedData = null,
   onOpenLocation,
   onTerminateProcess,
   onTerminateGroup,
   onRestartProcess,
 }: ProcessesSubTabProps) {
+  const { t } = useI18n();
+  const windowsPlatform = isWindowsPlatform(platform);
+  const isSelfProcess = (name: string) => {
+    const lower = name.toLowerCase();
+    return lower === "aegis-pc" || lower === "aegis-pc.exe" || lower === "aegis-pc-agent";
+  };
+  const isShellProcess = (name: string) => windowsPlatform && name.toLowerCase() === "explorer.exe";
   const [viewMode, setViewMode] = useState<"grouped" | "flat">("grouped");
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState<GroupFilter>("ALL");
@@ -109,7 +122,7 @@ export function ProcessesSubTab({
   if (!data && !groupedData) {
     return (
       <div className="aegis-card flex min-h-[280px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
-        Reading active Windows processes...
+        {t.platform.readingProcesses}
       </div>
     );
   }
@@ -121,20 +134,20 @@ export function ProcessesSubTab({
   const severityBadge = (severity: string) => {
     if (severity === "HEAVY") {
       return {
-        label: "Heavy",
+        label: t.details.severityHeavy,
         cls: "border border-rose-500/30 bg-rose-500/12 text-rose-600",
         bar: "bg-rose-500",
       };
     }
     if (severity === "MODERATE") {
       return {
-        label: "Moderate",
+        label: t.details.severityModerate,
         cls: "border border-amber-500/30 bg-amber-500/14 text-amber-700",
         bar: "bg-amber-500",
       };
     }
     return {
-      label: "Light",
+      label: t.details.severityLight,
       cls: "border border-emerald-500/25 bg-emerald-500/12 text-emerald-700",
       bar: "bg-zinc-500",
     };
@@ -150,7 +163,7 @@ export function ProcessesSubTab({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search app name, process (.exe), or PID..."
+              placeholder={t.platform.processSearchPlaceholder}
               className="aegis-text-primary w-full bg-transparent text-xs outline-none placeholder:text-zinc-400"
             />
           </div>
@@ -166,7 +179,7 @@ export function ProcessesSubTab({
               }`}
             >
               <Layers className="h-3 w-3" />
-              Grouped ({groupedData?.totalApps ?? 0})
+              {formatMessage(t.details.grouped, { count: groupedData?.totalApps ?? 0 })}
             </button>
             <button
               type="button"
@@ -178,7 +191,7 @@ export function ProcessesSubTab({
               }`}
             >
               <List className="h-3 w-3" />
-              Semua PID ({data?.totalCount ?? 0})
+              {formatMessage(t.details.allPids, { count: data?.totalCount ?? 0 })}
             </button>
           </div>
         </div>
@@ -186,14 +199,14 @@ export function ProcessesSubTab({
         <div className="flex flex-wrap items-center justify-between gap-2">
           {viewMode === "grouped" ? (
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span className="aegis-text-muted mr-1">Urutkan:</span>
+              <span className="aegis-text-muted mr-1">{t.details.sortBy}</span>
               {(
                 [
-                  { id: "impact", label: "Paling Berat" },
+                  { id: "impact", label: t.details.sortHeaviest },
                   { id: "ram", label: "RAM" },
                   { id: "cpu", label: "CPU" },
-                  { id: "network", label: "Internet (Mbps)" },
-                  { id: "disk", label: "Disk" },
+                  { id: "network", label: t.details.sortInternet },
+                  { id: "disk", label: t.details.sortDisk },
                 ] as const
               ).map((s) => (
                 <button
@@ -215,10 +228,24 @@ export function ProcessesSubTab({
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
-                    { id: "ALL", label: `All (${data?.totalCount ?? 0})` },
-                    { id: "APP", label: `Apps (${data?.appCount ?? 0})` },
-                    { id: "BACKGROUND", label: `Background (${data?.backgroundCount ?? 0})` },
-                    { id: "WINDOWS", label: `Windows (${data?.windowsCount ?? 0})` },
+                    {
+                      id: "ALL",
+                      label: formatMessage(t.details.filterAll, { count: data?.totalCount ?? 0 }),
+                    },
+                    {
+                      id: "APP",
+                      label: formatMessage(t.details.filterApps, { count: data?.appCount ?? 0 }),
+                    },
+                    {
+                      id: "BACKGROUND",
+                      label: formatMessage(t.details.filterBackground, {
+                        count: data?.backgroundCount ?? 0,
+                      }),
+                    },
+                    {
+                      id: "WINDOWS",
+                      label: `${t.platform.systemProcesses} (${data?.windowsCount ?? 0})`,
+                    },
                   ] as const
                 ).map((tab) => (
                   <button
@@ -236,13 +263,13 @@ export function ProcessesSubTab({
                 ))}
               </div>
               <div className="flex items-center gap-1.5 text-[11px]">
-                <span className="aegis-text-muted">Sort:</span>
+                <span className="aegis-text-muted">{t.details.sortBy}</span>
                 {(
                   [
-                    { id: "memoryMb", label: "RAM" },
-                    { id: "cpuPercent", label: "CPU" },
-                    { id: "disk", label: "Disk" },
-                    { id: "name", label: "Name" },
+                    { id: "memoryMb", label: t.details.sortRam },
+                    { id: "cpuPercent", label: t.details.sortCpu },
+                    { id: "disk", label: t.details.sortDisk },
+                    { id: "name", label: t.details.sortName },
                   ] as const
                 ).map((s) => (
                   <button
@@ -270,12 +297,12 @@ export function ProcessesSubTab({
             <table className="w-full min-w-[760px] text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-zinc-500/15 bg-zinc-500/10 backdrop-blur-md">
                 <tr className="aegis-text-muted text-[10px] font-bold tracking-wider uppercase">
-                  <th className="px-4 py-3">Application (Grouped)</th>
+                  <th className="px-4 py-3">{t.details.colApplicationGrouped}</th>
                   <th className="px-3 py-3 text-right">RAM</th>
                   <th className="px-3 py-3 text-right">CPU</th>
-                  <th className="px-3 py-3 text-right">Internet</th>
-                  <th className="px-3 py-3 text-right">Disk I/O</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
+                  <th className="px-3 py-3 text-right">{t.details.colInternet}</th>
+                  <th className="px-3 py-3 text-right">{t.details.colDiskIo}</th>
+                  <th className="px-4 py-3 text-right">{t.details.colActions}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-500/10">
@@ -305,7 +332,7 @@ export function ProcessesSubTab({
                               type="button"
                               onClick={() => toggleExpand(app.appKey)}
                               className="aegis-text-muted mt-0.5 shrink-0 rounded p-0.5 hover:bg-zinc-500/15"
-                              aria-label="Expand sub-processes"
+                              aria-label={t.details.expandSubProcesses}
                             >
                               {isExpanded ? (
                                 <ChevronDown className="h-3.5 w-3.5" />
@@ -319,7 +346,7 @@ export function ProcessesSubTab({
                                   {app.friendlyName}
                                 </span>
                                 <span className="aegis-text-muted font-mono text-[10px]">
-                                  ({app.processCount} proses)
+                                  ({formatMessage(t.details.processCountSuffix, { count: app.processCount })})
                                 </span>
                                 <span
                                   className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${sev.cls}`}
@@ -329,7 +356,7 @@ export function ProcessesSubTab({
                                 {app.isProtected && (
                                   <span className="inline-flex items-center gap-1 rounded-full border border-zinc-500/25 bg-zinc-500/10 px-2 py-0.5 text-[9px] font-bold text-zinc-500">
                                     <Lock className="h-2.5 w-2.5" />
-                                    Protected
+                                    {t.platform.protectedProcessBadge}
                                   </span>
                                 )}
                               </div>
@@ -376,39 +403,44 @@ export function ProcessesSubTab({
                               <button
                                 type="button"
                                 onClick={() => onOpenLocation(primaryChild.pid)}
-                                title="Open File Location"
+                                title={t.details.openFileLocation}
                                 className="aegis-subtle-surface aegis-text-secondary inline-flex h-7 w-7 items-center justify-center rounded-full transition hover:opacity-80"
                               >
                                 <FolderOpen className="h-3.5 w-3.5" />
                               </button>
                             )}
                             {primaryChild &&
-                              (!app.isProtected ||
-                                app.processName.toLowerCase() === "explorer.exe") &&
-                              app.processName.toLowerCase() !== "aegis-pc.exe" && (
+                              (!app.isProtected || isShellProcess(app.processName)) &&
+                              !isSelfProcess(app.processName) && (
                                 <button
                                   type="button"
                                   onClick={() => onRestartProcess(primaryChild.pid, app.processName)}
                                   title={
-                                    app.processName.toLowerCase() === "explorer.exe"
-                                      ? "Restart Windows Explorer"
-                                      : `Restart ${app.friendlyName}`
+                                    isShellProcess(app.processName)
+                                      ? windowsPlatform
+                                        ? t.details.restartExplorer
+                                        : t.platform.restartDesktopShell
+                                      : formatMessage(t.details.restartNamed, {
+                                          name: app.friendlyName,
+                                        })
                                   }
                                   className="aegis-subtle-surface aegis-text-primary inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[10px] font-semibold transition hover:bg-sky-500/20 hover:text-sky-500"
                                 >
                                   <RotateCw className="h-3 w-3" />
-                                  Restart
+                                  {t.details.restart}
                                 </button>
                               )}
                             {!app.isProtected && (
                               <button
                                 type="button"
                                 onClick={() => setConfirmKillGroup(app)}
-                                title={`End Task: ${app.friendlyName}`}
+                                title={formatMessage(t.details.endTaskTitle, {
+                                  name: app.friendlyName,
+                                })}
                                 className="inline-flex h-7 items-center gap-1 rounded-full border border-rose-500/25 bg-rose-500/10 px-2.5 text-[10px] font-semibold text-rose-500 transition hover:bg-rose-600 hover:text-white"
                               >
                                 <OctagonX className="h-3 w-3" />
-                                End
+                                {t.details.end}
                               </button>
                             )}
                           </div>
@@ -439,7 +471,9 @@ export function ProcessesSubTab({
                             </td>
                             <td className="aegis-text-muted px-3 py-2 text-right tabular-nums">
                               {child.activeConnections > 0
-                                ? `${child.activeConnections} kon.`
+                                ? formatMessage(t.details.connectionShort, {
+                                    count: child.activeConnections,
+                                  })
                                 : "—"}
                             </td>
                             <td className="aegis-text-muted px-3 py-2 text-right tabular-nums">
@@ -454,8 +488,8 @@ export function ProcessesSubTab({
                                 onClick={() => setConfirmKill(child)}
                                 title={
                                   child.isProtected
-                                    ? "Protected Windows system process cannot be terminated"
-                                    : "End this PID"
+                                    ? t.platform.protectedSystemProcess
+                                    : t.details.endThisPid
                                 }
                                 className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-rose-500/25 bg-rose-500/10 text-rose-500 transition hover:bg-rose-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                               >
@@ -477,14 +511,16 @@ export function ProcessesSubTab({
                 onClick={() => setVisibleLimit((n) => n + 35)}
                 className="aegis-subtle-surface aegis-text-primary rounded-full px-4 py-1.5 text-xs font-semibold transition hover:opacity-85"
               >
-                Show 35 more ({filteredGrouped.length - visibleLimit} remaining)
+                {formatMessage(t.details.showMoreCount, {
+                  count: filteredGrouped.length - visibleLimit,
+                })}
               </button>
               <button
                 type="button"
                 onClick={() => setVisibleLimit(filteredGrouped.length)}
                 className="aegis-text-secondary rounded-full px-3 py-1.5 text-xs font-semibold hover:underline"
               >
-                All
+                {t.details.allLabel}
               </button>
             </div>
           )}
@@ -495,12 +531,12 @@ export function ProcessesSubTab({
             <table className="w-full min-w-[720px] text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-zinc-500/15 bg-zinc-500/10 backdrop-blur-md">
                 <tr className="aegis-text-muted text-[10px] font-bold tracking-wider uppercase">
-                  <th className="px-4 py-3">Application / Description</th>
+                  <th className="px-4 py-3">{t.details.colApplicationDescription}</th>
                   <th className="px-3 py-3 text-right">CPU</th>
                   <th className="px-3 py-3 text-right">RAM</th>
-                  <th className="px-3 py-3 text-right">Disk I/O</th>
-                  <th className="px-3 py-3 text-right">Net</th>
-                  <th className="px-4 py-3 text-right">Safe Actions</th>
+                  <th className="px-3 py-3 text-right">{t.details.colDiskIo}</th>
+                  <th className="px-3 py-3 text-right">{t.details.colNet}</th>
+                  <th className="px-4 py-3 text-right">{t.details.colSafeActions}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-500/10">
@@ -521,11 +557,11 @@ export function ProcessesSubTab({
                           </span>
                           {proc.isProtected && (
                             <span
-                              title="Protected by Protected System Denylist"
+                              title={t.platform.protectedProcessTooltip}
                               className="inline-flex items-center gap-1 rounded-full border border-zinc-500/25 bg-zinc-500/10 px-2 py-0.5 text-[9px] font-bold text-zinc-500"
                             >
                               <Lock className="h-2.5 w-2.5" />
-                              Protected
+                              {t.platform.protectedProcessBadge}
                             </span>
                           )}
                         </div>
@@ -546,7 +582,11 @@ export function ProcessesSubTab({
                         {diskTotal > 0 ? `${diskTotal.toFixed(0)} KB/s` : "—"}
                       </td>
                       <td className="aegis-text-secondary px-3 py-2.5 text-right tabular-nums">
-                        {proc.activeConnections > 0 ? `${proc.activeConnections} kon.` : "—"}
+                        {proc.activeConnections > 0
+                          ? formatMessage(t.details.connectionShort, {
+                              count: proc.activeConnections,
+                            })
+                          : "—"}
                       </td>
 
                       <td className="px-4 py-2.5">
@@ -554,18 +594,24 @@ export function ProcessesSubTab({
                           <button
                             type="button"
                             onClick={() => onOpenLocation(proc.pid)}
-                            title="Open File Location"
+                            title={t.details.openFileLocation}
                             className="aegis-subtle-surface aegis-text-secondary inline-flex h-7 w-7 items-center justify-center rounded-full transition hover:opacity-80"
                           >
                             <FolderOpen className="h-3.5 w-3.5" />
                           </button>
 
-                          {(!proc.isProtected || proc.name.toLowerCase() === "explorer.exe") &&
-                            proc.name.toLowerCase() !== "aegis-pc.exe" && (
+                          {(!proc.isProtected || isShellProcess(proc.name)) &&
+                            !isSelfProcess(proc.name) && (
                               <button
                                 type="button"
                                 onClick={() => onRestartProcess(proc.pid, proc.name)}
-                                title={`Restart ${proc.friendlyName}`}
+                                title={
+                                  isShellProcess(proc.name)
+                                    ? t.details.restartExplorer
+                                    : formatMessage(t.details.restartNamed, {
+                                        name: proc.friendlyName,
+                                      })
+                                }
                                 className="aegis-subtle-surface aegis-text-primary inline-flex h-7 w-7 items-center justify-center rounded-full transition hover:bg-sky-500/20 hover:text-sky-500"
                               >
                                 <RotateCw className="h-3.5 w-3.5" />
@@ -578,8 +624,8 @@ export function ProcessesSubTab({
                             onClick={() => setConfirmKill(proc)}
                             title={
                               proc.isProtected
-                                ? "Protected Windows process cannot be stopped"
-                                : "End Task"
+                                ? t.platform.protectedSystemProcess
+                                : t.details.endTask
                             }
                             className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-rose-500/25 bg-rose-500/10 text-rose-500 transition hover:bg-rose-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                           >
@@ -612,17 +658,19 @@ export function ProcessesSubTab({
               </div>
               <div>
                 <h3 className="aegis-text-primary text-sm font-bold">
-                  End Task: {confirmKillGroup.friendlyName}
+                  {formatMessage(t.details.endTaskTitle, {
+                    name: confirmKillGroup.friendlyName,
+                  })}
                 </h3>
                 <p className="aegis-text-secondary mt-1 text-xs leading-relaxed">
-                  Close all <strong>{confirmKillGroup.processCount}</strong> processes of{" "}
-                  <strong>{confirmKillGroup.processName}</strong> (
-                  <strong>
-                    {confirmKillGroup.totalRamMb >= 1024
-                      ? `${(confirmKillGroup.totalRamMb / 1024).toFixed(2)} GB`
-                      : `${Math.round(confirmKillGroup.totalRamMb)} MB`}
-                  </strong>{" "}
-                  RAM). Unsaved work in this app may be lost.
+                  {formatMessage(t.details.endGroupConfirmBody, {
+                    count: confirmKillGroup.processCount,
+                    process: confirmKillGroup.processName,
+                    memory:
+                      confirmKillGroup.totalRamMb >= 1024
+                        ? `${(confirmKillGroup.totalRamMb / 1024).toFixed(2)} GB`
+                        : `${Math.round(confirmKillGroup.totalRamMb)} MB`,
+                  })}
                 </p>
               </div>
             </div>
@@ -633,7 +681,7 @@ export function ProcessesSubTab({
                 onClick={() => setConfirmKillGroup(null)}
                 className="aegis-subtle-surface aegis-text-primary rounded-full px-4 py-1.5 text-xs font-semibold"
               >
-                Cancel
+                {t.common.cancel}
               </button>
               <button
                 type="button"
@@ -644,7 +692,7 @@ export function ProcessesSubTab({
                 }}
                 className="rounded-full bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700"
               >
-                End All Processes
+                {t.details.endAllProcesses}
               </button>
             </div>
           </div>
@@ -666,13 +714,16 @@ export function ProcessesSubTab({
               </div>
               <div>
                 <h3 className="aegis-text-primary text-sm font-bold">
-                  Konfirmasi End Task: {confirmKill.friendlyName}
+                  {formatMessage(t.details.endTaskConfirmTitle, {
+                    name: confirmKill.friendlyName,
+                  })}
                 </h3>
                 <p className="aegis-text-secondary mt-1 text-xs leading-relaxed">
-                  End task for <strong>{confirmKill.name}</strong> (PID{" "}
-                  <span className="tabular-nums">{confirmKill.pid}</span>) using{" "}
-                  <strong>{confirmKill.memoryMb.toFixed(0)} MB RAM</strong>. Unsaved data in this app
-                  may be lost.
+                  {formatMessage(t.details.endTaskConfirmBody, {
+                    process: confirmKill.name,
+                    pid: confirmKill.pid,
+                    memory: confirmKill.memoryMb.toFixed(0),
+                  })}
                 </p>
               </div>
             </div>
@@ -683,7 +734,7 @@ export function ProcessesSubTab({
                 onClick={() => setConfirmKill(null)}
                 className="aegis-subtle-surface aegis-text-primary rounded-full px-4 py-1.5 text-xs font-semibold"
               >
-                Cancel
+                {t.common.cancel}
               </button>
               <button
                 type="button"
@@ -694,7 +745,7 @@ export function ProcessesSubTab({
                 }}
                 className="rounded-full bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700"
               >
-                Yes, End Task
+                {t.details.yesEndTask}
               </button>
             </div>
           </div>

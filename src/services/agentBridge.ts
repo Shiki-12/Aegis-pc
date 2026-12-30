@@ -150,8 +150,8 @@ export const agentBridge = {
     if (!isTauri()) {
       return {
         computerName: "PREVIEW-PC",
-        osName: "Windows 11 Pro",
-        osBuild: "22631",
+        osName: "Preview OS",
+        osBuild: "",
         osArchitecture: "64-bit",
         systemType: "Laptop",
         manufacturer: "Preview",
@@ -182,7 +182,7 @@ export const agentBridge = {
         ],
         displays: [{ name: "Internal Display", widthPx: 1920, heightPx: 1080, refreshRateHz: 60 }],
         storageDrives: [
-          { mount: "C:", model: "NVMe SSD 512GB", kind: "NVMe", totalGb: 476.0, freeGb: 92.5, interfaceType: "NVMe", healthStatus: "Healthy", freePercent: 19 },
+          { mount: "/", model: "NVMe SSD 512GB", kind: "NVMe", totalGb: 476.0, freeGb: 92.5, interfaceType: "NVMe", healthStatus: "Healthy", freePercent: 19 },
         ],
         battery: { status: "Charging", chargePercent: 86, designCapacityMwh: 41000, fullChargeCapacityMwh: 35260, healthPercent: 86, cycleCount: 214 },
         localIpv4: "192.168.1.24",
@@ -276,7 +276,7 @@ export const agentBridge = {
         id: `msg-${Date.now()}`,
         sessionId,
         role: "assistant",
-        content: "Preview Mode: Live multi-turn AI chat runs inside the Windows desktop app.",
+        content: "Preview Mode: Live multi-turn AI chat runs inside the desktop app.",
         toolCalls: [],
         attachments: [],
         actionPlanId: null,

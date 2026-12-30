@@ -5,11 +5,14 @@
 //!    (`"AegisPC_AutoStart"`, `/SC ONLOGON /RL HIGHEST`, `"<exe>" --minimized --from-task`)
 //! Respects if the user disables AegisPC from Task Manager Startup tab!
 
+#[cfg(target_os = "windows")]
 use crate::monitor::hidden_command;
+#[cfg(not(target_os = "linux"))]
 use crate::privilege::is_current_process_elevated;
 use serde::Serialize;
 
 pub const TASK_NAME: &str = "AegisPC_AutoStart";
+#[cfg(target_os = "windows")]
 const RUN_VALUE_NAME: &str = "AegisPC";
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,7 +134,15 @@ pub fn is_disabled_in_task_manager_startup() -> bool {
     false
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub fn is_disabled_in_task_manager_startup() -> bool {
+    // XDG override may mark AegisPC's own autostart entry Hidden=true or disabled.
+    crate::platform::xdg::read_aegis_autostart_entry()
+        .map(|entry| !entry.enabled_for_current_desktop())
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn is_disabled_in_task_manager_startup() -> bool {
     false
 }
@@ -353,6 +364,38 @@ fn delete_hkcu_run_value() {
 #[cfg(not(target_os = "windows"))]
 fn delete_hkcu_run_value() {}
 
+#[cfg(target_os = "linux")]
+pub fn collect_autostart_status() -> AutoStartStatus {
+    let exe_path = current_exe_string();
+    if let Some(entry) = crate::platform::xdg::read_aegis_autostart_entry() {
+        let matches = exe_path.is_empty()
+            || entry
+                .exec
+                .to_ascii_lowercase()
+                .contains(&exe_path.to_ascii_lowercase());
+        return AutoStartStatus {
+            enabled: entry.enabled_for_current_desktop(),
+            run_as_admin: false,
+            start_minimized: entry.starts_minimized(),
+            exe_path,
+            needs_admin_to_configure: false,
+            task_matches_current_exe: matches,
+            visible_in_task_manager: false,
+        };
+    }
+
+    AutoStartStatus {
+        enabled: false,
+        run_as_admin: false,
+        start_minimized: true,
+        exe_path,
+        needs_admin_to_configure: false,
+        task_matches_current_exe: true,
+        visible_in_task_manager: false,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn collect_autostart_status() -> AutoStartStatus {
     let exe_path = current_exe_string();
     let is_admin = is_current_process_elevated();
@@ -400,6 +443,40 @@ pub fn collect_autostart_status() -> AutoStartStatus {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub fn apply_autostart(
+    enabled: bool,
+    _run_as_admin: bool,
+    start_minimized: bool,
+) -> Result<AutoStartStatus, String> {
+    let user_dir = crate::platform::xdg::user_autostart_dir()
+        .ok_or_else(|| "Could not resolve XDG autostart directory.".to_string())?;
+    let filename = crate::platform::xdg::AEGIS_AUTOSTART_FILENAME;
+    let entry_path = user_dir.join(filename);
+
+    if !enabled {
+        // Preserve the Exec line and mark the user override as Hidden=true.
+        if entry_path.exists() {
+            crate::platform::xdg::set_autostart_enabled(filename, false)?;
+        }
+        return Ok(collect_autostart_status());
+    }
+
+    let exe_path = current_exe_string();
+    if exe_path.is_empty() {
+        return Err("Unable to locate the current AegisPC executable path.".to_string());
+    }
+    let content = crate::platform::xdg::build_aegis_autostart_file(
+        &exe_path,
+        start_minimized,
+        true,
+    );
+    crate::platform::paths::write_private_file(&entry_path, content.as_bytes())
+        .map_err(|e| format!("Failed to write XDG autostart entry: {e}"))?;
+    Ok(collect_autostart_status())
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn apply_autostart(
     enabled: bool,
     run_as_admin: bool,

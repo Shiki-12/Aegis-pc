@@ -73,7 +73,13 @@ pub fn collect_performance(
         .first()
         .map(|c| c.brand().trim().to_string())
         .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "Windows x86_64 Processor".to_string());
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "windows") {
+                "Windows x86_64 Processor".to_string()
+            } else {
+                "Processor".to_string()
+            }
+        });
     let cpu_frequency_mhz = cpus.first().map(|c| c.frequency()).unwrap_or(0);
     let cpu_per_core: Vec<f32> = cpus
         .iter()
@@ -182,6 +188,41 @@ fn read_memory_detail() -> (f64, f64, f64, u8) {
 
 #[cfg(not(target_os = "windows"))]
 fn read_memory_detail() -> (f64, f64, f64, u8) {
+    let parsed = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|raw| crate::daemon::parse_meminfo_total_available(&raw));
+    if let Some((total_bytes, avail_bytes)) = parsed {
+        const GIB: f64 = 1_073_741_824.0;
+        let total = ((total_bytes as f64 / GIB) * 10.0).round() / 10.0;
+        let avail = ((avail_bytes as f64 / GIB) * 10.0).round() / 10.0;
+        let used_bytes = total_bytes.saturating_sub(avail_bytes);
+        let used = ((used_bytes as f64 / GIB) * 10.0).round() / 10.0;
+        let pct = if total_bytes > 0 {
+            ((used_bytes as f64 / total_bytes as f64) * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u8
+        } else {
+            0
+        };
+        return (used, total, avail, pct);
+    }
+
+    if let Ok(mut sys) = System::new() {
+        sys.refresh_memory();
+        let total = sys.total_memory();
+        let used = sys.used_memory();
+        let avail = sys.available_memory();
+        if total > 0 {
+            const GIB: f64 = 1_073_741_824.0;
+            let total_gb = ((total as f64 / GIB) * 10.0).round() / 10.0;
+            let used_gb = ((used as f64 / GIB) * 10.0).round() / 10.0;
+            let avail_gb = ((avail as f64 / GIB) * 10.0).round() / 10.0;
+            let pct = ((used as f64 / total as f64) * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u8;
+            return (used_gb, total_gb, avail_gb, pct);
+        }
+    }
     (0.0, 0.0, 0.0, 0)
 }
 
@@ -205,15 +246,45 @@ fn read_commit_charge() -> (f64, f64) {
 
 #[cfg(not(target_os = "windows"))]
 fn read_commit_charge() -> (f64, f64) {
-    (0.0, 0.0)
+    let Ok(raw) = std::fs::read_to_string("/proc/meminfo") else {
+        return (0.0, 0.0);
+    };
+    let mut committed_kb: Option<u64> = None;
+    let mut limit_kb: Option<u64> = None;
+    for line in raw.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let Some(num) = value
+            .split_whitespace()
+            .next()
+            .and_then(|v| v.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        match key.trim() {
+            "Committed_AS" => committed_kb = Some(num),
+            "CommitLimit" => limit_kb = Some(num),
+            _ => {}
+        }
+    }
+    const GIB: f64 = 1_073_741_824.0;
+    let used = committed_kb
+        .map(|kb| (((kb * 1024) as f64 / GIB) * 10.0).round() / 10.0)
+        .unwrap_or(0.0);
+    let total = limit_kb
+        .map(|kb| (((kb * 1024) as f64 / GIB) * 10.0).round() / 10.0)
+        .unwrap_or(0.0);
+    (used, total)
 }
 
 /// Queries GPU utilization, VRAM, temperature, fan, and wattage via `nvidia-smi`
-/// plus universal WMI `Win32_VideoController` + GPU performance counters fallback.
-/// All external invocations use `CREATE_NO_WINDOW`.
+/// plus platform native fallbacks: Windows WMI/WDDM counters, Linux sysfs DRM devices.
+/// All external invocations use `CREATE_NO_WINDOW` on Windows.
 pub fn probe_gpus_blocking() -> Vec<GpuDeviceInfo> {
     let mut gpus = query_nvidia_smi();
     let wmi_gpus = query_wmi_video_controllers();
+    let sysfs_gpus = query_sysfs_gpus();
 
     for wmi_gpu in wmi_gpus {
         let already_present = gpus.iter().any(|g| {
@@ -237,6 +308,20 @@ pub fn probe_gpus_blocking() -> Vec<GpuDeviceInfo> {
         }
     }
 
+    for linux_gpu in sysfs_gpus {
+        let matching = gpus.iter_mut().find(|g| {
+            g.vendor.eq_ignore_ascii_case(&linux_gpu.vendor)
+                || g.name.to_ascii_lowercase().contains(&linux_gpu.vendor.to_ascii_lowercase())
+        });
+        if let Some(existing) = matching {
+            if existing.driver_version.is_none() {
+                existing.driver_version = linux_gpu.driver_version;
+            }
+        } else {
+            gpus.push(linux_gpu);
+        }
+    }
+
     gpus
 }
 
@@ -249,13 +334,21 @@ fn query_nvidia_smi() -> Vec<GpuDeviceInfo> {
     let output = match primary {
         Ok(out) if out.status.success() => out,
         _ => {
-            let fallback_path = r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe";
-            if !std::path::Path::new(fallback_path).exists() {
-                return Vec::new();
+            #[cfg(target_os = "windows")]
+            {
+                let fallback_path = r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe";
+                if std::path::Path::new(fallback_path).exists() {
+                    match super::hidden_command(fallback_path).args(args).output() {
+                        Ok(out) if out.status.success() => out,
+                        _ => return Vec::new(),
+                    }
+                } else {
+                    return Vec::new();
+                }
             }
-            match super::hidden_command(fallback_path).args(args).output() {
-                Ok(out) if out.status.success() => out,
-                _ => return Vec::new(),
+            #[cfg(not(target_os = "windows"))]
+            {
+                return Vec::new();
             }
         }
     };
@@ -284,6 +377,7 @@ fn query_nvidia_smi() -> Vec<GpuDeviceInfo> {
         .collect()
 }
 
+#[cfg(target_os = "windows")]
 fn query_wmi_video_controllers() -> Vec<GpuDeviceInfo> {
     let script = concat!(
         "$gpus = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ",
@@ -373,4 +467,72 @@ fn query_wmi_video_controllers() -> Vec<GpuDeviceInfo> {
             })
         })
         .collect()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn query_wmi_video_controllers() -> Vec<GpuDeviceInfo> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn query_sysfs_gpus() -> Vec<GpuDeviceInfo> {
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return Vec::new();
+    };
+    let mut gpus = Vec::new();
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let suffix = name.strip_prefix("card")?;
+            if suffix.is_empty() || !suffix.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            Some(name)
+        })
+        .collect();
+    names.sort();
+
+    for card in names {
+        let base = std::path::Path::new("/sys/class/drm").join(&card).join("device");
+        let vendor_id = std::fs::read_to_string(base.join("vendor"))
+            .ok()
+            .map(|v| v.trim().trim_start_matches("0x").to_ascii_lowercase());
+        let device_id = std::fs::read_to_string(base.join("device"))
+            .ok()
+            .map(|v| v.trim().trim_start_matches("0x").to_ascii_lowercase());
+        let driver = std::fs::read_link(base.join("driver"))
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+        let vendor = match vendor_id.as_deref() {
+            Some("10de") => "NVIDIA".to_string(),
+            Some("1002") | Some("1022") => "AMD".to_string(),
+            Some("8086") => "Intel".to_string(),
+            Some(other) => format!("PCI 0x{other}"),
+            None => "DRM".to_string(),
+        };
+        let pci_suffix = match (&vendor_id, &device_id) {
+            (Some(v), Some(d)) => format!(" [{v}:{d}]"),
+            _ => String::new(),
+        };
+        let name = format!("{vendor} Graphics{pci_suffix}");
+        gpus.push(GpuDeviceInfo {
+            name,
+            vendor,
+            utilization_percent: None,
+            vram_used_mb: None,
+            vram_total_mb: None,
+            temperature_c: None,
+            fan_percent: None,
+            power_watts: None,
+            driver_version: driver,
+            source: "sysfs / DRM".to_string(),
+        });
+    }
+    gpus
+}
+
+#[cfg(not(target_os = "linux"))]
+fn query_sysfs_gpus() -> Vec<GpuDeviceInfo> {
+    Vec::new()
 }

@@ -44,6 +44,9 @@ const AccountView = lazy(() =>
 );
 import { aegisBridge } from "./services/aegisBridge";
 import { agentBridge } from "./services/agentBridge";
+import { isWindowsPlatform, supportsUacElevation } from "./services/platform";
+import { formatMessage } from "./i18n/format";
+import { useI18n } from "./i18n/I18nContext";
 import type {
   AccountStatus,
   ActionPlan,
@@ -83,6 +86,8 @@ const INITIAL_ACCOUNT_STATUS: AccountStatus = {
   picture: null,
   lastSyncedAt: null,
   lastSyncStatus: null,
+  credentialStorageSupported: false,
+  credentialStorageMessage: null,
 };
 
 const INITIAL_AUTOSTART_STATUS: AutoStartStatus = {
@@ -90,8 +95,8 @@ const INITIAL_AUTOSTART_STATUS: AutoStartStatus = {
   runAsAdmin: false,
   startMinimized: true,
   exePath: "",
-  needsAdminToConfigure: true,
-  taskMatchesCurrentExe: true,
+  needsAdminToConfigure: false,
+  taskMatchesCurrentExe: false,
   visibleInTaskManager: false,
 };
 
@@ -139,6 +144,7 @@ const INITIAL_FLEET_STATUS: FleetStatusSnapshot = {
 };
 
 function App() {
+  const { t } = useI18n();
   const [snapshot, setSnapshot] = useState<AegisStoreSnapshot>(() => aegisBridge.getSnapshot());
   const [activeView, setActiveView] = useState<ActiveView>("health");
   const [detailsSubTab, setDetailsSubTab] = useState<DetailsSubTab>("performance");
@@ -398,7 +404,7 @@ function App() {
         }
       });
 
-    if (snapshot.privilege.isAdmin) {
+    if (snapshot.privilege.isAdmin && supportsUacElevation(snapshot.platform)) {
       if (window.localStorage.getItem(KEY_PENDING_ADMIN_AUTOSTART) === "true") {
         window.localStorage.removeItem(KEY_PENDING_ADMIN_AUTOSTART);
         void aegisBridge
@@ -411,7 +417,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [snapshot.isTauriRuntime, snapshot.privilege.isAdmin]);
+  }, [snapshot.isTauriRuntime, snapshot.privilege.isAdmin, snapshot.platform]);
 
   // One-shot silent background update check 8s after launch (zero retry if offline)
   useEffect(() => {
@@ -553,6 +559,9 @@ function App() {
   };
 
   const handleCreateRestorePoint = async (description: string) => {
+    if (!snapshot.platform.capabilities.windowsRestorePoints) {
+      throw new Error(t.platform.restorePointUnavailable);
+    }
     const msg = await aegisBridge.createWindowsRestorePoint(description);
     loadDbRollbacks();
     return msg;
@@ -572,9 +581,7 @@ function App() {
     setTraceDrawerOpen(true);
     setActiveView("plan");
     if (snapshot.offlineMode) {
-      aegisBridge.reportBanner(
-        "Offline — AI Analysis Paused. Disable Offline Mode in Settings to continue.",
-      );
+      aegisBridge.reportBanner(t.dashboard.offlineAuditPaused);
       return;
     }
     const useSim = forceSim ?? simulationModeRef.current;
@@ -592,7 +599,11 @@ function App() {
 
   const handleTriggerScenario = (scenarioId: SimulationScenarioId) => {
     if (agentBridge.isDesktop()) {
-      handleStartRustAudit(`Scenario: ${scenarioId}`, scenarioId, true);
+      handleStartRustAudit(
+        formatMessage(t.sim.auditTrigger, { id: scenarioId }),
+        scenarioId,
+        true,
+      );
       return;
     }
     setTraceDrawerOpen(true);
@@ -602,7 +613,7 @@ function App() {
 
   const handleRunDeepAudit = () => {
     if (agentBridge.isDesktop()) {
-      handleStartRustAudit("Deep System Audit", null);
+      handleStartRustAudit(t.dashboard.deepAuditTrigger, null);
       return;
     }
     setTraceDrawerOpen(true);
@@ -612,8 +623,8 @@ function App() {
 
   const handleRunFleetAiAdvisor = () => {
     handleStartRustAudit(
-      "Fleet Health & Multi-PC Optimization",
-      "This PC is running as Fleet Server. Call get_fleet_summary to inspect all connected client PCs, high CPU/RAM/bandwidth nodes, and watchlist flags, then propose safe actions.",
+      t.dashboard.fleetAdvisorTrigger,
+      t.dashboard.fleetAdvisorHint,
       false,
     );
   };
@@ -633,6 +644,10 @@ function App() {
   };
 
   const handleElevateAndEnableAdminAutostart = () => {
+    if (!supportsUacElevation(snapshot.platform)) {
+      aegisBridge.reportBanner(t.platform.elevationUnavailable);
+      return;
+    }
     window.localStorage.setItem(KEY_PENDING_ADMIN_AUTOSTART, "true");
     window.localStorage.setItem(KEY_TOS_ACCEPTED, "true");
     void aegisBridge.restartAsAdmin();
@@ -647,11 +662,13 @@ function App() {
   }) => {
     window.localStorage.setItem(KEY_TOS_ACCEPTED, "true");
     setOnboardingOpen(false);
+    const canElevate = supportsUacElevation(snapshot.platform);
+    const effectiveDefaultAdmin = defaultAdmin && canElevate;
     try {
       await aegisBridge.saveAppPreferences({
         tosAccepted: true,
         tosVersion: "1.0",
-        defaultAdmin,
+        defaultAdmin: effectiveDefaultAdmin,
         autoStartRequested: autoStart,
         startMinimized: true,
       });
@@ -659,7 +676,7 @@ function App() {
       console.error("[App] saveAppPreferences failed:", err);
     }
 
-    if (defaultAdmin && !snapshot.privilege.isAdmin) {
+    if (effectiveDefaultAdmin && !snapshot.privilege.isAdmin) {
       if (autoStart) {
         window.localStorage.setItem(KEY_PENDING_ADMIN_AUTOSTART, "true");
       }
@@ -677,7 +694,7 @@ function App() {
 
     if (autoStart) {
       void aegisBridge
-        .setAutostart(true, snapshot.privilege.isAdmin, true)
+        .setAutostart(true, canElevate && snapshot.privilege.isAdmin, true)
         .then(setAutostartStatus)
         .catch(() => {});
     }
@@ -794,10 +811,14 @@ function App() {
     accountOpSeqRef.current += 1;
     setAccountBusy(false);
     void aegisBridge.cancelGoogleSignIn().catch(() => {});
-    aegisBridge.reportBanner("Sign-in or sync canceled.");
+    aegisBridge.reportBanner(t.account.syncCanceled);
   };
 
   const handleSignInGoogle = () => {
+    if (account.credentialStorageSupported === false || !snapshot.platform.capabilities.credentialStorage) {
+      aegisBridge.reportBanner(account.credentialStorageMessage || t.platform.credentialSignInDisabled);
+      return;
+    }
     const seq = accountOpSeqRef.current + 1;
     accountOpSeqRef.current = seq;
     setAccountBusy(true);
@@ -807,7 +828,9 @@ function App() {
         if (accountOpSeqRef.current !== seq) return;
         setAccount(next);
         refreshQuotaStatus();
-        aegisBridge.reportBanner(`Signed in as ${next.email || next.name}.`);
+        aegisBridge.reportBanner(
+          formatMessage(t.account.signedInAs, { name: next.email || next.name }),
+        );
       })
       .catch((err) => {
         if (accountOpSeqRef.current !== seq) return;
@@ -819,6 +842,10 @@ function App() {
   };
 
   const handleSyncCloud = () => {
+    if (account.credentialStorageSupported === false || !snapshot.platform.capabilities.credentialStorage) {
+      aegisBridge.reportBanner(account.credentialStorageMessage || t.platform.credentialSignInDisabled);
+      return;
+    }
     const seq = accountOpSeqRef.current + 1;
     accountOpSeqRef.current = seq;
     setAccountBusy(true);
@@ -828,7 +855,7 @@ function App() {
         if (accountOpSeqRef.current !== seq) return;
         setAccount(next);
         refreshQuotaStatus();
-        aegisBridge.reportBanner(next.lastSyncStatus || "Cloud sync complete.");
+        aegisBridge.reportBanner(next.lastSyncStatus || t.account.cloudSyncComplete);
       })
       .catch((err) => {
         if (accountOpSeqRef.current !== seq) return;
@@ -845,7 +872,7 @@ function App() {
       .signOutAccount()
       .then((next) => {
         setAccount(next);
-        aegisBridge.reportBanner("Signed out. Using Local Profile.");
+        aegisBridge.reportBanner(t.account.signedOutLocal);
       })
       .catch((err) => {
         aegisBridge.reportBanner(err instanceof Error ? err.message : String(err));
@@ -931,14 +958,27 @@ function App() {
   const fleetOnlineCount = fleetStatus.nodes.filter((n) => n.status === "ONLINE").length;
   const fleetTotalCount = fleetStatus.nodes.length;
 
+  const isWindows = isWindowsPlatform(snapshot.platform);
   const isWin10MicaAmbient =
-    snapshot.appearance.material === "mica" && !snapshot.appearance.supportsNativeMica;
+    isWindows &&
+    snapshot.appearance.material === "mica" &&
+    !snapshot.appearance.supportsNativeMica;
 
   // Windows 10 HWND is strictly 90° rectangular; rounding outer CSS exposes white WebView corners.
+  // Non-Windows compositors can use the rounded shell when the window is not maximized.
   const isWin11 = Boolean(
-    snapshot.appearance.isWindows11 ?? snapshot.privilege.isWindows11 ?? snapshot.appearance.supportsNativeMica,
+    snapshot.platform.capabilities.nativeMica ||
+      snapshot.appearance.isWindows11 ||
+      snapshot.privilege.isWindows11 ||
+      snapshot.appearance.supportsNativeMica,
   );
-  const shellRadiusClass = isWin11 && !isMaximized ? "rounded-[16px]" : "rounded-none";
+  const shellRadiusClass = isWindows
+    ? isWin11 && !isMaximized
+      ? "rounded-[16px]"
+      : "rounded-none"
+    : !isMaximized
+      ? "rounded-[16px]"
+      : "rounded-none";
 
   return (
     <div
@@ -1005,6 +1045,7 @@ function App() {
           fleetTotalCount={fleetTotalCount}
           remoteRunning={remoteStatus.running}
           account={account}
+          platform={snapshot.platform}
           accountBusy={accountBusy}
           onSelectView={setActiveView}
           onSelectDetailsSubTab={handleSelectDetailsSubTab}
@@ -1022,7 +1063,7 @@ function App() {
           <Suspense
             fallback={
               <div className="aegis-card flex min-h-[240px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
-                Loading...
+                {t.common.loading}
               </div>
             }
           >
@@ -1032,6 +1073,7 @@ function App() {
               telemetry={snapshot.telemetry}
               hygiene={snapshot.hygiene}
               rollbackHistory={effectiveRollbackHistory}
+              canTrimRam={snapshot.platform.capabilities.ramTrim}
               onRunDeepAudit={handleRunDeepAudit}
               onRunQuickScan={() => void aegisBridge.runQuickScan()}
               onTriggerScenario={handleTriggerScenario}
@@ -1043,6 +1085,7 @@ function App() {
 
           {activeView === "details" && (
             <DetailsView
+              platform={snapshot.platform}
               initialSubTab={detailsSubTab}
               onSubTabChange={setDetailsSubTab}
               onAnalyzeWithAI={handleAnalyzeFromDetails}
@@ -1069,6 +1112,7 @@ function App() {
 
           {activeView === "maintenance" && (
             <MaintenanceView
+              platform={snapshot.platform}
               initialSubTab={maintenanceSubTab}
               isAdmin={snapshot.privilege.isAdmin}
               onSubTabChange={setMaintenanceSubTab}
@@ -1112,13 +1156,19 @@ function App() {
             <RollbackHistory
               sessions={effectiveRollbackHistory}
               isAdmin={snapshot.privilege.isAdmin}
+              restorePointsSupported={snapshot.platform.capabilities.windowsRestorePoints}
               onRollback={handleRollbackSession}
-              onCreateRestorePoint={handleCreateRestorePoint}
+              onCreateRestorePoint={
+                snapshot.platform.capabilities.windowsRestorePoints
+                  ? handleCreateRestorePoint
+                  : undefined
+              }
             />
           )}
 
           {activeView === "remote" && (
             <RemoteMonitorView
+              platform={snapshot.platform}
               status={remoteStatus}
               onStatusChange={setRemoteStatus}
             />
@@ -1127,6 +1177,7 @@ function App() {
           {activeView === "account" && (
             <AccountView
               account={account}
+              platform={snapshot.platform}
               busy={accountBusy}
               guestQuota={guestQuota}
               onAccountChange={setAccount}
@@ -1144,6 +1195,7 @@ function App() {
 
           {activeView === "settings" && (
             <SettingsView
+              platform={snapshot.platform}
               appearance={snapshot.appearance}
               daemonSettings={snapshot.daemonSettings}
               privilege={snapshot.privilege}
@@ -1196,6 +1248,7 @@ function App() {
 
       <OnboardingConsentModal
         open={onboardingOpen}
+        platform={snapshot.platform}
         onAccept={(opts) => void handleAcceptOnboarding(opts)}
       />
 
@@ -1229,7 +1282,16 @@ function App() {
         onClose={() => setCommandPaletteOpen(false)}
         onNavigate={setActiveView}
         onOpenDetailsSubTab={handleOpenDetails}
-        onRunFocusBoost={() => void aegisBridge.runSafeRamTrim()}
+        platform={snapshot.platform}
+        onRunFocusBoost={() => {
+          if (!snapshot.platform.capabilities.ramTrim) {
+            aegisBridge.reportBanner(t.platform.ramTrimUnavailable);
+            return;
+          }
+          void aegisBridge.runSafeRamTrim().catch((err) => {
+            aegisBridge.reportBanner(err instanceof Error ? err.message : String(err));
+          });
+        }}
         onTogglePill={() => handleTogglePill()}
         onRunDeepAudit={handleRunDeepAudit}
         onTriggerScenario={handleTriggerScenario}

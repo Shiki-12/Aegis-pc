@@ -21,20 +21,24 @@ import {
   Upload,
   UserCircle,
 } from "lucide-react";
+import { formatMessage } from "../i18n/format";
 import { useI18n } from "../i18n/I18nContext";
 import { AegisLogo } from "./AegisLogo";
 import { OtpCodeInput } from "./OtpCodeInput";
 import { aegisBridge } from "../services/aegisBridge";
 import { agentBridge } from "../services/agentBridge";
+import { supportsCredentialStorage } from "../services/platform";
 import type {
   AccountStatus,
   AiProviderConfigView,
   CloudDeviceInfo,
   CloudQuotaInfo,
+  PlatformInfo,
 } from "../types/agent";
 
 interface AccountViewProps {
   account: AccountStatus;
+  platform: PlatformInfo;
   busy: boolean;
   guestQuota: CloudQuotaInfo | null;
   onAccountChange: (next: AccountStatus) => void;
@@ -53,6 +57,7 @@ type AuthScreen = "signin" | "register" | "verify_otp" | "forgot_email" | "forgo
 
 export function AccountView({
   account,
+  platform,
   busy,
   guestQuota,
   onAccountChange,
@@ -67,6 +72,11 @@ export function AccountView({
   onOpenAiSettings,
 }: AccountViewProps) {
   const { t } = useI18n();
+  const credentialStorageSupported = supportsCredentialStorage(platform.capabilities, account);
+  const credentialMessage =
+    account.credentialStorageMessage ||
+    platform.capabilities.credentialStorageMessage ||
+    t.platform.credentialUnavailableBody;
   const [aiCfg, setAiCfg] = useState<AiProviderConfigView | null>(null);
   const [devices, setDevices] = useState<CloudDeviceInfo[]>([]);
   const [endpointOpen, setEndpointOpen] = useState(false);
@@ -459,8 +469,19 @@ export function AccountView({
             </div>
           )}
 
-          {/* OTP Verification Screen */}
-          {screen === "verify_otp" && (
+          {!credentialStorageSupported && (
+            <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs">
+              <p className="aegis-text-primary font-bold">{t.platform.credentialUnavailableTitle}</p>
+              <p className="aegis-text-secondary mt-1 text-[11.5px] leading-relaxed">
+                {credentialMessage}
+              </p>
+              <p className="aegis-text-muted mt-1 text-[11px] leading-relaxed">
+                {t.account.localNote}
+              </p>
+            </div>
+          )}
+
+          {credentialStorageSupported && screen === "verify_otp" && (
             <form onSubmit={(e) => void handleVerifyOtp(e)} className="space-y-4">
               <div className="flex items-center justify-between">
                 <button
@@ -513,7 +534,7 @@ export function AccountView({
           )}
 
           {/* Forgot Password — Step 1: Enter Email */}
-          {screen === "forgot_email" && (
+          {credentialStorageSupported && screen === "forgot_email" && (
             <form onSubmit={(e) => void handleForgotEmail(e)} className="space-y-3.5">
               <div className="flex items-center justify-between">
                 <button
@@ -553,7 +574,7 @@ export function AccountView({
           )}
 
           {/* Forgot Password — Step 2: 6-digit OTP + New Password */}
-          {screen === "forgot_confirm" && (
+          {credentialStorageSupported && screen === "forgot_confirm" && (
             <form onSubmit={(e) => void handleResetConfirm(e)} className="space-y-3.5">
               <div className="flex items-center justify-between">
                 <button
@@ -621,12 +642,12 @@ export function AccountView({
           )}
 
           {/* Default Dual Auth Screen (Google OAuth + Sign In / Create Account Tabs) */}
-          {(screen === "signin" || screen === "register") && (
+          {credentialStorageSupported && (screen === "signin" || screen === "register") && (
             <>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={busy || authBusy}
+                  disabled={busy || authBusy || !credentialStorageSupported}
                   onClick={onSignInGoogle}
                   className="flex flex-1 items-center justify-center gap-2 rounded-full bg-[#141416] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50"
                 >
@@ -813,13 +834,16 @@ export function AccountView({
               <h3 className="aegis-text-primary text-sm font-semibold">{t.account.syncTitle}</h3>
               <p className="aegis-text-muted text-[11px]">
                 {account.signedIn
-                  ? `${t.account.lastSynced} ${account.lastSyncedAt || "—"} • Rev #${account.syncRevision ?? 0}`
+                  ? `${t.account.lastSynced} ${account.lastSyncedAt || "—"} • ${formatMessage(
+                      t.account.revisionBadge,
+                      { value: account.syncRevision ?? 0 },
+                    )}`
                   : t.account.syncOfflineHint}
               </p>
             </div>
           </div>
 
-          {account.signedIn && (
+          {account.signedIn && credentialStorageSupported && (
             <button
               type="button"
               disabled={busy}
@@ -835,12 +859,17 @@ export function AccountView({
         <div className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
           <div>
             <p className="aegis-text-primary text-xs font-semibold">{t.account.autoSyncTitle}</p>
-            <p className="aegis-text-muted text-[11px]">{t.account.privacyNote}</p>
+            <p className="aegis-text-muted text-[11px]">
+              {credentialStorageSupported
+                ? t.account.privacyNote
+                : t.platform.credentialSignInDisabled}
+            </p>
           </div>
           <button
             type="button"
+            disabled={!credentialStorageSupported}
             onClick={() => onToggleAutoSync(!(account.autoSync ?? true))}
-            className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-semibold transition ${
+            className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
               account.autoSync ?? true
                 ? "bg-[#141416] text-white"
                 : "aegis-subtle-surface aegis-text-secondary"

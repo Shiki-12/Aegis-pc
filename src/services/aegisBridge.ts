@@ -8,6 +8,7 @@ import type {
   ActionPlan,
   AegisStoreSnapshot,
   AppearanceSettings,
+  BootstrapStatus,
   AppNetworkLeaderboard,
   AppPreferences,
   AppUpdateCheckResult,
@@ -55,6 +56,7 @@ import type {
   WindowsDriverUpdateReport,
   WingetCheckReport,
 } from "../types/agent";
+import { PREVIEW_CAPABILITIES, PREVIEW_PLATFORM, supportsUacElevation } from "./platform";
 import {
   buildBrowserGroupedProcessesFallback,
   buildBrowserNetworkFallback,
@@ -542,19 +544,20 @@ class AegisBridgeService {
 
   private state: AegisStoreSnapshot = {
     isTauriRuntime: isTauriEnvironment(),
+    platform: { ...PREVIEW_PLATFORM, capabilities: { ...PREVIEW_CAPABILITIES } },
     appearance: loadAppearance(),
     daemonSettings: loadDaemonSettings(),
     privilege: {
       isAdmin: false,
-      osVersion: "Windows 10/11",
-      computerNameMasked: "WIN-***",
+      osVersion: "Preview Environment",
+      computerNameMasked: "PREVIEW-***",
       supportsNativeMica: false,
     },
     topProcesses: [
-      { pid: 4120, name: "chrome.exe", memoryMb: 842.4, cpuPercent: 4.2, isProtected: false },
-      { pid: 8820, name: "Code.exe", memoryMb: 615.0, cpuPercent: 2.1, isProtected: false },
-      { pid: 1120, name: "explorer.exe", memoryMb: 188.5, cpuPercent: 0.4, isProtected: true },
-      { pid: 940, name: "svchost.exe", memoryMb: 142.1, cpuPercent: 0.3, isProtected: true },
+      { pid: 4120, name: "browser", memoryMb: 842.4, cpuPercent: 4.2, isProtected: false },
+      { pid: 8820, name: "code", memoryMb: 615.0, cpuPercent: 2.1, isProtected: false },
+      { pid: 1120, name: "desktop-shell", memoryMb: 188.5, cpuPercent: 0.4, isProtected: true },
+      { pid: 940, name: "system-service", memoryMb: 142.1, cpuPercent: 0.3, isProtected: true },
     ],
     simulationMode: false,
     offlineMode: false,
@@ -588,7 +591,7 @@ class AegisBridgeService {
         timestamp: nowTimeStr(),
         phase: "Daemon Init",
         state: "MONITORING",
-        thought: "Background daemon actively monitoring CPU, RAM, Drive C:, and Event Viewer.",
+        thought: "Background daemon actively monitoring CPU, RAM, system drives, and system logs.",
         status: "INFO",
       },
     ],
@@ -626,6 +629,15 @@ class AegisBridgeService {
     applyCssAppearanceTokens(this.state.appearance);
   }
 
+  private ensureCredentialStorage(): void {
+    if (!this.state.platform.capabilities.credentialStorage) {
+      throw new Error(
+        this.state.platform.capabilities.credentialStorageMessage ||
+          "Secure credential storage is not available on this platform.",
+      );
+    }
+  }
+
   subscribe(listener: (snapshot: AegisStoreSnapshot) => void): () => void {
     this.listeners.add(listener);
     listener(this.getSnapshot());
@@ -640,6 +652,10 @@ class AegisBridgeService {
   getSnapshot(): AegisStoreSnapshot {
     return {
       ...this.state,
+      platform: {
+        ...this.state.platform,
+        capabilities: { ...this.state.platform.capabilities },
+      },
       appearance: { ...this.state.appearance },
       daemonSettings: { ...this.state.daemonSettings },
       privilege: { ...this.state.privilege },
@@ -752,12 +768,41 @@ class AegisBridgeService {
     }, 2500);
   }
 
+  /**
+   * Loads the backend-reported platform/capability snapshot into the store.
+   * Safe to call from secondary windows (e.g. the floating pill) that never run
+   * the full `initRuntimeListeners` bootstrap.
+   */
+  async hydratePlatform(): Promise<void> {
+    if (!this.state.isTauriRuntime) return;
+    try {
+      const bootstrap = await invoke<BootstrapStatus>("get_bootstrap_status");
+      this.state.platform = bootstrap.platform;
+      this.state.privilege = {
+        ...this.state.privilege,
+        osVersion: bootstrap.platform.osVersion || this.state.privilege.osVersion,
+        supportsNativeMica: bootstrap.platform.capabilities.nativeMica,
+        platform: bootstrap.platform.platform,
+        distro: bootstrap.platform.distro,
+        sessionType: bootstrap.platform.sessionType,
+        elevationMethod: bootstrap.platform.elevationMethod,
+        capabilities: bootstrap.platform.capabilities,
+        platformInfo: bootstrap.platform,
+      };
+      this.emit();
+    } catch {
+      // Keep preview defaults if bootstrap is unavailable.
+    }
+  }
+
   async initRuntimeListeners(onDeepAuditTrigger: () => void): Promise<UnlistenFn | null> {
     if (!this.state.isTauriRuntime) return null;
 
     const unlisteners: UnlistenFn[] = [];
 
     try {
+      await this.hydratePlatform();
+
       const appliedAppearance = await invoke<RustAppearancePayload>("set_window_appearance", {
         material: this.state.appearance.material,
         opacity: this.state.appearance.opacity,
@@ -778,6 +823,9 @@ class AegisBridgeService {
 
       const privilege = await invoke<PrivilegeStatus>("get_privilege_status");
       this.state.privilege = privilege;
+      if (privilege.platformInfo) {
+        this.state.platform = privilege.platformInfo;
+      }
 
       const initialTelemetry = await invoke<RustTelemetryPayload>("get_live_telemetry");
       this.applyRealRustSnapshot(initialTelemetry);
@@ -885,9 +933,15 @@ class AegisBridgeService {
   }
 
   async restartAsAdmin(): Promise<void> {
+    if (!supportsUacElevation(this.state.platform)) {
+      this.state.statusBanner =
+        "Administrator elevation is only available through Windows UAC. Linux privileged actions will use a polkit-gated helper in a later phase.";
+      this.emit();
+      return;
+    }
     if (!this.state.isTauriRuntime) {
       this.state.statusBanner =
-        "UAC Administrator elevation is only available in the Windows desktop app.";
+        "Administrator elevation is only available in the desktop app.";
       this.emit();
       return;
     }
@@ -917,7 +971,7 @@ class AegisBridgeService {
       await invoke("close_to_tray");
     } else {
       this.state.statusBanner =
-        "Preview Mode: on Windows desktop, this closes WebView to the System Tray to save RAM.";
+        "Preview Mode: closing to the System Tray is only available in the desktop app.";
       this.emit();
     }
   }
@@ -938,7 +992,7 @@ class AegisBridgeService {
       state: this.state.agentState,
       thought: enabled
         ? "Judge Simulation Mode enabled (safe demo scenario with no OS mutations)."
-        : "Judge Simulation Mode disabled; returning to live Windows telemetry.",
+        : "Judge Simulation Mode disabled; returning to live system telemetry.",
       status: "INFO",
     });
     this.emit();
@@ -1425,9 +1479,9 @@ class AegisBridgeService {
       enabled: false,
       runAsAdmin: false,
       startMinimized: true,
-      exePath: "C:\\Program Files\\AegisPC\\aegis-pc.exe",
-      needsAdminToConfigure: true,
-      taskMatchesCurrentExe: true,
+      exePath: "aegis-pc",
+      needsAdminToConfigure: false,
+      taskMatchesCurrentExe: false,
       visibleInTaskManager: false,
     };
   }
@@ -1446,12 +1500,12 @@ class AegisBridgeService {
     }
     return {
       enabled,
-      runAsAdmin,
+      runAsAdmin: false,
       startMinimized,
-      exePath: "C:\\Program Files\\AegisPC\\aegis-pc.exe",
+      exePath: "aegis-pc",
       needsAdminToConfigure: false,
-      taskMatchesCurrentExe: true,
-      visibleInTaskManager: enabled,
+      taskMatchesCurrentExe: false,
+      visibleInTaskManager: false,
     };
   }
 
@@ -1548,7 +1602,7 @@ class AegisBridgeService {
     if (this.state.isTauriRuntime) {
       return await invoke<string>("open_process_location", { pid });
     }
-    return "Preview Mode: explorer.exe /select is only available on Windows desktop.";
+    return "Preview Mode: revealing a file location is only available in the desktop app.";
   }
 
   async terminateProcessSafe(pid: number, name: string): Promise<string> {
@@ -1583,6 +1637,11 @@ class AegisBridgeService {
     serviceName: string,
     action: "start" | "stop" | "restart",
   ): Promise<string> {
+    if (!this.state.platform.capabilities.systemServices) {
+      throw new Error(
+        "System service controls require the privileged helper and polkit policy planned for a later phase.",
+      );
+    }
     if (this.state.isTauriRuntime) {
       return await invoke<string>("control_windows_service", { serviceName, action });
     }
@@ -1604,6 +1663,11 @@ class AegisBridgeService {
   }
 
   async runSafeRamTrim(): Promise<RamTrimResult> {
+    if (!this.state.platform.capabilities.ramTrim) {
+      throw new Error(
+        "Focus Boost is unavailable on this platform yet. No memory is forcibly reclaimed.",
+      );
+    }
     if (this.state.isTauriRuntime) {
       const result = await invoke<RamTrimResult>("run_safe_ram_trim");
       try {
@@ -1969,9 +2033,9 @@ class AegisBridgeService {
     return [
       {
         id: "user_temp",
-        label: "User Temporary Files (%TEMP%)",
+        label: "User Cache & Temporary Files",
         plainDescription: "Safe-to-remove temporary application files.",
-        pathSanitized: "C:\\Users\\<USER>\\AppData\\Local\\Temp",
+        pathSanitized: "~/.cache",
         sizeMb: 412.6,
         fileCount: 184,
         riskLevel: "LOW",
@@ -1981,9 +2045,9 @@ class AegisBridgeService {
       },
       {
         id: "shader_cache",
-        label: "GPU Shader Cache (DirectX / NVIDIA)",
+        label: "GPU Shader Cache",
         plainDescription: "Compiled graphics cache; clearing often fixes UI crashes.",
-        pathSanitized: "C:\\Users\\<USER>\\AppData\\Local\\D3DSCache",
+        pathSanitized: "~/.cache/mesa_shader_cache",
         sizeMb: 196.2,
         fileCount: 42,
         riskLevel: "LOW",
@@ -2007,6 +2071,11 @@ class AegisBridgeService {
   }
 
   async readWindowsEventLogs(hours = 48, maxEntries = 40): Promise<CrashLogEntry[]> {
+    if (!this.state.platform.capabilities.powershellDiagnostics) {
+      throw new Error(
+        "Windows Event Log is not available on this platform. Native journal integration arrives in a later phase.",
+      );
+    }
     if (this.state.isTauriRuntime) {
       return await invoke<CrashLogEntry[]>("read_windows_event_logs", { hours, maxEntries });
     }
@@ -2014,6 +2083,11 @@ class AegisBridgeService {
   }
 
   async checkDriverHealth(): Promise<DriverHealthReport> {
+    if (!this.state.platform.capabilities.powershellDiagnostics) {
+      throw new Error(
+        "Driver health checks are unavailable on this platform yet.",
+      );
+    }
     if (this.state.isTauriRuntime) {
       return await invoke<DriverHealthReport>("check_driver_health");
     }
@@ -2030,6 +2104,14 @@ class AegisBridgeService {
   }
 
   async checkWindowsDriverUpdates(): Promise<WindowsDriverUpdateReport> {
+    if (!this.state.platform.capabilities.powershellDiagnostics) {
+      return {
+        checkedAt: nowTimeStr(),
+        updates: [],
+        statusMessage: "Windows Update driver checks are not available on this platform yet.",
+        timedOut: false,
+      };
+    }
     if (this.state.isTauriRuntime) {
       return await invoke<WindowsDriverUpdateReport>("check_windows_driver_updates");
     }
@@ -2042,12 +2124,16 @@ class AegisBridgeService {
   }
 
   async openWindowsUpdateOptionalDrivers(): Promise<void> {
+    if (!this.state.platform.capabilities.powershellDiagnostics) return;
     if (this.state.isTauriRuntime) {
       await invoke("open_windows_update_optional_drivers");
     }
   }
 
   async restartProblemDevice(instanceId: string, deviceClass: string): Promise<string> {
+    if (!this.state.platform.capabilities.powershellDiagnostics) {
+      throw new Error("Device restart is unavailable on this platform yet.");
+    }
     if (this.state.isTauriRuntime) {
       return await invoke<string>("restart_problem_device", { instanceId, deviceClass });
     }
@@ -2055,6 +2141,9 @@ class AegisBridgeService {
   }
 
   async rescanHardwareDevices(): Promise<string> {
+    if (!this.state.platform.capabilities.powershellDiagnostics) {
+      throw new Error("Hardware rescan is unavailable on this platform yet.");
+    }
     if (this.state.isTauriRuntime) {
       return await invoke<string>("rescan_hardware_devices");
     }
@@ -2062,17 +2151,27 @@ class AegisBridgeService {
   }
 
   async checkWingetPackages(): Promise<WingetCheckReport> {
+    if (!this.state.platform.capabilities.winget) {
+      return {
+        wingetAvailable: false,
+        items: [],
+        statusMessage: "winget package management is not available on this platform yet.",
+      };
+    }
     if (this.state.isTauriRuntime) {
       return await invoke<WingetCheckReport>("check_winget_packages");
     }
     return {
       wingetAvailable: false,
       items: [],
-      statusMessage: "Preview Mode: winget only runs on Windows desktop.",
+      statusMessage: "Preview Mode: winget is only available in the desktop app.",
     };
   }
 
   async wingetUpgradePackage(packageId: string): Promise<string> {
+    if (!this.state.platform.capabilities.winget) {
+      throw new Error("winget package updates are unavailable on this platform yet.");
+    }
     if (this.state.isTauriRuntime) {
       return await invoke<string>("winget_upgrade_package", { packageId });
     }
@@ -2080,6 +2179,9 @@ class AegisBridgeService {
   }
 
   async wingetRepairPackage(packageId: string): Promise<string> {
+    if (!this.state.platform.capabilities.winget) {
+      throw new Error("winget package repair is unavailable on this platform yet.");
+    }
     if (this.state.isTauriRuntime) {
       return await invoke<string>("winget_repair_package", { packageId });
     }
@@ -2087,6 +2189,9 @@ class AegisBridgeService {
   }
 
   async getPowerPlans(): Promise<PowerPlanInfo[]> {
+    if (!this.state.platform.capabilities.powershellDiagnostics) {
+      return [];
+    }
     if (this.state.isTauriRuntime) {
       return await invoke<PowerPlanInfo[]>("get_power_plans");
     }
@@ -2116,6 +2221,9 @@ class AegisBridgeService {
   }
 
   async setPowerProfile(modeOrGuid: string): Promise<PowerPlanInfo> {
+    if (!this.state.platform.capabilities.powershellDiagnostics) {
+      throw new Error("Power profile switching is unavailable on this platform yet.");
+    }
     if (this.state.isTauriRuntime) {
       return await invoke<PowerPlanInfo>("set_power_profile", { modeOrGuid });
     }
@@ -2134,10 +2242,13 @@ class AegisBridgeService {
   }
 
   async createWindowsRestorePoint(description: string): Promise<string> {
+    if (!this.state.platform.capabilities.windowsRestorePoints) {
+      throw new Error("System Restore Points are not available on this platform.");
+    }
     if (this.state.isTauriRuntime) {
       return await invoke<string>("create_windows_restore_point", { description });
     }
-    return "Preview Mode: Windows Restore Point is only available on Administrator desktop.";
+    return "Preview Mode: System Restore Point is only available in the desktop app.";
   }
 
   async getAppVersionInfo(): Promise<AppVersionInfo> {
@@ -2198,8 +2309,8 @@ class AegisBridgeService {
     }
     return {
       computerName: "PREVIEW-PC",
-      osName: "Windows 11 Pro",
-      osBuild: "22631",
+      osName: "Preview Linux Desktop",
+      osBuild: "6.0",
       manufacturer: "Preview",
       model: "Workstation",
       cpuModel: "Virtual CPU (Browser Preview)",
@@ -2213,7 +2324,7 @@ class AegisBridgeService {
       gpuName: "Integrated Graphics",
       gpuVramGb: null,
       storageDrives: [
-        { mount: "C:", model: "NVMe Preview SSD", kind: "SSD", totalGb: 512, freeGb: 184 },
+        { mount: "/", model: "NVMe Preview SSD", kind: "SSD", totalGb: 512, freeGb: 184 },
       ],
       localIpv4: "192.168.1.10",
       isAdmin: false,
@@ -2399,6 +2510,8 @@ class AegisBridgeService {
       cloudUrl: null,
       deviceId: "preview-device",
       autoSync: true,
+      credentialStorageSupported: false,
+      credentialStorageMessage: PREVIEW_CAPABILITIES.credentialStorageMessage,
     };
   }
 
@@ -2448,6 +2561,7 @@ class AegisBridgeService {
   }
 
   async signInWithGoogle(): Promise<AccountStatus> {
+    this.ensureCredentialStorage();
     if (this.state.isTauriRuntime) {
       return await invoke<AccountStatus>("sign_in_with_google");
     }
@@ -2485,6 +2599,7 @@ class AegisBridgeService {
   }
 
   async syncAccountCloud(): Promise<AccountStatus> {
+    this.ensureCredentialStorage();
     if (this.state.isTauriRuntime) {
       return await invoke<AccountStatus>("sync_account_cloud");
     }
@@ -2514,6 +2629,7 @@ class AegisBridgeService {
     email: string,
     password: string,
   ): Promise<EmailAuthStepResponse> {
+    this.ensureCredentialStorage();
     if (this.state.isTauriRuntime) {
       return await invoke<EmailAuthStepResponse>("register_with_email", {
         name,
@@ -2525,6 +2641,7 @@ class AegisBridgeService {
   }
 
   async verifyEmailOtp(email: string, code: string): Promise<AccountStatus> {
+    this.ensureCredentialStorage();
     if (this.state.isTauriRuntime) {
       return await invoke<AccountStatus>("verify_email_otp", { email, code });
     }
@@ -2542,6 +2659,7 @@ class AegisBridgeService {
   }
 
   async resendEmailOtp(email: string, purpose: "verify_email" | "reset_password"): Promise<EmailAuthStepResponse> {
+    this.ensureCredentialStorage();
     if (this.state.isTauriRuntime) {
       return await invoke<EmailAuthStepResponse>("resend_email_otp", { email, purpose });
     }
@@ -2549,6 +2667,7 @@ class AegisBridgeService {
   }
 
   async signInWithEmail(email: string, password: string): Promise<AccountStatus> {
+    this.ensureCredentialStorage();
     if (this.state.isTauriRuntime) {
       return await invoke<AccountStatus>("sign_in_with_email", { email, password });
     }
@@ -2566,6 +2685,7 @@ class AegisBridgeService {
   }
 
   async requestPasswordReset(email: string): Promise<EmailAuthStepResponse> {
+    this.ensureCredentialStorage();
     if (this.state.isTauriRuntime) {
       return await invoke<EmailAuthStepResponse>("request_password_reset", { email });
     }
@@ -2577,6 +2697,7 @@ class AegisBridgeService {
     code: string,
     newPassword: string,
   ): Promise<EmailAuthStepResponse> {
+    this.ensureCredentialStorage();
     if (this.state.isTauriRuntime) {
       return await invoke<EmailAuthStepResponse>("confirm_password_reset", {
         email,

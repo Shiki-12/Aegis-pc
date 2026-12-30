@@ -17,7 +17,7 @@ export function ProcessInspectorPopover({
   onClose,
   onOpenDetailsProcesses,
 }: ProcessInspectorPopoverProps) {
-  const { lang, t } = useI18n();
+  const { t } = useI18n();
   const [processes, setProcesses] = useState<ProcessEntry[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -51,10 +51,11 @@ export function ProcessInspectorPopover({
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="aegis-text-muted text-[11px] font-semibold tracking-wider uppercase">
-              Process Inspector ({focusMetric === "cpu" ? "Sort by CPU" : "Sort by RAM"})
+              {t.details.processInspectorLabel} (
+              {focusMetric === "cpu" ? t.details.sortByCpu : t.details.sortByRam})
             </p>
             <h3 className="aegis-text-primary mt-0.5 text-base font-bold">
-              {lang === "en" ? "Top Active Windows Processes" : "Process Aktif Teratas Windows"}
+              {t.platform.topProcesses}
             </h3>
           </div>
           <div className="flex items-center gap-1.5">
@@ -90,11 +91,11 @@ export function ProcessInspectorPopover({
                     <span className="aegis-text-primary truncate font-semibold">{proc.name}</span>
                     {proc.isProtected && (
                       <span
-                        title="Protected Windows System Process (Denylist)"
+                        title={t.platform.protectedProcessTooltip}
                         className="inline-flex items-center gap-1 rounded-full border border-zinc-500/25 bg-zinc-500/10 px-2 py-0.5 text-[10px] font-medium text-zinc-500"
                       >
                         <Lock className="h-2.5 w-2.5" />
-                        Protected
+                        {t.platform.protectedProcessBadge}
                       </span>
                     )}
                   </div>

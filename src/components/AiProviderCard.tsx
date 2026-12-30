@@ -254,7 +254,7 @@ export function AiProviderCard() {
                   type="button"
                   onClick={() => setShowKey((s) => !s)}
                   className="aegis-text-muted absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 hover:opacity-80"
-                  aria-label="Toggle API key visibility"
+                  aria-label={t.aiProvider.toggleKeyVisibility}
                 >
                   {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 </button>

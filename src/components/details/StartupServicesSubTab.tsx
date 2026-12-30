@@ -10,8 +10,12 @@ import {
   Sparkles,
   Square,
 } from "lucide-react";
+import { formatMessage } from "../../i18n/format";
+import { useI18n } from "../../i18n/I18nContext";
+import { supportsUacElevation } from "../../services/platform";
 import type {
   DiagnosticTriggerContext,
+  PlatformInfo,
   StartupAppEntry,
   StartupServicesSnapshot,
   WindowsServiceEntry,
@@ -19,19 +23,42 @@ import type {
 
 interface StartupServicesSubTabProps {
   data: StartupServicesSnapshot | null;
+  platform: PlatformInfo;
   onToggleStartup: (id: string, enabled: boolean) => void;
   onControlService: (serviceName: string, action: "start" | "stop" | "restart") => void;
-  onRestartAsAdmin: () => void;
+  onRestartAsAdmin?: () => void;
   onAnalyzeWithAI: (ctx: DiagnosticTriggerContext) => void;
 }
 
 export function StartupServicesSubTab({
   data,
+  platform,
   onToggleStartup,
   onControlService,
   onRestartAsAdmin,
   onAnalyzeWithAI,
 }: StartupServicesSubTabProps) {
+  const { t } = useI18n();
+  const capabilities = platform.capabilities;
+  const canElevate = supportsUacElevation(platform) && Boolean(onRestartAsAdmin);
+  const impactLabel = (impact: string) =>
+    impact === "High"
+      ? t.details.impactHigh
+      : impact === "Medium"
+        ? t.details.impactMedium
+        : t.details.impactLow;
+  const serviceActionLabel = (action: "start" | "stop" | "restart") =>
+    action === "start"
+      ? t.details.actionStart
+      : action === "stop"
+        ? t.details.actionStop
+        : t.details.actionRestart;
+  const serviceStatusLabel = (status: "ALL" | "RUNNING" | "STOPPED") =>
+    status === "ALL"
+      ? t.details.statusAll
+      : status === "RUNNING"
+        ? t.details.statusRunning
+        : t.details.statusStopped;
   const [section, setSection] = useState<"startup" | "services">("startup");
   const [svcQuery, setSvcQuery] = useState("");
   const [svcFilter, setSvcFilter] = useState<"ALL" | "RUNNING" | "STOPPED">("ALL");
@@ -59,7 +86,7 @@ export function StartupServicesSubTab({
   if (!data) {
     return (
       <div className="aegis-card flex min-h-[280px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
-        Membaca Registry Startup dan Windows Services (Win32 SCM)...
+        {t.platform.startupLoading}
       </div>
     );
   }
@@ -79,7 +106,7 @@ export function StartupServicesSubTab({
             }`}
           >
             <Power className="h-3.5 w-3.5" />
-            Startup Apps ({data.startupApps.length})
+            {t.platform.startupAppsLabel} ({data.startupApps.length})
           </button>
           <button
             type="button"
@@ -91,7 +118,7 @@ export function StartupServicesSubTab({
             }`}
           >
             <Server className="h-3.5 w-3.5" />
-            Windows Services ({data.runningServicesCount} aktif / {data.services.length})
+            {t.platform.systemServicesLabel} ({data.runningServicesCount} / {data.services.length})
           </button>
         </div>
 
@@ -100,14 +127,19 @@ export function StartupServicesSubTab({
           onClick={() =>
             onAnalyzeWithAI({
               sourceTab: "startup",
-              title: `Startup Apps Audit (${data.enabledStartupCount} enabled)`,
-              summary: `${data.enabledStartupCount} startup apps enabled and ${data.runningServicesCount} Windows services running.`,
+              title: formatMessage(t.details.startupAuditTitle, {
+                count: data.enabledStartupCount,
+              }),
+              summary: formatMessage(t.details.startupAuditSummary, {
+                enabled: data.enabledStartupCount,
+                running: data.runningServicesCount,
+              }),
             })
           }
           className="inline-flex items-center gap-1.5 rounded-full bg-[#141416] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
         >
           <Sparkles className="h-3.5 w-3.5" />
-          Analyze with Aegis AI
+          {t.details.analyzeAi}
         </button>
       </div>
 
@@ -115,18 +147,23 @@ export function StartupServicesSubTab({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-amber-500/30 bg-amber-500/12 px-4 py-2.5 text-xs">
           <div className="flex items-center gap-2 text-amber-700">
             <Shield className="h-4 w-4 shrink-0" />
-            <span>
-              Standard Mode: User startup apps (HKCU) can be toggled directly. Changing HKLM or
-              starting/stopping Windows Services requires Administrator Mode.
-            </span>
+            <span>{t.platform.startupAdminHint}</span>
           </div>
-          <button
-            type="button"
-            onClick={onRestartAsAdmin}
-            className="rounded-full bg-[#141416] px-3 py-1 text-[11px] font-semibold text-white hover:bg-zinc-800"
-          >
-            Restart as Administrator
-          </button>
+          {canElevate && onRestartAsAdmin && (
+            <button
+              type="button"
+              onClick={onRestartAsAdmin}
+              className="rounded-full bg-[#141416] px-3 py-1 text-[11px] font-semibold text-white hover:bg-zinc-800"
+            >
+              {t.settings.adminBtn}
+            </button>
+          )}
+        </div>
+      )}
+
+      {!capabilities.systemServices && (
+        <div className="aegis-subtle-surface rounded-[20px] px-4 py-2.5 text-[11.5px] aegis-text-secondary">
+          {t.platform.servicesUnavailable}
         </div>
       )}
 
@@ -134,7 +171,7 @@ export function StartupServicesSubTab({
         <div className="aegis-card overflow-hidden rounded-[24px]">
           {data.startupApps.length === 0 ? (
             <p className="aegis-text-muted py-12 text-center text-xs">
-              No startup apps found in HKCU / HKLM / Startup Folder.
+              {t.platform.startupEmpty}
             </p>
           ) : (
             <div className="divide-y divide-zinc-500/10">
@@ -158,7 +195,9 @@ export function StartupServicesSubTab({
                               : "bg-emerald-500/12 text-emerald-600"
                         }`}
                       >
-                        Impact: {app.impactHint}
+                        {formatMessage(t.details.impactLabel, {
+                          level: impactLabel(app.impactHint),
+                        })}
                       </span>
                     </div>
                     <p className="aegis-text-muted mt-1 truncate font-mono text-[11px]">
@@ -172,8 +211,8 @@ export function StartupServicesSubTab({
                     onClick={() => setConfirmStartup(app)}
                     title={
                       app.canToggle
-                        ? "Click to toggle Startup status (StartupApproved)"
-                        : "Requires Administrator or folder-based startup"
+                        ? t.platform.startupToggleNote
+                        : t.platform.startupAdminHint
                     }
                     className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
                       app.enabled
@@ -181,7 +220,7 @@ export function StartupServicesSubTab({
                         : "aegis-subtle-surface aegis-text-secondary hover:opacity-80"
                     }`}
                   >
-                    {app.enabled ? "Enabled" : "Disabled"}
+                    {app.enabled ? t.common.enabled : t.common.disabled}
                   </button>
                 </div>
               ))}
@@ -197,7 +236,7 @@ export function StartupServicesSubTab({
                 type="text"
                 value={svcQuery}
                 onChange={(e) => setSvcQuery(e.target.value)}
-                placeholder="Cari layanan Windows (Spooler, wuauserv, audio...)"
+                placeholder={t.platform.searchServicesPlaceholder}
                 className="aegis-text-primary w-full bg-transparent text-xs outline-none placeholder:text-zinc-400"
               />
             </div>
@@ -214,7 +253,7 @@ export function StartupServicesSubTab({
                       : "aegis-subtle-surface aegis-text-secondary"
                   }`}
                 >
-                  {st}
+                  {serviceStatusLabel(st)}
                 </button>
               ))}
             </div>
@@ -224,10 +263,10 @@ export function StartupServicesSubTab({
             <table className="w-full min-w-[700px] text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-zinc-500/12 bg-zinc-500/10 backdrop-blur-md">
                 <tr className="aegis-text-muted text-[10px] font-bold tracking-wider uppercase">
-                  <th className="px-4 py-2.5">Layanan &amp; Kegunaan</th>
-                  <th className="px-3 py-2.5">Startup</th>
-                  <th className="px-3 py-2.5">Status</th>
-                  <th className="px-4 py-2.5 text-right">Kontrol</th>
+                  <th className="px-4 py-2.5">{t.details.colServicesPurpose}</th>
+                  <th className="px-3 py-2.5">{t.details.colStartup}</th>
+                  <th className="px-3 py-2.5">{t.details.colStatus}</th>
+                  <th className="px-4 py-2.5 text-right">{t.details.colControl}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-500/10">
@@ -244,7 +283,7 @@ export function StartupServicesSubTab({
                         {svc.isProtected && (
                           <span className="inline-flex items-center gap-1 rounded-full border border-zinc-500/25 bg-zinc-500/10 px-2 py-0.5 text-[9px] font-bold text-zinc-500">
                             <Lock className="h-2.5 w-2.5" />
-                            Core
+                            {t.details.coreBadge}
                           </span>
                         )}
                       </div>
@@ -270,9 +309,9 @@ export function StartupServicesSubTab({
                         {svc.status !== "RUNNING" ? (
                           <button
                             type="button"
-                            disabled={svc.isProtected}
+                            disabled={svc.isProtected || !capabilities.systemServices}
                             onClick={() => setConfirmService({ svc, action: "start" })}
-                            title="Start Service"
+                            title={t.details.startService}
                             className="aegis-subtle-surface aegis-text-primary inline-flex h-7 w-7 items-center justify-center rounded-full disabled:opacity-30"
                           >
                             <Play className="h-3.5 w-3.5" />
@@ -281,18 +320,18 @@ export function StartupServicesSubTab({
                           <>
                             <button
                               type="button"
-                              disabled={svc.isProtected}
+                              disabled={svc.isProtected || !capabilities.systemServices}
                               onClick={() => setConfirmService({ svc, action: "restart" })}
-                              title="Restart Layanan"
+                              title={t.details.restartService}
                               className="aegis-subtle-surface aegis-text-primary inline-flex h-7 w-7 items-center justify-center rounded-full disabled:opacity-30"
                             >
                               <RotateCw className="h-3.5 w-3.5" />
                             </button>
                             <button
                               type="button"
-                              disabled={svc.isProtected}
+                              disabled={svc.isProtected || !capabilities.systemServices}
                               onClick={() => setConfirmService({ svc, action: "stop" })}
-                              title="Hentikan Layanan"
+                              title={t.details.stopService}
                               className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-rose-500/25 bg-rose-500/10 text-rose-500 disabled:opacity-30"
                             >
                               <Square className="h-3 w-3" />
@@ -313,14 +352,16 @@ export function StartupServicesSubTab({
                 onClick={() => setSvcLimit((n) => n + 35)}
                 className="aegis-subtle-surface aegis-text-primary rounded-full px-4 py-1.5 text-xs font-semibold transition hover:opacity-85"
               >
-                Tampilkan 35 lagi ({filteredServices.length - svcLimit} tersisa)
+                {formatMessage(t.details.showMoreCount, {
+                  count: filteredServices.length - svcLimit,
+                })}
               </button>
               <button
                 type="button"
                 onClick={() => setSvcLimit(filteredServices.length)}
                 className="aegis-text-secondary rounded-full px-3 py-1.5 text-xs font-semibold hover:underline"
               >
-                Semua
+                {t.details.allLabel}
               </button>
             </div>
           )}
@@ -338,12 +379,15 @@ export function StartupServicesSubTab({
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="aegis-text-primary text-sm font-bold">
-              {confirmStartup.enabled ? "Disable" : "Enable"} Startup:{" "}
-              {confirmStartup.name}
+              {formatMessage(
+                confirmStartup.enabled
+                  ? t.details.disableStartupTitle
+                  : t.details.enableStartupTitle,
+                { name: confirmStartup.name },
+              )}
             </h3>
             <p className="aegis-text-secondary mt-1.5 text-xs leading-relaxed">
-              Entry in <code>StartupApproved\Run</code> ({confirmStartup.location}) will be updated
-              safely and can be reverted anytime.
+              {t.platform.startupToggleNote} ({confirmStartup.location})
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button
@@ -351,7 +395,7 @@ export function StartupServicesSubTab({
                 onClick={() => setConfirmStartup(null)}
                 className="aegis-subtle-surface aegis-text-primary rounded-full px-4 py-1.5 text-xs font-semibold"
               >
-                Cancel
+                {t.common.cancel}
               </button>
               <button
                 type="button"
@@ -362,7 +406,7 @@ export function StartupServicesSubTab({
                 }}
                 className="rounded-full bg-[#141416] px-4 py-1.5 text-xs font-semibold text-white"
               >
-                Confirm
+                {t.common.confirm}
               </button>
             </div>
           </div>
@@ -380,11 +424,13 @@ export function StartupServicesSubTab({
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="aegis-text-primary text-sm font-bold">
-              Konfirmasi {confirmService.action.toUpperCase()} Layanan:{" "}
-              {confirmService.svc.displayName}
+              {formatMessage(t.details.serviceConfirmTitle, {
+                action: serviceActionLabel(confirmService.action),
+                name: confirmService.svc.displayName,
+              })}
             </h3>
             <p className="aegis-text-secondary mt-1.5 text-xs leading-relaxed">
-              {confirmService.svc.plainPurpose} (Service ID:{" "}
+              {confirmService.svc.plainPurpose} ({t.details.serviceIdLabel}{" "}
               <code>{confirmService.svc.serviceName}</code>).
             </p>
             <div className="mt-4 flex justify-end gap-2">
@@ -393,7 +439,7 @@ export function StartupServicesSubTab({
                 onClick={() => setConfirmService(null)}
                 className="aegis-subtle-surface aegis-text-primary rounded-full px-4 py-1.5 text-xs font-semibold"
               >
-                Cancel
+                {t.common.cancel}
               </button>
               <button
                 type="button"
@@ -404,7 +450,7 @@ export function StartupServicesSubTab({
                 }}
                 className="rounded-full bg-[#141416] px-4 py-1.5 text-xs font-semibold text-white"
               >
-                Confirm
+                {t.common.confirm}
               </button>
             </div>
           </div>

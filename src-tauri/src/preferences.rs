@@ -133,7 +133,7 @@ pub fn resolve_cloud_url() -> Option<String> {
 }
 
 pub fn resolve_preferences_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|base| base.join("AegisPC").join("preferences.json"))
+    crate::platform::paths::config_dir().map(|dir| dir.join("preferences.json"))
 }
 
 pub fn load_preferences_from_path(path: &std::path::Path) -> AppPreferences {
@@ -154,12 +154,13 @@ pub fn save_preferences_to_path(
     prefs: &AppPreferences,
 ) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
+        crate::platform::paths::ensure_private_dir(parent)
             .map_err(|e| format!("Failed to create AegisPC preferences directory: {e}"))?;
     }
     let json = serde_json::to_string_pretty(prefs)
         .map_err(|e| format!("Failed to serialize preferences: {e}"))?;
-    std::fs::write(path, json).map_err(|e| format!("Failed to save preferences: {e}"))
+    crate::platform::paths::write_private_file(path, json.as_bytes())
+        .map_err(|e| format!("Failed to save preferences: {e}"))
 }
 
 pub fn load_preferences() -> AppPreferences {
@@ -170,7 +171,7 @@ pub fn load_preferences() -> AppPreferences {
 
 pub fn save_preferences(prefs: &AppPreferences) -> Result<AppPreferences, String> {
     let path = resolve_preferences_path()
-        .ok_or_else(|| "Could not resolve %APPDATA% directory.".to_string())?;
+        .ok_or_else(|| "Could not resolve the AegisPC configuration directory.".to_string())?;
     save_preferences_to_path(&path, prefs)?;
     Ok(prefs.clone())
 }

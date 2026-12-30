@@ -18,6 +18,7 @@ import type { DbAuditLog, RollbackSession } from "../types/agent";
 interface RollbackHistoryProps {
   sessions: RollbackSession[];
   isAdmin?: boolean;
+  restorePointsSupported?: boolean;
   onRollback: (sessionId: string) => void;
   onCreateRestorePoint?: (description: string) => Promise<string>;
 }
@@ -27,6 +28,7 @@ type HistoryTab = "sessions" | "audit";
 export function RollbackHistory({
   sessions,
   isAdmin = false,
+  restorePointsSupported = false,
   onRollback,
   onCreateRestorePoint,
 }: RollbackHistoryProps) {
@@ -34,7 +36,7 @@ export function RollbackHistory({
   const [activeTab, setActiveTab] = useState<HistoryTab>("sessions");
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [rpOpen, setRpOpen] = useState(false);
-  const [rpDesc, setRpDesc] = useState("AegisPC Manual Checkpoint");
+  const [rpDesc, setRpDesc] = useState(t.rollback.defaultCheckpoint);
   const [rpBusy, setRpBusy] = useState(false);
   const [rpNotice, setRpNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
@@ -81,7 +83,7 @@ export function RollbackHistory({
     setRpBusy(true);
     setRpNotice(null);
     try {
-      const msg = await onCreateRestorePoint(rpDesc.trim() || "AegisPC Manual Checkpoint");
+      const msg = await onCreateRestorePoint(rpDesc.trim() || t.rollback.defaultCheckpoint);
       setRpNotice({ kind: "ok", text: msg });
       setRpOpen(false);
     } catch (err) {
@@ -102,7 +104,10 @@ export function RollbackHistory({
             <h2 className="text-sm font-bold text-white">{t.rollback.title}</h2>
             <p className="text-xs text-zinc-400">
               {t.rollback.subtitle}{" "}
-              <code className="text-zinc-200">%APPDATA%\AegisPC\aegis.db</code>
+              <code className="text-zinc-200">
+                {restorePointsSupported ? "%APPDATA%\\AegisPC\\aegis.db" : "aegis.db"}
+              </code>{" "}
+              <span className="text-zinc-500">({t.platform.dbLocationNote})</span>
             </p>
           </div>
         </div>
@@ -111,7 +116,7 @@ export function RollbackHistory({
             <Database className="h-3.5 w-3.5" />
             {sessions.length} {t.rollback.sessionsCount}
           </span>
-          {onCreateRestorePoint && (
+          {onCreateRestorePoint && restorePointsSupported && (
             <button
               type="button"
               onClick={() => {
@@ -192,7 +197,13 @@ export function RollbackHistory({
         </div>
       )}
 
-      {rpOpen && (
+      {!restorePointsSupported && (
+        <div className="aegis-subtle-surface rounded-2xl px-4 py-2.5 text-[11.5px] aegis-text-secondary">
+          {t.platform.restorePointUnavailable}
+        </div>
+      )}
+
+      {rpOpen && restorePointsSupported && (
         <section className="aegis-card flex flex-col gap-3 rounded-[20px] p-4">
           <div className="flex items-center gap-2">
             <ShieldPlus className="h-4 w-4 text-emerald-500" />
@@ -255,12 +266,12 @@ export function RollbackHistory({
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-zinc-500/15 text-[10.5px] font-semibold uppercase tracking-wider aegis-text-muted">
                   <tr>
-                    <th className="px-4 py-3">Time</th>
-                    <th className="px-4 py-3">Tool</th>
-                    <th className="px-4 py-3">Tier</th>
-                    <th className="px-4 py-3">Actor</th>
-                    <th className="px-4 py-3">Summary</th>
-                    <th className="px-4 py-3 text-right">Status</th>
+                    <th className="px-4 py-3">{t.rollback.colTime}</th>
+                    <th className="px-4 py-3">{t.rollback.colTool}</th>
+                    <th className="px-4 py-3">{t.rollback.colTier}</th>
+                    <th className="px-4 py-3">{t.rollback.colActor}</th>
+                    <th className="px-4 py-3">{t.rollback.colSummary}</th>
+                    <th className="px-4 py-3 text-right">{t.rollback.colStatus}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-500/10">

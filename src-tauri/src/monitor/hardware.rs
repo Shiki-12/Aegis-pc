@@ -19,6 +19,7 @@
 //!   - `format_hardware_anchor_summary()` gives Aegis concise, accurate real specs (never fakes data).
 
 use crate::db::DbState;
+#[cfg(target_os = "windows")]
 use crate::monitor::hidden_command;
 use crate::privilege::is_current_process_elevated;
 use serde::{Deserialize, Serialize};
@@ -754,12 +755,108 @@ mod win_native {
 #[cfg(not(target_os = "windows"))]
 mod win_native {
     use super::Layer1RegistryData;
+
+    #[cfg(target_os = "linux")]
+    fn read_trimmed(path: &str) -> String {
+        std::fs::read_to_string(path)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_placeholder_dmi(value: &str) -> bool {
+        let lower = value.trim().to_ascii_lowercase();
+        lower.is_empty()
+            || matches!(
+                lower.as_str(),
+                "none"
+                    | "unknown"
+                    | "default string"
+                    | "system manufacturer"
+                    | "system product name"
+                    | "to be filled by o.e.m."
+                    | "to be filled by oem"
+            )
+    }
+
     pub fn collect_layer1() -> Layer1RegistryData {
-        Layer1RegistryData {
-            computer_name: std::env::var("HOSTNAME").unwrap_or_else(|_| "PC".to_string()),
-            ..Default::default()
+        #[cfg(target_os = "linux")]
+        {
+            let raw_vendor = read_trimmed("/sys/class/dmi/id/sys_vendor");
+            let raw_model = read_trimmed("/sys/class/dmi/id/product_name");
+            let raw_board_vendor = read_trimmed("/sys/class/dmi/id/board_vendor");
+            let raw_board_name = read_trimmed("/sys/class/dmi/id/board_name");
+            let raw_bios_vendor = read_trimmed("/sys/class/dmi/id/bios_vendor");
+            let raw_bios_version = read_trimmed("/sys/class/dmi/id/bios_version");
+            let raw_bios_date = read_trimmed("/sys/class/dmi/id/bios_date");
+            let host = sysinfo::System::host_name()
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| std::env::var("HOSTNAME").ok())
+                .unwrap_or_else(|| "PC".to_string());
+            let clean = |value: String| {
+                if is_placeholder_dmi(&value) {
+                    String::new()
+                } else {
+                    value
+                }
+            };
+            Layer1RegistryData {
+                computer_name: host,
+                manufacturer: clean(raw_vendor),
+                model: clean(raw_model),
+                mb_manufacturer: clean(raw_board_vendor),
+                mb_product: clean(raw_board_name),
+                bios_vendor: clean(raw_bios_vendor),
+                bios_version: clean(raw_bios_version),
+                bios_release_date: clean(raw_bios_date),
+                ..Default::default()
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Layer1RegistryData {
+                computer_name: std::env::var("HOSTNAME").unwrap_or_else(|_| "PC".to_string()),
+                ..Default::default()
+            }
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_os_version(l1: &Layer1RegistryData) -> (String, String, String) {
+    format_windows_os_version(
+        &l1.product_name,
+        &l1.display_version,
+        &l1.build_number,
+        l1.ubr,
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+fn resolve_os_version(_l1: &Layer1RegistryData) -> (String, String, String) {
+    let os_name = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|content| crate::platform::parse_os_release_pretty(&content))
+        .or_else(|| {
+            sysinfo::System::long_os_version()
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "linux") {
+                "Linux".to_string()
+            } else {
+                std::env::consts::OS.to_string()
+            }
+        });
+    let kernel = sysinfo::System::kernel_version().unwrap_or_default();
+    let full = if kernel.trim().is_empty() {
+        os_name.clone()
+    } else {
+        format!("{os_name} (Kernel {kernel})")
+    };
+    (os_name, kernel, full)
 }
 
 // ---------------------------------------------------------------------------
@@ -834,6 +931,7 @@ struct RawWmiExtended {
     adapters: Option<Vec<RawWmiAdapter>>,
 }
 
+#[cfg(target_os = "windows")]
 fn probe_layer2_cim_isolated() -> Option<RawWmiExtended> {
     let script = r#"
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -1017,6 +1115,11 @@ try {
     serde_json::from_str::<RawWmiExtended>(trimmed).ok()
 }
 
+#[cfg(not(target_os = "windows"))]
+fn probe_layer2_cim_isolated() -> Option<RawWmiExtended> {
+    None
+}
+
 fn collect_hardware_profile_fresh() -> HardwareProfile {
     let is_admin = is_current_process_elevated();
     let l1 = win_native::collect_layer1();
@@ -1041,12 +1144,7 @@ fn collect_hardware_profile_fresh() -> HardwareProfile {
         sysinfo_ram_gb = ((sys.total_memory() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
     }
 
-    let (os_name, os_build, os_version_full) = format_windows_os_version(
-        &l1.product_name,
-        &l1.display_version,
-        &l1.build_number,
-        l1.ubr,
-    );
+    let (os_name, os_build, os_version_full) = resolve_os_version(&l1);
 
     let architecture = l2
         .as_ref()

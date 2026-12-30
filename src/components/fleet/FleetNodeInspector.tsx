@@ -355,7 +355,7 @@ export function FleetNodeInspector({
                         </span>
                         {flagged && (
                           <span className="rounded-full bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-bold text-rose-500">
-                            FLAGGED
+                            {t.fleet.flaggedBadge}
                           </span>
                         )}
                       </div>

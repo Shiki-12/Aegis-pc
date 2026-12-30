@@ -1,5 +1,6 @@
 import { Bell, Server } from "lucide-react";
 import { AegisLogo } from "../components/AegisLogo";
+import { useI18n } from "../i18n/I18nContext";
 import type { FleetAdminNotice, FleetRole, PillMetricSlot } from "../types/agent";
 
 interface PillCollapsedBarProps {
@@ -37,6 +38,7 @@ export function PillCollapsedBar({
   onExpand,
   onOpenFleetAlert,
 }: PillCollapsedBarProps) {
+  const { t } = useI18n();
   const highStress = cpuPercent >= 85 || ramPercent >= 85;
   const dividerCls = isDark ? "bg-white/15" : "bg-black/12";
   const labelCls = isDark ? "text-zinc-400" : "text-zinc-500";
@@ -120,7 +122,7 @@ export function PillCollapsedBar({
       {/* Subtle Drag Grip */}
       <div
         data-tauri-drag-region
-        title="Drag Floating Pill"
+        title={t.pill.dragTooltip}
         className="flex h-6 w-6 shrink-0 cursor-grab items-center justify-center rounded-full active:cursor-grabbing"
       >
         <AegisLogo size={24} className="pointer-events-none rounded-full" paddingClassName="p-0.5" />
@@ -130,7 +132,7 @@ export function PillCollapsedBar({
       <button
         type="button"
         onClick={onExpand}
-        title="Click to open AegisPC HUD"
+        title={t.pill.openHudTooltip}
         className="relative z-20 flex min-w-0 flex-1 items-center justify-center gap-2 rounded-full px-1 py-1 text-left transition hover:opacity-90"
       >
         {slots.map((slot, idx) => (
@@ -167,7 +169,7 @@ export function PillCollapsedBar({
           }`}
         >
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-          LAN
+          {t.pill.fleetLanBadge}
         </button>
       )}
 
@@ -178,11 +180,11 @@ export function PillCollapsedBar({
           className="relative z-20 inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-400/95 px-2 py-0.5 text-[9.5px] font-bold text-zinc-950 transition hover:bg-amber-300"
         >
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-zinc-950" />
-          Plan
+          {t.pill.planBadge}
         </button>
       ) : highStress && fleetRole === "standalone" ? (
         <span
-          title="High CPU or RAM load (> 85%)"
+          title={t.pill.highLoadTooltip}
           className="mr-0.5 h-2 w-2 shrink-0 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.8)]"
         />
       ) : null}

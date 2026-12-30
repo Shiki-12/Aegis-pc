@@ -54,6 +54,7 @@ interface PillExpandedPanelProps {
   trimBusy: boolean;
   trimToast: string | null;
   activePowerMode?: string;
+  canTrim?: boolean;
   onSelectPowerMode?: (mode: "saver" | "balanced" | "performance") => void;
   onSelectTab: (tab: PillTab) => void;
   onToggleCustomize: () => void;
@@ -87,6 +88,7 @@ export function PillExpandedPanel({
   trimBusy,
   trimToast,
   activePowerMode = "balanced",
+  canTrim = true,
   onSelectPowerMode,
   onSelectTab,
   onToggleCustomize,
@@ -272,7 +274,7 @@ export function PillExpandedPanel({
               <div className={`rounded-2xl p-2.5 ${tileCls}`}>
                 <div className={`flex items-center gap-1 text-[10px] font-semibold ${mutedCls}`}>
                   <HardDrive className="h-3 w-3" />
-                  Disk C:
+                  {t.pill.diskLabel}
                 </div>
                 <p className="mt-1 text-lg font-semibold leading-none tabular-nums">
                   {diskFreeGb}G
@@ -326,19 +328,21 @@ export function PillExpandedPanel({
             )}
 
             <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={trimBusy}
-                onClick={onFocusBoost}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-[11px] font-semibold transition disabled:opacity-50 ${
-                  isDark
-                    ? "bg-white/[0.1] text-white hover:bg-white/[0.16]"
-                    : "bg-black/[0.07] text-[#141416] hover:bg-black/[0.12]"
-                }`}
-              >
-                <Zap className="h-3.5 w-3.5 text-amber-400" />
-                {trimBusy ? t.pill.trimming : t.pill.focusBoost}
-              </button>
+              {canTrim && (
+                <button
+                  type="button"
+                  disabled={trimBusy}
+                  onClick={onFocusBoost}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-[11px] font-semibold transition disabled:opacity-50 ${
+                    isDark
+                      ? "bg-white/[0.1] text-white hover:bg-white/[0.16]"
+                      : "bg-black/[0.07] text-[#141416] hover:bg-black/[0.12]"
+                  }`}
+                >
+                  <Zap className="h-3.5 w-3.5 text-amber-400" />
+                  {trimBusy ? t.pill.trimming : t.pill.focusBoost}
+                </button>
+              )}
 
               {awaitingApproval ? (
                 <button
@@ -376,7 +380,7 @@ export function PillExpandedPanel({
                   </span>
                 </div>
                 <span className={`max-w-[90px] truncate text-[9.5px] font-medium ${mutedCls}`}>
-                  {activeAdapterName ?? "Wi-Fi"}
+                  {activeAdapterName ?? t.pill.wifiFallback}
                 </span>
               </div>
 
@@ -544,7 +548,7 @@ export function PillExpandedPanel({
                       className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold ${iconBtnCls}`}
                     >
                       {copiedCode ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                      {copiedCode ? t.pill.fleetCopied : "Copy"}
+                      {copiedCode ? t.pill.fleetCopied : t.common.copy}
                     </button>
                   </div>
                 )}
@@ -578,11 +582,11 @@ export function PillExpandedPanel({
                       {t.pill.fleetManagedBy}
                     </p>
                     <p className="truncate text-xs font-bold">
-                      {fleetStatus.clientServerName || "Fleet Hub"}
+                      {fleetStatus.clientServerName || t.pill.fleetHubFallback}
                     </p>
                   </div>
                   <span className="shrink-0 font-mono text-[10px] text-emerald-400">
-                    {fleetStatus.clientLastHeartbeatAt || "LIVE"}
+                    {fleetStatus.clientLastHeartbeatAt || t.pill.fleetLiveBadge}
                   </span>
                 </div>
 

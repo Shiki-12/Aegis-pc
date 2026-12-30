@@ -17,7 +17,7 @@ use uuid::Uuid;
 const MAX_TELEMETRY_ROWS: i64 = 2_000;
 
 pub fn resolve_database_path() -> Option<PathBuf> {
-    dirs::data_dir().map(|base| base.join("AegisPC").join("aegis.db"))
+    crate::platform::paths::data_dir().map(|dir| dir.join("aegis.db"))
 }
 
 pub fn sqlite_runtime_version() -> &'static str {
@@ -243,7 +243,7 @@ impl DbState {
         };
 
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = crate::platform::paths::ensure_private_dir(parent);
         }
 
         let db_path_str = path.to_string_lossy().into_owned();
@@ -251,6 +251,15 @@ impl DbState {
             apply_pragmas_and_migrations(&c).ok()?;
             Some(c)
         });
+        if conn.is_some() {
+            let _ = crate::platform::paths::restrict_file_permissions(&path);
+            for suffix in ["-wal", "-shm"] {
+                let sidecar = PathBuf::from(format!("{}{}", db_path_str, suffix));
+                if sidecar.exists() {
+                    let _ = crate::platform::paths::restrict_file_permissions(&sidecar);
+                }
+            }
+        }
 
         Self {
             conn: Arc::new(Mutex::new(conn)),
