@@ -411,6 +411,17 @@ pub fn read_physical_memory_bytes() -> (u64, u64) {
     (0, 16 * 1_073_741_824)
 }
 
+#[cfg(not(target_os = "windows"))]
+pub fn read_physical_memory_bytes() -> (u64, u64) {
+    match System::new() {
+        Ok(mut sys) => {
+            sys.refresh_memory();
+            (sys.used_memory(), sys.total_memory())
+        }
+        Err(_) => (0, 0),
+    }
+}
+
 pub fn open_process_location_impl(pid: u32) -> Result<String, String> {
     let mut sys = System::new().map_err(|e| format!("Failed to initialize sysinfo: {e}"))?;
     let target_pid = Pid::from_u32(pid);

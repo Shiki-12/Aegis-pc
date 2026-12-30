@@ -33,6 +33,20 @@ uuid = { version = "1.29.3", features = ["v4"] }
 chrono = { version = "0.4.46", features = ["serde"] }
 dotenvy = "0.15.7"
 dirs = "7.0.0"
+reqwest = { version = "0.13.5", features = ["json", "rustls"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "query"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+png = "0.18.1"
+base64 = "0.23.1"
+ring = "0.17"
+hex = "0.4"
+constant_time_eq = "0.6"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+calamine = "0.41"
+pdf-extract = "0.12"
+
+# Windows-only native APIs & DWM backdrop effects.
+[target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -54,18 +68,7 @@ windows = { version = "0.101.0", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-reqwest = { version = "0.13.5", features = ["json", "rustls"] }
 window-vibrancy = "0.8"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "query"] }
-futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
-png = "0.18.1"
-base64 = "0.23.1"
-ring = "0.17"
-hex = "0.4"
-constant_time_eq = "0.6"
-zip = { version = "2", default-features = false, features = ["deflate"] }
-calamine = "0.41"
-pdf-extract = "0.12"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

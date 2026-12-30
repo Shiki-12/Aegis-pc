@@ -1,0 +1,254 @@
+# AegisPC Linux Support Plan
+
+> **Status:** Proposed roadmap (post-setup baseline)
+> **Scope:** Native Linux desktop support for AegisPC (Tauri v2 + Rust), while keeping Windows as the reference platform.
+> **Branch:** `linux-support`
+
+## 1. Goals & Non-Goals
+
+### Goals
+- Build, test, and package AegisPC natively on Linux (x86_64 first, Wayland + X11).
+- Keep the Windows build intact: no Linux-only changes may regress Windows behavior.
+- Remove Windows-only dependencies from the Linux dependency graph (`windows` crate, Win32/DWM code paths stay behind `cfg(target_os = "windows")`).
+- Preserve the product's core safety model: read-only diagnostics by default, Human-in-the-Loop (HITL) approval for mutations, single-use approval tokens, audit logs, and rollback where feasible.
+- Prefer native Linux interfaces (`/proc`, `/sys`, systemd D-Bus, logind, UPower, polkit, XDG paths) over translating PowerShell/Windows behavior.
+
+### Non-Goals (for v1 Linux support)
+- Running the GUI as `root` (WebKitGTK/Wayland sessions are not designed for root; instead use a small privileged helper).
+- Byte-for-byte parity with Windows-only subsystems (Mica/DWM, Task Scheduler, Windows Restore Points, WMI, Win32 EStats, `EmptyWorkingSet`, PowerShell AST harness).
+- Windows support removal or a single unified "lowest common denominator" command layer.
+- Supporting every distribution/DE in the first release; initial targets are Fedora (Workstation/KDE) and Ubuntu LTS (GNOME), systemd-based, x86_64.
+
+## 2. Current Baseline (Setup Completed)
+
+The project now compiles and runs its Rust unit tests on Linux:
+
+- `src-tauri/Cargo.toml`: `windows` and `window-vibrancy` moved to `[target.'cfg(target_os = "windows")'.dependencies]`.
+- `src-tauri/src/monitor/processes.rs`: added a non-Windows `read_physical_memory_bytes()` implementation using `sysinfo` so the library compiles on Linux.
+- `src-tauri/tauri.linux.conf.json`: platform bundle override (`deb`, `appimage`) so Linux builds do not request NSIS/MSI.
+- Verified on Fedora 45 with Rust 1.100:
+  - `cargo check --lib --bins --tests` passes for `src-tauri`.
+  - `cargo test --lib` passes (`66 passed`).
+  - `npx tsc --noEmit` and `npm run build` pass.
+- `.env` was created locally from `.env.example` (ignored by git).
+
+### Linux system prerequisites (Tauri v2)
+Install the WebKitGTK/GTK development stack before building:
+
+```bash
+# Fedora
+sudo dnf install webkit2gtk4.1-devel gtk3-devel libsoup3-devel \
+  librsvg2-devel openssl-devel libayatana-appindicator-gtk3-devel
+
+# Debian / Ubuntu
+sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
+  libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+```
+
+At runtime, tray icons use AppIndicator (`libayatana-appindicator3`); GNOME requires an AppIndicator extension (or a fallback tray behavior).
+
+### Current Linux behavior (compilation stubs)
+Most Windows modules already have `#[cfg(not(target_os = "windows"))]` stubs. On Linux today:
+- Core telemetry partially works (`sysinfo`), but daemon memory uses `read_windows_memory()` returning `0`, performance memory/commit return `0`, and the system drive lookup prefers `C:\` (falls back to the first disk).
+- Process list, hardware profile, network, thermal, startup/services, tools, elevation, autostart, hotkeys, credential protection, and notifications are stubbed, empty, or Windows-only.
+- Frontend copy and several UI actions still assume Windows (`C:\...`, `.exe`, "Windows Live", "Restart as Administrator", etc.).
+
+## 3. Architecture Strategy
+
+### 3.1 Consolidate platform boundaries
+Existing `#[cfg]` switches work for compilation but will become hard to maintain. Introduce a small platform layer and keep OS-specific code in clearly named modules:
+
+```text
+src-tauri/src/
+├── platform/
+│   ├── mod.rs          # PlatformInfo, Capabilities, shared traits/helpers
+│   ├── paths.rs        # XDG / AppData path resolution (user vs elevated)
+│   ├── privilege.rs    # is_elevated(), elevation mechanism, helper status
+│   ├── autostart.rs    # Windows registry/task vs XDG autostart / systemd user
+│   ├── hotkeys.rs      # Win32 RegisterHotKey vs X11/portal shortcuts
+│   ├── shell.rs        # no-window execution vs argv-only safe command runner
+│   ├── notify.rs       # native toast vs freedesktop notifications
+│   └── ...
+├── monitor/            # Keep public commands/DTOs; cfg-dispatch internals
+├── tools/              # Agent & maintenance tools; platform-neutral names
+└── helper/             # Linux privileged helper (Phase 3)
+```
+
+Rules:
+- Public Tauri commands, JSON field names, and frontend contracts stay stable.
+- New cross-platform fields are additive and optional/serde-defaulted.
+- OS-specific crates only appear under `[target.'cfg(target_os = "windows")'.dependencies]` or `[target.'cfg(target_os = "linux")'.dependencies]`.
+- No spawning through a shell (`sh -c`) with interpolated user/LLM input. Use argv arrays with validated arguments and timeouts.
+
+### 3.2 Capability-driven frontend
+Add platform info to `BootstrapStatus` / `PrivilegeStatus` (e.g. `platform: "linux" | "windows"`, `distro`, `sessionType: "wayland" | "x11"`, `elevationMethod`, `capabilities: { nativeMica, systemServices, winget, ... }`). The UI should decide what to show from capabilities, not `platform === "windows"` string checks or hardcoded labels. Keep existing fields like `isWindows11` / `supportsNativeMica` for backward compatibility.
+
+### 3.3 Linux privilege model (critical design decision)
+Do **not** run the Tauri/WebKitGTK GUI as root and do **not** implement "restart as root" via `pkexec aegis-pc` as the primary model. Instead:
+1. GUI runs as the logged-in user.
+2. Privileged actions go through a narrow privileged helper (D-Bus service `com.aegispc.Helper1`, bus name owned by root, started on demand via D-Bus activation) with explicit, typed methods (no generic "run command" RPC unless strictly validated and approval-token-bound).
+3. Authorization uses polkit actions per risk level (e.g. `com.aegispc.helper.clean-system-cache`, `...control-service`), installed in `/usr/share/polkit-1/actions/`. The helper identifies the caller by D-Bus unique name/UID and validates arguments.
+4. The existing HITL `approval_token` stays enforced in the Rust core before any helper call. Every mutation is audited.
+5. Phase 1–2 work must remain fully functional read-only without the helper installed.
+
+Fallback before the helper exists: `pkexec` only for one-shot well-tested subcommands, never for the GUI itself. `privilege::is_current_process_elevated()` on Linux becomes `geteuid() == 0` or "helper reachable + authorized"; do not infer admin from root GUI.
+
+## 4. Windows → Linux Feature Mapping
+
+| Area | Windows implementation | Linux implementation | Crates / interfaces | Phase |
+| :--- | :--- | :--- | :--- | :--- |
+| Paths & DB | `%APPDATA%\AegisPC` via `dirs` | XDG: config `~/.config/AegisPC`, data `~/.local/share/AegisPC` (`aegis.db`), cache `~/.cache/AegisPC`; set file modes `0600`/`0700` | `dirs` (already), std `PermissionsExt` | 1 |
+| Privilege detection | `TokenElevation` | `geteuid() == 0`, session type, helper availability | `rustix` / `nix` | 1 |
+| Elevation / restart as admin | `ShellExecuteW "runas"` | No root GUI restart; "Enable Admin Features" starts/authorizes helper via polkit; manual `pkexec` fallback for install | `zbus`, polkit | 3 |
+| Single instance | Named mutex + Win32 focus | Already covered by `tauri-plugin-single-instance` D-Bus on Linux; remove Windows-only handover reliance on Linux | existing plugin | 1 |
+| System tray | Win32 tray | Tauri tray via AppIndicator; document GNOME extension requirement | `tray-icon`/AppIndicator | 1 |
+| Window glass / Mica | DWM + `window-vibrancy` | Transparent WebView + CSS glass; optional compositor blur (KDE KWin, Hyprland) best-effort; `supportsNativeMica=false`; fix UI corner logic via capability | tauri window APIs, optional D-Bus | 2 |
+| Global hotkeys | `RegisterHotKey` message thread | X11: `global-hotkey`/XGrabKey; Wayland: XDG Desktop Portal `GlobalShortcuts` where supported; otherwise in-app shortcuts only | `global-hotkey`, `ashpd`/`zbus` | 2 |
+| Notifications | Plugin + Windows toast XML | `tauri-plugin-notification` (notify-rust/D-Bus) already works; no toast XML path | existing plugin | 1 |
+| Telemetry daemon | `GlobalMemoryStatusEx`, Drive `C:` | `sysinfo` + `/proc/meminfo` (`MemAvailable`), `/proc/uptime`, root mount `/`; refresh CPU; health thresholds unchanged | `sysinfo`, procfs parsing | 1 |
+| Performance detail | Win32 memory/commit + GPU WMI | `/proc/meminfo` (MemTotal, MemAvailable, CommitLimit/Committed_AS), `/proc/diskstats` or sysinfo disks, GPU via `/sys/class/drm`, `nvidia-smi`, `lspci` | `sysinfo` + sysfs | 1–2 |
+| Processes | `sysinfo` + Win32 metadata | Keep `sysinfo`; grouping/descriptions for Linux apps; exe path from `/proc/<pid>/exe`; `open_process_location` via DBus `FileManager1.ShowItems` or `xdg-open` on parent; protect critical Linux processes (see §5) | `sysinfo`, `zbus`/`xdg-open` | 1–2 |
+| RAM trim | `EmptyWorkingSet` | No safe general equivalent. Optional Phase 4: cgroup v2 `memory.reclaim` for delegated user scopes, or `process_madvise(MADV_PAGEOUT)` where permitted. Do not use `/proc/sys/vm/drop_caches` by default | libc/rustix | 4 |
+| Network connections | `GetExtendedTcpTable` / UDP table | Parse `/proc/net/tcp`, `tcp6`, `udp`, `udp6`, `unix`; map socket inode → PID via `/proc/<pid>/fd`; IPv4/IPv6; count per PID | std + proc parsing | 2 |
+| Per-app bandwidth | Win32 TCP EStats / IO counters | Phase 2: approximate via `/proc/<pid>/io` + connection weights (parity fallback). Phase 4: optional eBPF/`bpftrace` agent for accurate per-socket bytes (requires privileges/kernel BTF) | sysinfo, optional eBPF | 2 / 4 |
+| Thermal & power | WMI/ACPI/OpenHardwareMonitor + `GetSystemPowerStatus` | `sysinfo::Components` (`/sys/class/hwmon`, `/sys/class/thermal`), NVMe SMART via sysfs/`smartctl`, battery/AC via `/sys/class/power_supply` (or UPower D-Bus), power mode via `power-profiles-daemon` (`powerprofilesctl`), `tuned-adm`, or `cpupower` | sysinfo, sysfs, `zbus`, CLI queries | 2 |
+| Hardware profile | Registry + CIM/PowerShell | `/etc/os-release`, `/sys/class/dmi/id/*`, `/proc/cpuinfo`, `/proc/meminfo`, `lsblk -J`/sysfs, `/sys/class/drm`, `lspci`/`lscpu` optional, `/sys/class/power_supply`, `ip -j` or netlink; `dmidecode` only when root | std/sysfs, optional CLI | 2 |
+| Startup apps | Registry Run + Startup folder | XDG autostart: `~/.config/autostart/*.desktop`, `/etc/xdg/autostart/*.desktop`; enable/disable via `Hidden=true` override in user dir (no root needed for user entries); systemd user units (`~/.config/systemd/user`) | std/ini parsing | 2 |
+| Services | Win32 SCM | systemd: D-Bus `org.freedesktop.systemd1` for list/show (`systemctl show` read-only fallback); mutations via helper + polkit; protect critical units (see §5) | `zbus` / `systemctl` argv | 2 (read) / 3 (control) |
+| App autostart on boot | HKCU Run + Task Scheduler | Write `~/.config/autostart/com.aegispc.app.desktop` with `--minimized`; optional systemd user service if background helper desired; respect disabled state (`Hidden=true`) | desktop entry | 1–2 |
+| Credential storage | DPAPI `v2:dpapi:` | Secret Service via `keyring` crate (GNOME Keyring/KWallet via D-Bus); prefix `v3:secret-service:`; fallback `0600` file only with explicit prefix and clear warning; keep reading legacy `v1`? (XOR is not secure — migrate on login or discard for Linux) | `keyring` | 2 |
+| Path masking | `C:\Users\<USER>` | Also mask `/home/<user>`, `/root`, `/run/user/<uid>`; preserve existing Windows masking/tests | `sanitize_user_path` | 1 |
+| Shell / AI diagnostics | PowerShell static guard + AST parser | Do not port PowerShell. Replace with native Rust read-only probes and optional `run_readonly_diag` using strict argv allowlist (`journalctl`, `systemctl show`, `ip`, `ss`, `lsblk`, `df`, `uname`, `lscpu`, `lspci`, `smartctl`), no shell metacharacters, no pipes/subshells, 15s timeout, secret-path denylist, UTF-8 truncation. Tool names become platform capability-mapped | `Command::new` argv only | 2–3 |
+| Tier-2 AI actions | `run_pwsh_command` + winget/restore point/device | Linux action catalog: `clean_cache`, `terminate_user_process`, `disable_startup_item`, `set_power_profile`, `manage_systemd_unit`, `flush_dns` (systemd-resolved), `restart_network_manager` etc. All HITL + approval token + audit; no arbitrary shell initially | Rust actions + helper | 3 |
+| Maintenance: cache cleaner | Win32/known AppData paths | XDG `~/.cache`, `~/.thumbnails`, trash, browser caches (never cookies/logins/passwords), user Flatpak cache, optional package caches via helper; move to trash or record manifest for rollback where safe | std/XDG | 2–3 |
+| Crash & error timeline | Windows Event Log | `journalctl --since "48 hours ago" -p warning..emerg --output=json` (argv, timeout), `coredumpctl list`, sanitize paths, map common systemd/segfault codes | `journalctl` | 2 |
+| Driver/firmware health | PnP/WHQL links | `fwupdmgr get-devices --json` read-only (if installed), `/sys` device info, vendor support links; no claim of "driver updates" if unavailable | `fwupdmgr` | 2–3 |
+| Driver repairs | PnP device restart/rescan | Windows-specific actions hidden on Linux; Linux equivalents deferred (udevadm trigger/reload, module reload) only through helper | helper | 4 |
+| Restore points / rollback | Windows System Restore | Snapshot modified config files before mutation into rollback store + `snapper`/`etckeeper`/btrfs integration if detected; never pretend a full system restore point exists | Rust + DB | 3 |
+| Power plans | `powercfg` | `powerprofilesctl` (preferred), `tuned-adm profile`, or `cpupower frequency-set` with saved previous profile for rollback; unsupported if none present | CLI argv | 2 (read) / 3 (set) |
+| Remote/Fleet lock screen | `LockWorkStation` | logind D-Bus `org.freedesktop.login1.Session.Lock` (via user session bus) — no root required; fallback `loginctl lock-session` | `zbus` | 3 |
+| Fleet/remote features (HTTP/TCP/UDP, discovery, SSE) | Cross-platform already | Works as-is; verify firewall prompts/docs (ufw/firewalld) and bind behavior | existing | 1 |
+| Updater & packaging | NSIS/MSI + signed updater | Bundles: AppImage (auto-update supported by Tauri updater), `.deb`, `.rpm` via Tauri; AppImage is primary auto-update channel; generate `latest.json` with `linux-x86_64`; include `.desktop`, PNG icons, AppStream metainfo, polkit policy/helper packaging | existing updater + tauri bundle | 4 |
+| Double-click / installer UX | NSIS/MSI hooks | `.deb`/`.rpm` system integration; AppImage desktop integration via `tauri-plugin` or documented; no uninstaller exe (`updater::launch_uninstaller` becomes package-manager instructions) | packaging | 4 |
+
+## 5. Linux Safety & Security Details
+
+### Protected processes (deny termination by default)
+Maintain a Linux denylist in `tools/denylist.rs` alongside the Windows one: `systemd` (PID 1), `init`, `kthreadd`, kernel threads (PID 2 / no exe), `systemd-journald`, `systemd-logind`, `systemd-udevd`, `dbus-daemon`, `polkitd`, `auditd`, `sshd`, `NetworkManager`, `Xorg`/`Xwayland`/compositor processes (`gnome-shell`, `plasmashell`, `kwin_wayland`), `pipewire`/`pulseaudio`, and the user's session manager. Also verify PID > 1, not self, and not ancestor of the GUI where feasible. Keep Windows list untouched and add unit tests.
+
+### Protected systemd units (deny stop/disable by default)
+`-.mount`/root mounts, `systemd-journald.service`, `systemd-logind.service`, `systemd-udevd.service`, `dbus.service`, `dbus-broker.service`, `polkit.service`, `NetworkManager.service`, `systemd-resolved.service`, `sshd.service`, display manager services, and AegisPC's own helper service.
+
+### Denylist for Linux shell/command sandbox
+Block device writes (`dd of=/dev/...`, `mkfs*`, `wipefs`, `parted`), recursive root deletion, `shutdown`/`reboot`/`poweroff`/`halt`, `systemctl mask/poweroff/reboot`, firewall flushing/disabling, credential/shadow files (`/etc/shadow`, `/etc/gshadow`, `~/.ssh`, keyrings, browser profile `Login Data`/`Cookies`), kernel params (`/proc/sys`, `/sys` writes), pipe-to-shell (`| sh`, `| bash`, `eval`, `$()`), and output redirection. Commands are executed without shell interpretation.
+
+### Credential handling
+Secret Service (keyring) is the Linux equivalent of DPAPI's user-bound protection. Never silently fall back to XOR; if keyring is unavailable, fail closed for storing tokens and tell the user, or use an explicitly marked plaintext fallback only with a warning. Restrict config files to `0600` in `0700` dirs. Never read `~/.ssh`, `.env`, browser credential stores, or `/etc/shadow` in diagnostics; redact tokens and user paths as today.
+
+### Helper boundary
+Expose only typed, argument-validated operations. Never expose `run_command(script: String)`. Helper validates target unit paths, cache directories, and process PIDs against allowlists; application of changes is audited in the local SQLite DB with the existing approval flow. The helper must check the D-Bus caller's UID and polkit result; it must not trust arguments from the GUI.
+
+### Read-only first
+Phases 1–2 must not require root or a running helper. Thermal/hardware data that needs root (e.g. `dmidecode`, full SMART) is optional and degraded gracefully with clear labels (`source: "sysfs"`, `needsAdmin: true`), never faked.
+
+## 6. Phased Roadmap
+
+### Phase 0 — Compile/setup baseline (done)
+- Windows-only crates isolated to Windows target.
+- Linux compilation and tests pass.
+- Linux bundle target config entry point added.
+- Document setup + prerequisites.
+
+**Exit criteria:** `cargo check --lib --bins --tests`, `cargo test --lib`, `npx tsc --noEmit`, `npm run build` pass on Linux; Windows CI remains green.
+
+### Phase 1 — Platform core + basic telemetry (read-only)
+- Add `platform` module and `PlatformInfo`/`Capabilities`; include in bootstrap/privilege statuses.
+- Fix daemon telemetry for Linux: memory (`sysinfo`), root disk `/`, CPU/uptime, health metrics.
+- Fix performance memory/commit + disk selection; basic GPU list via `/sys/class/drm`/`nvidia-smi` (if present).
+- Process list, protection denylist, path masking for `/home`, `open_process_location` via `xdg-open`.
+- Tray/window smoke test, notification test, single-instance verification.
+- UI: use capability fields; hide/disable Windows-only labels/actions; add Linux strings in `en` and `id`; run `verify-i18n.mjs`.
+- Credentials: Secret Service storage with fail-closed behavior (or defer with explicit unsupported message for account sign-in).
+- Add Linux CI job (Ubuntu with Tauri deps) for check/tests/build.
+
+**Exit criteria:** On a clean Linux session, app builds, launches, shows live CPU/RAM/disk and process list, tray works, no Windows-only dependency is compiled, no root required.
+
+### Phase 2 — Read-only parity for Monitor + Maintenance
+- Network adapters + connection table from `/proc/net/*`, per-PID counts, port hints (reuse service name table).
+- Thermal/battery/power sensors from hwmon/thermal/power_supply/UPower; honest source diagnostics.
+- Hardware profile via os-release/DMI/proc/sysfs/optional lspci/lsblk/smartctl.
+- Startup apps from XDG `.desktop`; systemd services read-only via D-Bus/systemctl.
+- Maintenance read-only: journal crash timeline, cache scan (XDG), package manager detection (apt/dnf/pacman/zypper/flatpak) for installed/upgradeable list, firmware device list (`fwupdmgr`).
+- Global hotkeys: X11 support; Wayland portal where available; graceful fallback.
+- Floating pill positioning/fullscreen detection fallback (no Windows APIs); compositor blur best-effort.
+- No shell-based AI harness yet; expose native read-only tool calls.
+
+**Exit criteria:** All Monitor/Details tabs show real Linux data without admin; Maintenance read-only scans work; unit tests cover parser fixtures; app degrades clearly when a source is unavailable.
+
+### Phase 3 — HITL actions, helper, AI on Linux
+- Privileged helper crate + D-Bus interface + polkit policy; packaging and install docs.
+- Linux Tier-2 actions (argv-only, approval-token bound, audited):
+  - cache clean with trash/manifest + rollback where safe,
+  - terminate/restart user processes (protected denylist),
+  - toggle XDG startup entry,
+  - power profile switch with saved previous profile,
+  - systemd unit start/stop/restart for allowed units via helper,
+  - DNS cache flush / network restart via helper,
+  - lock session (remote/fleet).
+- Linux rollback: record modified config files/normalized changes in `rollback_sessions`, execute rollback for supported actions.
+- Agent registry: platform-specific schemas + tool names; replace `run_readonly_pwsh` with native Linux diagnostics / strict argv runner; update `pwsh_harness` or split into `shell_harness/` with per-OS modules; add prompt-injection and secret denylist tests for Linux commands.
+- Frontend action/plan labels, risk levels, and reversibility for Linux tools; both languages.
+
+**Exit criteria:** A Tier-2 action cannot run without approval token; all Linux mutations go through helper or user-owned XDG files; audit/rollback verified; no generic root shell RPC exists.
+
+### Phase 4 — Parity extras & packaging/release
+- Accurate per-app network (optional eBPF path, fallback remains), RAM pressure action via cgroup v2/page reclaim where permitted (or explicitly unsupported).
+- Credential keyring polish, migration/cleanup of legacy token formats.
+- Firmware update guidance via `fwupdmgr` (read-only links first; mutation only if chosen and polkit-gated).
+- Linux distribution artifacts: AppImage, deb, rpm; `.desktop`, AppStream metainfo, icons, polkit/helper unit files; update manifest `linux-x86_64`; signed releases in CI.
+- Uninstaller flow: package manager guidance/desktop file cleanup; AppImage self-removal not automatic.
+- Optional distro support beyond Fedora/Ubuntu (Arch, openSUSE) based on feedback.
+
+**Exit criteria:** Signed Linux artifacts install/run/update on Fedora and Ubuntu; updater verifies signature; release checklist includes Linux smoke test on Wayland and X11.
+
+### Phase 5 — Hardening, docs, release
+- Security review of helper/polkit/argv runner, fuzzing/sanitizer tests for parsers, failure-mode tests (no polkit agent, no systemd user session, no tray, headless).
+- Performance/idle footprint check (maintain Windows idle target as reference).
+- Documentation: user install/runbook, differences from Windows, supported distros/DEs, troubleshooting (WebKit/AppIndicator/Wayland).
+- Update `README.md`, `docs/architecture.md`, `docs/PRD.md`, i18n strings, and CI matrix.
+
+## 7. File-by-File Work Map
+
+| File / Area | Work |
+| :--- | :--- |
+| `src-tauri/src/lib.rs` | Platform startup flow, helper initiation (Phase 3), remove Windows-only assumptions in setup, single-instance behavior, capability status fields. |
+| `src-tauri/src/platform/*` (new) | Platform info/capabilities, paths, privilege, autostart, hotkeys, notify, process protection helpers. |
+| `src-tauri/src/monitor/` | Linux implementations for performance/daemon memory+disk, processes, network, thermal, startup/services, hardware; keep DTOs/commands stable. |
+| `src-tauri/src/monitor/app_icons.rs` | Linux icon lookup: `.desktop` icon theme lookup (`/usr/share/icons`, `~/.local/share/icons`, `~/.local/share/applications`) or fallback generic icons. |
+| `src-tauri/src/tools/` | Add Linux read-only probes, Linux denylist/sanitization, platform-specific tier-2 actions, split shell harness; preserve Windows denylist/PowerShell tests. |
+| `src-tauri/src/agent/tool_registry.rs`, `agent/chat.rs` | Capability-aware tool schemas and dispatch; avoid advertising PowerShell/winget on Linux; update prompt/action descriptions. |
+| `src-tauri/src/privilege.rs`, `autostart.rs`, `hotkeys.rs` | Linux implementations/fallbacks; capability fields. |
+| `src-tauri/src/account/mod.rs` | Secret Service credential storage; remove non-Windows insecure XOR fallback; file permissions. |
+| `src-tauri/src/window_shell.rs`, `pill_window.rs` | Linux window effects fallback, tray, fullscreen detection, remove DWM assumptions via capability. |
+| `src-tauri/src/remote/mod.rs`, `fleet/` | Linux lock-screen via logind; firewall docs; verify network discovery binding on Linux. |
+| `src-tauri/src/updater.rs`, `Cargo.toml`, `tauri.linux.conf.json` | Linux artifacts/update manifest; target-specific deps; packaging assets (desktop/AppStream/polkit/helper systemd unit). |
+| `src/` frontend (`components`, `i18n`, `services`) | Capability-driven UI, dynamic platform labels/paths, hide unavailable actions, Linux copy in `en`/`id`; avoid `.exe` and `C:\` hardcoding. |
+| `.github/workflows/` | Linux CI build/test/packaging matrix; keep existing Windows release pipeline; add helper/polkit validation. |
+| `docs/` | Keep architecture/PRD/database docs updated; add Linux user runbook once Phase 4 lands. |
+
+## 8. Testing & Verification
+
+- **Unit:** parser fixtures for `/proc/net/*`, `/proc/meminfo`, `/sys/class/*`, `/etc/os-release`, XDG `.desktop` files, path sanitization for POSIX/Windows, denylist, shell argument validation. Run on both OSes; platform-specific tests use `#[cfg]` or fixture injection.
+- **Integration (Linux VM/container where possible):** daemon memory/disk values, process protection, startup toggle in temp HOME, systemd read-only queries, journal parsing, helper/polkit authorization (polkit mock or VM).
+- **UI/build:** `node scripts/verify-i18n.mjs`, `npx tsc --noEmit`, `npm run build`, `cargo check --lib --bins --tests`, `cargo test --lib`, `cargo clippy` (new warnings budget), packaging smoke test for `deb`/AppImage.
+- **Manual smoke matrix:** Fedora KDE (Wayland + X11), Ubuntu GNOME (Wayland + X11), non-admin user, missing tray extension, no polkit agent (must fail gracefully), no GPU/NVMe sensors (degraded labels).
+- **Windows regression:** run existing Windows CI/tests for every PR; all new Linux changes guarded by `cfg(target_os = "linux")` or capability checks.
+
+## 9. Open Decisions
+
+1. Helper packaging: separate systemd-activated helper binary vs single binary shipped alongside GUI and D-Bus activated; preferred: separate helper in same workspace/package to keep attack surface small.
+2. Initial distro/DE support matrix: propose Fedora KDE + Ubuntu GNOME systemd, x86_64 first; confirm whether Arch/openSUSE and X11 are required for v1.
+3. Per-app bandwidth: accept `/proc/<pid>/io` estimate as v1 or require eBPF accuracy? Recommend shipping estimate with clear `source` label first.
+4. RAM trim: keep unavailable with explanation, or implement optional cgroup v2 reclaim? Recommend optional Phase 4, never `drop_caches` by default.
+5. Credentials: require Secret Service for account login (recommended) vs allow explicit insecure fallback; recommend fail-closed with user-visible explanation.
+6. Packaging/updates: AppImage as auto-update channel; `.deb`/`.rpm` manual or repo-based updates (avoid self-updating system packages without polkit). Confirm with release process.
