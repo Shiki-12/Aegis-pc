@@ -367,7 +367,8 @@ mod linux_impl {
 
 #[cfg(target_os = "linux")]
 pub fn is_secret_service_available() -> bool {
-    linux_impl::is_available()
+    crate::platform::dbus_blocking::run("secret-service-probe", linux_impl::is_available)
+        .unwrap_or(false)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -377,19 +378,27 @@ pub fn is_secret_service_available() -> bool {
 
 #[cfg(target_os = "linux")]
 pub fn protect_secret_linux(plain: &str) -> Result<String, String> {
-    let key = linux_impl::get_or_create_master_key(true)?;
-    seal_with_key(&key, plain.as_bytes())
+    let plain = plain.to_string();
+    crate::platform::dbus_blocking::run("secret-service-seal", move || {
+        let key = linux_impl::get_or_create_master_key(true)?;
+        seal_with_key(&key, plain.as_bytes())
+    })?
 }
 
 #[cfg(target_os = "linux")]
 pub fn unprotect_secret_linux(encoded: &str) -> Result<String, String> {
-    let key = linux_impl::get_or_create_master_key(false)?;
-    open_with_key(&key, encoded)
+    let encoded = encoded.to_string();
+    crate::platform::dbus_blocking::run("secret-service-open", move || {
+        let key = linux_impl::get_or_create_master_key(false)?;
+        open_with_key(&key, encoded.as_str())
+    })?
 }
 
 #[cfg(target_os = "linux")]
 pub fn clear_keyring_master_key() {
-    linux_impl::delete_master_key();
+    let _ = crate::platform::dbus_blocking::run("secret-service-clear", || {
+        linux_impl::delete_master_key();
+    });
 }
 
 #[cfg(not(target_os = "linux"))]

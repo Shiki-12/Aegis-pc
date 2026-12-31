@@ -3,6 +3,8 @@
 //! Windows remains the reference platform. Linux code reports honest capabilities so the
 //! backend and UI can degrade gracefully instead of pretending Windows-only features exist.
 
+#[cfg(target_os = "linux")]
+pub(crate) mod dbus_blocking;
 pub mod helper;
 pub mod paths;
 pub mod secret_service;
@@ -280,5 +282,20 @@ ID=fedora
         let fallback = "NAME='Test Linux'\nID=test\n";
         assert_eq!(parse_os_release_pretty(fallback).as_deref(), Some("Test Linux"));
         assert_eq!(parse_os_release_pretty(""), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn collect_platform_info_is_safe_from_tokio_blocking_pool() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        runtime.block_on(async {
+            let info = tokio::task::spawn_blocking(super::collect_platform_info)
+                .await
+                .expect("platform probe task");
+            assert_eq!(info.platform, "linux");
+        });
     }
 }

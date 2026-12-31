@@ -219,81 +219,91 @@ fn connect_system_bus() -> Result<zbus::blocking::Connection, String> {
 
 #[cfg(target_os = "linux")]
 pub fn call_read_dmi_memory(interactive: bool) -> Result<(String, String), String> {
-    ensure_helper_available()?;
-    let conn = connect_system_bus()?;
-    let reply = conn
-        .call_method(
-            Some(HELPER_BUS_NAME),
-            HELPER_OBJECT_PATH,
-            Some(HELPER_INTERFACE),
-            "ReadDmiMemory",
-            &(interactive,),
-        )
-        .map_err(|e| format!("Privileged DMI memory read failed: {e}"))?;
-    reply
-        .body()
-        .deserialize::<(String, String)>()
-        .map_err(|e| format!("Invalid ReadDmiMemory response from helper: {e}"))
+    crate::platform::dbus_blocking::run("helper-read-dmi", move || {
+        ensure_helper_available()?;
+        let conn = connect_system_bus()?;
+        let reply = conn
+            .call_method(
+                Some(HELPER_BUS_NAME),
+                HELPER_OBJECT_PATH,
+                Some(HELPER_INTERFACE),
+                "ReadDmiMemory",
+                &(interactive,),
+            )
+            .map_err(|e| format!("Privileged DMI memory read failed: {e}"))?;
+        reply
+            .body()
+            .deserialize::<(String, String)>()
+            .map_err(|e| format!("Invalid ReadDmiMemory response from helper: {e}"))
+    })?
 }
 
 #[cfg(target_os = "linux")]
 pub fn call_set_power_profile(profile: &str) -> Result<String, String> {
     let validated = validate_power_profile_name(profile)?;
-    ensure_helper_available()?;
-    let conn = connect_system_bus()?;
-    let reply = conn
-        .call_method(
-            Some(HELPER_BUS_NAME),
-            HELPER_OBJECT_PATH,
-            Some(HELPER_INTERFACE),
-            "SetPowerProfile",
-            &(validated.as_str(),),
-        )
-        .map_err(|e| format!("Privileged power profile switch failed: {e}"))?;
-    reply
-        .body()
-        .deserialize::<String>()
-        .map_err(|e| format!("Invalid SetPowerProfile response from helper: {e}"))
+    crate::platform::dbus_blocking::run("helper-set-power", move || {
+        ensure_helper_available()?;
+        let conn = connect_system_bus()?;
+        let reply = conn
+            .call_method(
+                Some(HELPER_BUS_NAME),
+                HELPER_OBJECT_PATH,
+                Some(HELPER_INTERFACE),
+                "SetPowerProfile",
+                &(validated.as_str(),),
+            )
+            .map_err(|e| format!("Privileged power profile switch failed: {e}"))?;
+        reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|e| format!("Invalid SetPowerProfile response from helper: {e}"))
+    })?
 }
 
 #[cfg(target_os = "linux")]
 pub fn call_control_service(unit: &str, action: &str) -> Result<String, String> {
     let validated_unit = validate_systemd_unit_name(unit)?;
     let validated_action = validate_systemd_action(action)?;
-    ensure_helper_available()?;
-    let conn = connect_system_bus()?;
-    let reply = conn
-        .call_method(
-            Some(HELPER_BUS_NAME),
-            HELPER_OBJECT_PATH,
-            Some(HELPER_INTERFACE),
-            "ControlService",
-            &(validated_unit.as_str(), validated_action),
-        )
-        .map_err(|e| format!("Privileged service control failed for '{validated_unit}': {e}"))?;
-    reply
-        .body()
-        .deserialize::<String>()
-        .map_err(|e| format!("Invalid ControlService response from helper: {e}"))
+    crate::platform::dbus_blocking::run("helper-control-service", move || {
+        ensure_helper_available()?;
+        let conn = connect_system_bus()?;
+        let reply = conn
+            .call_method(
+                Some(HELPER_BUS_NAME),
+                HELPER_OBJECT_PATH,
+                Some(HELPER_INTERFACE),
+                "ControlService",
+                &(validated_unit.as_str(), validated_action),
+            )
+            .map_err(|e| {
+                format!("Privileged service control failed for '{validated_unit}': {e}")
+            })?;
+        reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|e| format!("Invalid ControlService response from helper: {e}"))
+    })?
 }
 
 #[cfg(target_os = "linux")]
 pub fn call_flush_dns() -> Result<String, String> {
-    ensure_helper_available()?;
-    let conn = connect_system_bus()?;
-    let reply = conn
-        .call_method(
-            Some(HELPER_BUS_NAME),
-            HELPER_OBJECT_PATH,
-            Some(HELPER_INTERFACE),
-            "FlushDns",
-            &(),
-        )
-        .map_err(|e| format!("Privileged DNS flush failed: {e}"))?;
-    reply
-        .body()
-        .deserialize::<String>()
-        .map_err(|e| format!("Invalid FlushDns response from helper: {e}"))
+    crate::platform::dbus_blocking::run("helper-flush-dns", || {
+        ensure_helper_available()?;
+        let conn = connect_system_bus()?;
+        let reply = conn
+            .call_method(
+                Some(HELPER_BUS_NAME),
+                HELPER_OBJECT_PATH,
+                Some(HELPER_INTERFACE),
+                "FlushDns",
+                &(),
+            )
+            .map_err(|e| format!("Privileged DNS flush failed: {e}"))?;
+        reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|e| format!("Invalid FlushDns response from helper: {e}"))
+    })?
 }
 
 #[cfg(not(target_os = "linux"))]
