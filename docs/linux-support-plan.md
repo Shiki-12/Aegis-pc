@@ -232,14 +232,21 @@ Done so far:
 - Wired `secret_service` into `src-tauri/src/platform/mod.rs` and `src-tauri/src/account/mod.rs`: dynamic `credential_storage` capability gating, `load_session()` rejects non-`v2:keyring:` tokens on Linux, `ensure_valid_access_token()` fails closed on Linux decryption errors, and `clear_local_session()` deletes the keyring master key.
 - Linux updater & uninstall flow (`src-tauri/src/updater.rs`): detects installed builds (`APPIMAGE`, `/usr/`, `/opt/`), selects Linux release assets (`.rpm`/`.deb`/`.appimage`, ignoring `.sig` and `.exe`), skips Windows elevated GUI relaunch on Linux, and returns localized package-manager / AppImage uninstall instructions from `launch_uninstaller()`.
 - `fwupdmgr` LVFS firmware parsing polish (`src-tauri/src/tools/tier1_readonly.rs`): extracted `parse_fwupdmgr_updates_json()`, skips devices without pending releases, handles exit code `2` (no updates available), and provides `'fwupdmgr update'` / software-center guidance.
-- Linux bundle configuration (`src-tauri/tauri.linux.conf.json`): configured `deb`, `rpm`, and `appimage` targets bundling `/usr/libexec/aegispc-helper`, polkit policy, D-Bus activation/config files, AppStream metainfo (`packaging/linux/com.aegispc.app.metainfo.xml`), and desktop entry (`packaging/linux/aegis-pc.desktop`).
-- Gated `aegispc-helper` behind opt-in Cargo feature `linux-helper` (`required-features`) so Tauri does not auto-install a duplicate copy at `/usr/bin/aegispc-helper`; only the packaged `/usr/libexec/aegispc-helper` is shipped. Built and inspected an unsigned `AegisPC-1.0.0-1.x86_64.rpm` with the expected payload (`/usr/bin/aegis-pc`, `/usr/libexec/aegispc-helper`, desktop entry, AppStream metainfo, polkit policy, D-Bus activation/config, icons).
+- Linux bundle configuration (`src-tauri/tauri.linux.conf.json`): configured `deb`, `rpm`, and `appimage` targets bundling `/usr/libexec/aegispc-helper`, polkit policy, D-Bus activation/config files, AppStream metainfo (`packaging/linux/com.aegispc.app.metainfo.xml`), and desktop entry (`packaging/linux/aegis-pc.desktop`); fixed bundle category to Tauri-valid `Utility` (initial `System` was rejected by the bundler).
+- Gated `aegispc-helper` behind opt-in Cargo feature `linux-helper` (`required-features`) so Tauri does not auto-install a duplicate copy at `/usr/bin/aegispc-helper`; the RPM contains only `/usr/libexec/aegispc-helper`. Updated helper build/test commands in `packaging/linux/README.md`, `packaging/linux/install-helper.sh`, `.github/workflows/linux.yml`, and Phase 3 verification notes to pass `--features linux-helper`.
+- Aligned AppStream metadata `launchable` with the installed Tauri desktop entry ID `AegisPC.desktop` (`/usr/share/applications/AegisPC.desktop`) and corrected uninstall copy/README user data paths to the real `~/.config/AegisPC` and `~/.local/share/AegisPC` locations.
 - Helper install/removal scripts (`packaging/linux/install-helper.sh`, `packaging/linux/uninstall-helper.sh`) and updated `packaging/linux/README.md`.
 - GitHub Actions Linux CI workflow (`.github/workflows/linux.yml`): builds and tests Rust lib + helper, checks frontend/i18n/TypeScript, and validates XML/AppStream/desktop/shell packaging metadata.
+- Verified an unsigned local RPM with:
+  - Command: `npm run tauri build -- --bundles rpm --config src-tauri/tauri.linux.conf.json --config '{"bundle":{"createUpdaterArtifacts":false}}'` (a valid `.env` is not required for building; signing key is only needed for signed updater artifacts).
+  - Artifact: `src-tauri/target/release/bundle/rpm/AegisPC-1.0.0-1.x86_64.rpm` (8.88 MiB).
+  - Payload verified via `rpm -qlvp`: `/usr/bin/aegis-pc`, `/usr/libexec/aegispc-helper` (`0755`, SHA-256 matched the built helper), `/usr/share/applications/AegisPC.desktop`, `/usr/share/metainfo/com.aegispc.app.metainfo.xml`, `/usr/share/polkit-1/actions/com.aegispc.helper.policy`, `/usr/share/dbus-1/system-services/com.aegispc.Helper1.service`, `/usr/share/dbus-1/system.d/com.aegispc.Helper1.conf`, icons, and bundled gstreamer asset library. No duplicate `/usr/bin/aegispc-helper` and no RPM scriptlets.
+  - Packaging validators: `xmllint --noout`, `appstreamcli validate --no-net`, `desktop-file-validate`, `bash -n`, workflow YAML parse, `node scripts/verify-i18n.mjs`, `git diff --check` all passed.
+  - Commit references: `e589305` (bundle/feature/metadata fixes), `cfffba6` (actual user data paths in uninstall copy).
 
 Remaining in Phase 4:
 - Signed Linux release workflow generating `latest.json` with `linux-x86_64` AppImage artifacts (requires signing key secrets in GitHub Actions).
-- End-to-end install/run/update/uninstall smoke test of `.rpm`/`.deb`/AppImage on Fedora and Ubuntu (Wayland + X11), including verifying `/usr/libexec/aegispc-helper` file permissions (`0755`) and live polkit authorization dialog.
+- User-side smoke test of the unsigned RPM on Fedora KDE Wayland (install checks, capabilities/keyring, helper/polkit actions, rollback, clean uninstall) and later `.deb`/AppImage smoke tests on Fedora and Ubuntu (Wayland + X11), including live polkit authorization dialog.
 - Live Secret Service account sign-in smoke test (GNOME Keyring / KWallet).
 - Decision/evaluation for optional eBPF per-app network accuracy and cgroup v2 `memory.reclaim` (currently kept on safe `/proc/<pid>/io` estimate and `ram_trim = false`).
 - Optional Arch/openSUSE distro support based on feedback.
@@ -275,13 +282,13 @@ Remaining in Phase 4:
 
 - **Unit:** parser fixtures for `/proc/net/*`, `/proc/meminfo`, `/sys/class/*`, `/etc/os-release`, XDG `.desktop` files, path sanitization for POSIX/Windows, denylist, shell argument validation. Run on both OSes; platform-specific tests use `#[cfg]` or fixture injection.
 - **Integration (Linux VM/container where possible):** daemon memory/disk values, process protection, startup toggle in temp HOME, systemd read-only queries, journal parsing, helper/polkit authorization (polkit mock or VM).
-- **UI/build:** `node scripts/verify-i18n.mjs`, `npx tsc --noEmit`, `npm run build`, `cargo check --lib --bins --tests`, `cargo test --lib`, `cargo clippy` (new warnings budget), packaging smoke test for `deb`/AppImage.
+- **UI/build:** `node scripts/verify-i18n.mjs`, `npx tsc --noEmit`, `npm run build`, `cargo check --lib --bins --tests`, `cargo test --lib`, `cargo test --bin aegispc-helper --features linux-helper`, `cargo clippy` (new warnings budget), packaging smoke test for `deb`/`rpm`/AppImage, and RPM payload validation (`rpm -qlvp`, `rpm -qp --requires`).
 - **Manual smoke matrix:** Fedora KDE (Wayland + X11), Ubuntu GNOME (Wayland + X11), non-admin user, missing tray extension, no polkit agent (must fail gracefully), no GPU/NVMe sensors (degraded labels).
 - **Windows regression:** run existing Windows CI/tests for every PR; all new Linux changes guarded by `cfg(target_os = "linux")` or capability checks.
 
 ## 9. Open Decisions
 
-1. Helper packaging: separate systemd-activated helper binary vs single binary shipped alongside GUI and D-Bus activated; preferred: separate helper in same workspace/package to keep attack surface small.
+1. Helper packaging: resolved as a separate `aegispc-helper` binary in the same Cargo package (so it shares the Tauri build), D-Bus/systemd activated, installed at `/usr/libexec/aegispc-helper`, and gated by opt-in `linux-helper` Cargo feature so Tauri does not auto-install it under `/usr/bin`.
 2. Initial distro/DE support matrix: propose Fedora KDE + Ubuntu GNOME systemd, x86_64 first; confirm whether Arch/openSUSE and X11 are required for v1.
 3. Per-app bandwidth: accept `/proc/<pid>/io` estimate as v1 or require eBPF accuracy? Recommend shipping estimate with clear `source` label first.
 4. RAM trim: keep unavailable with explanation, or implement optional cgroup v2 reclaim? Recommend optional Phase 4, never `drop_caches` by default.
