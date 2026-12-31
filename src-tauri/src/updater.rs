@@ -523,8 +523,8 @@ fn linux_uninstall_instructions() -> String {
         .to_string();
     }
     tr(
-        "Remove AegisPC using your package manager: 'sudo dnf remove aegis-pc' (Fedora) or 'sudo apt remove aegis-pc' (Ubuntu/Debian). User data lives in ~/.config/com.aegispc.app and ~/.local/share/com.aegispc.app.",
-        "Hapus AegisPC melalui package manager Anda: 'sudo dnf remove aegis-pc' (Fedora) atau 'sudo apt remove aegis-pc' (Ubuntu/Debian). Data pengguna tersimpan di ~/.config/com.aegispc.app dan ~/.local/share/com.aegispc.app.",
+        "Remove AegisPC using your package manager: 'sudo dnf remove aegis-pc' (Fedora) or 'sudo apt remove aegis-pc' (Ubuntu/Debian). User data lives in ~/.config/AegisPC and ~/.local/share/AegisPC.",
+        "Hapus AegisPC melalui package manager Anda: 'sudo dnf remove aegis-pc' (Fedora) atau 'sudo apt remove aegis-pc' (Ubuntu/Debian). Data pengguna tersimpan di ~/.config/AegisPC dan ~/.local/share/AegisPC.",
     )
     .to_string()
 }

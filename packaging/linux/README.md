@@ -57,7 +57,7 @@ sudo ./packaging/linux/uninstall-helper.sh
 - **RPM (Fedora):** `sudo dnf remove aegis-pc`
 - **DEB (Ubuntu/Debian):** `sudo apt remove aegis-pc`
 - **AppImage:** delete the `.AppImage` file (AegisPC never deletes itself automatically)
-- **Optional user data:** remove `~/.config/com.aegispc.app` and `~/.local/share/com.aegispc.app` if desired
+- **Optional user data:** remove `~/.config/AegisPC` and `~/.local/share/AegisPC` if desired
 - **Optional helper:** run `sudo ./packaging/linux/uninstall-helper.sh`
 
 Once installed, AegisPC automatically switches `elevationMethod` from `polkit-helper-pending`
