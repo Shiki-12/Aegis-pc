@@ -79,7 +79,7 @@ export function HealthDashboard({
   onOpenActionPlan,
   onOpenDetails,
 }: HealthDashboardProps) {
-  const { lang, t } = useI18n();
+  const { t } = useI18n();
   const [simModalOpen, setSimModalOpen] = useState(false);
 
   const quickActions: Array<{
@@ -186,16 +186,10 @@ export function HealthDashboard({
 
   const healthMessage =
     telemetry.healthScore >= 85
-      ? lang === "en"
-        ? "System performance is stable and disk headroom is healthy."
-        : "Performa stabil dan ruang sistem terjaga."
+      ? t.dashboard.statusStable
       : telemetry.healthScore >= 65
-        ? lang === "en"
-          ? "Resource pressure is rising — consider a quick check."
-          : "Beban resource meningkat — pertimbangkan audit ringan."
-        : lang === "en"
-          ? "Anomalies detected — a remediation plan is ready."
-          : "Anomali terdeteksi — Action Plan siap disusun.";
+        ? t.dashboard.statusPressure
+        : t.dashboard.statusAnomaly;
 
   const recentThree = rollbackHistory.slice(0, 3);
   const recentGridClass =
@@ -325,9 +319,9 @@ export function HealthDashboard({
         {/* Level 2: Live Telemetry Adaptive Spline */}
         <section className="aegis-card flex flex-col justify-between rounded-[24px] p-5 md:col-span-1 xl:col-span-4">
           <div className="mb-2 flex items-center justify-between gap-2">
-            <h2 className="aegis-text-primary text-sm font-semibold">Live Telemetry</h2>
+            <h2 className="aegis-text-primary text-sm font-semibold">{t.dashboard.liveTelemetry}</h2>
             <span className="aegis-text-muted text-[11px] font-medium">
-              {telemetry.isRealTelemetry ? "Windows Live" : "Simulasi"}
+              {telemetry.isRealTelemetry ? t.dashboard.windowsLive : t.dashboard.simulationBadge}
             </span>
           </div>
           <TelemetrySplineChart points={telemetry.history} />
@@ -336,7 +330,7 @@ export function HealthDashboard({
         {/* Level 2: System Hygiene Radial Rings (@container anti-clipping) */}
         <section className="aegis-card @container flex flex-col justify-between rounded-[24px] p-5 md:col-span-1 xl:col-span-3">
           <div className="mb-3 flex items-center justify-between gap-2">
-            <h2 className="aegis-text-primary truncate text-sm font-semibold">System Hygiene</h2>
+            <h2 className="aegis-text-primary truncate text-sm font-semibold">{t.dashboard.systemHygiene}</h2>
             <button
               type="button"
               onClick={onRunQuickScan}
@@ -417,7 +411,7 @@ export function HealthDashboard({
           <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
             {topFourHeavy.length === 0 ? (
               <p className="aegis-text-muted col-span-full py-4 text-center text-xs">
-                {lang === "en" ? "Scanning heaviest apps..." : "Membaca aplikasi terberat..."}
+                {t.dashboard.scanningHeaviest}
               </p>
             ) : (
               topFourHeavy.map((app) => {
@@ -641,7 +635,7 @@ export function HealthDashboard({
                   Judge Simulation Mode
                 </p>
                 <h3 className="aegis-text-primary mt-0.5 text-base font-bold">
-                  Pilih Skenario Anomali Windows
+                  {t.details.pickScenario}
                 </h3>
               </div>
               <button

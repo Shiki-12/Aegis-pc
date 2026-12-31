@@ -42,7 +42,7 @@ const signature = fs.readFileSync(sigPath, "utf8").trim();
 const notes = process.argv.slice(2).join(" ").trim() || `AegisPC ${tag} release.`;
 
 const manifest = {
-  version: tag,
+  version,
   notes,
   pub_date: new Date().toISOString(),
   platforms: {

@@ -10,6 +10,7 @@ import {
   Sparkles,
   Square,
 } from "lucide-react";
+import { useI18n } from "../../i18n/I18nContext";
 import type {
   DiagnosticTriggerContext,
   StartupAppEntry,
@@ -32,6 +33,7 @@ export function StartupServicesSubTab({
   onRestartAsAdmin,
   onAnalyzeWithAI,
 }: StartupServicesSubTabProps) {
+  const { t } = useI18n();
   const [section, setSection] = useState<"startup" | "services">("startup");
   const [svcQuery, setSvcQuery] = useState("");
   const [svcFilter, setSvcFilter] = useState<"ALL" | "RUNNING" | "STOPPED">("ALL");
@@ -59,7 +61,7 @@ export function StartupServicesSubTab({
   if (!data) {
     return (
       <div className="aegis-card flex min-h-[280px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
-        Membaca Registry Startup dan Windows Services (Win32 SCM)...
+        {t.details.loadingStartup}
       </div>
     );
   }
@@ -91,7 +93,9 @@ export function StartupServicesSubTab({
             }`}
           >
             <Server className="h-3.5 w-3.5" />
-            Windows Services ({data.runningServicesCount} aktif / {data.services.length})
+            {t.details.servicesRunning
+              .replace("{active}", String(data.runningServicesCount))
+              .replace("{total}", String(data.services.length))}
           </button>
         </div>
 
@@ -197,7 +201,7 @@ export function StartupServicesSubTab({
                 type="text"
                 value={svcQuery}
                 onChange={(e) => setSvcQuery(e.target.value)}
-                placeholder="Cari layanan Windows (Spooler, wuauserv, audio...)"
+                placeholder={t.details.searchServices}
                 className="aegis-text-primary w-full bg-transparent text-xs outline-none placeholder:text-zinc-400"
               />
             </div>
@@ -224,10 +228,10 @@ export function StartupServicesSubTab({
             <table className="w-full min-w-[700px] text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-zinc-500/12 bg-zinc-500/10 backdrop-blur-md">
                 <tr className="aegis-text-muted text-[10px] font-bold tracking-wider uppercase">
-                  <th className="px-4 py-2.5">Layanan &amp; Kegunaan</th>
+                  <th className="px-4 py-2.5">{t.details.servicesPurpose}</th>
                   <th className="px-3 py-2.5">Startup</th>
                   <th className="px-3 py-2.5">Status</th>
-                  <th className="px-4 py-2.5 text-right">Kontrol</th>
+                  <th className="px-4 py-2.5 text-right">{t.details.control}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-500/10">
@@ -283,7 +287,7 @@ export function StartupServicesSubTab({
                               type="button"
                               disabled={svc.isProtected}
                               onClick={() => setConfirmService({ svc, action: "restart" })}
-                              title="Restart Layanan"
+                              title={t.details.restartService}
                               className="aegis-subtle-surface aegis-text-primary inline-flex h-7 w-7 items-center justify-center rounded-full disabled:opacity-30"
                             >
                               <RotateCw className="h-3.5 w-3.5" />
@@ -292,7 +296,7 @@ export function StartupServicesSubTab({
                               type="button"
                               disabled={svc.isProtected}
                               onClick={() => setConfirmService({ svc, action: "stop" })}
-                              title="Hentikan Layanan"
+                              title={t.details.stopService}
                               className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-rose-500/25 bg-rose-500/10 text-rose-500 disabled:opacity-30"
                             >
                               <Square className="h-3 w-3" />
@@ -313,14 +317,14 @@ export function StartupServicesSubTab({
                 onClick={() => setSvcLimit((n) => n + 35)}
                 className="aegis-subtle-surface aegis-text-primary rounded-full px-4 py-1.5 text-xs font-semibold transition hover:opacity-85"
               >
-                Tampilkan 35 lagi ({filteredServices.length - svcLimit} tersisa)
+                {t.details.showMore} ({t.details.remainingCount.replace("{count}", String(filteredServices.length - svcLimit))})
               </button>
               <button
                 type="button"
                 onClick={() => setSvcLimit(filteredServices.length)}
                 className="aegis-text-secondary rounded-full px-3 py-1.5 text-xs font-semibold hover:underline"
               >
-                Semua
+                {t.details.showAll}
               </button>
             </div>
           )}
@@ -380,8 +384,9 @@ export function StartupServicesSubTab({
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="aegis-text-primary text-sm font-bold">
-              Konfirmasi {confirmService.action.toUpperCase()} Layanan:{" "}
-              {confirmService.svc.displayName}
+              {t.details.confirmService
+                .replace("{action}", confirmService.action.toUpperCase())
+                .replace("{name}", confirmService.svc.displayName)}
             </h3>
             <p className="aegis-text-secondary mt-1.5 text-xs leading-relaxed">
               {confirmService.svc.plainPurpose} (Service ID:{" "}

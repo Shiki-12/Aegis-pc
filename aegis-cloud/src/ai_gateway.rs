@@ -139,6 +139,63 @@ pub(crate) fn build_forwarded_payload(body: &mut Value, forced_model: &str) -> R
     Ok(Value::Object(forwarded))
 }
 
+fn is_retryable_upstream_status(code: u16) -> bool {
+    matches!(code, 409 | 502 | 503 | 504)
+}
+
+fn should_commit_quota(status: u16) -> bool {
+    (200..400).contains(&status)
+}
+
+fn retry_backoff_ms(attempt: u32) -> u64 {
+    if attempt == 0 {
+        1500
+    } else {
+        3000
+    }
+}
+
+async fn post_upstream_with_retry(
+    state: &AppState,
+    api_key: &str,
+    forwarded: &Value,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let mut last_err: Option<reqwest::Error> = None;
+    for attempt in 0..=2u32 {
+        match state
+            .http
+            .post(&state.config.xkiro_base_url)
+            .bearer_auth(api_key)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .json(forwarded)
+            .send()
+            .await
+        {
+            Ok(upstream) => {
+                let status = upstream.status();
+                if is_retryable_upstream_status(status.as_u16()) && attempt < 2 {
+                    let _ = upstream.bytes().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(retry_backoff_ms(attempt)))
+                        .await;
+                    continue;
+                }
+                return Ok(upstream);
+            }
+            Err(e) => {
+                let retry = attempt < 2 && (e.is_timeout() || e.is_connect());
+                last_err = Some(e);
+                if retry {
+                    tokio::time::sleep(std::time::Duration::from_millis(retry_backoff_ms(attempt)))
+                        .await;
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    Err(last_err.expect("upstream retry loop must return a response or error"))
+}
+
 /// `POST /v1/ai/chat/completions`
 pub async fn chat_completions(
     State(state): State<AppState>,
@@ -252,14 +309,7 @@ pub async fn chat_completions(
     };
 
     let started = Instant::now();
-    let upstream_res = state
-        .http
-        .post(&state.config.xkiro_base_url)
-        .bearer_auth(api_key)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .json(&forwarded)
-        .send()
-        .await;
+    let upstream_res = post_upstream_with_retry(&state, api_key, &forwarded).await;
 
     let latency_ms = started.elapsed().as_millis() as i64;
 
@@ -281,16 +331,17 @@ pub async fn chat_completions(
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
 
-            let _ = state.db.record_ai_usage(
-                &subject_key,
-                &state.config.xkiro_model,
-                prompt_tokens,
-                completion_tokens,
-                status_code.as_u16() as i64,
-                latency_ms,
-            );
-
-            let next_remaining = if status_code.is_success() {
+            // Commit at most one quota unit, and only after a successful upstream response.
+            // Transient 409/502/503/504 (after internal retries) and network errors never decrement the daily cap.
+            let next_remaining = if should_commit_quota(status_code.as_u16()) {
+                let _ = state.db.record_ai_usage(
+                    &subject_key,
+                    &state.config.xkiro_model,
+                    prompt_tokens,
+                    completion_tokens,
+                    status_code.as_u16() as i64,
+                    latency_ms,
+                );
                 (quota.remaining_today - 1).max(0)
             } else {
                 quota.remaining_today
@@ -305,14 +356,6 @@ pub async fn chat_completions(
             resp
         }
         Err(e) => {
-            let _ = state.db.record_ai_usage(
-                &subject_key,
-                &state.config.xkiro_model,
-                0,
-                0,
-                502,
-                latency_ms,
-            );
             tracing::warn!("Upstream AI gateway error: {e}");
             (
                 StatusCode::BAD_GATEWAY,
@@ -320,5 +363,51 @@ pub async fn chat_completions(
             )
                 .into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_retryable_upstream_status, retry_backoff_ms, should_commit_quota};
+
+    #[test]
+    fn retries_conflict_and_temporary_gateway_failures_only() {
+        assert!(is_retryable_upstream_status(409));
+        assert!(is_retryable_upstream_status(502));
+        assert!(is_retryable_upstream_status(503));
+        assert!(is_retryable_upstream_status(504));
+        assert!(!is_retryable_upstream_status(429));
+        assert!(!is_retryable_upstream_status(401));
+        assert_eq!(retry_backoff_ms(0), 1500);
+        assert_eq!(retry_backoff_ms(1), 3000);
+    }
+
+    #[test]
+    fn upstream_conflict_and_gateway_errors_do_not_consume_quota() {
+        assert!(!should_commit_quota(409));
+        assert!(!should_commit_quota(502));
+        assert!(!should_commit_quota(503));
+        assert!(!should_commit_quota(504));
+        assert!(should_commit_quota(200));
+
+        let db = crate::db::Db::open_in_memory().expect("db");
+        let subject = "anon:device-guest-quota-safe";
+        let limit = 5;
+        assert_eq!(db.compute_quota(subject, limit).unwrap().used_today, 0);
+        assert_eq!(db.compute_quota(subject, limit).unwrap().remaining_today, 5);
+
+        for code in [409_i64, 502, 503, 504] {
+            db.record_ai_usage(subject, "qwen/qwen3.8-max:free", 0, 0, code, 80)
+                .expect("transient log");
+        }
+        let after_failures = db.compute_quota(subject, limit).expect("after failures");
+        assert_eq!(after_failures.used_today, 0);
+        assert_eq!(after_failures.remaining_today, 5);
+
+        db.record_ai_usage(subject, "qwen/qwen3.8-max:free", 12, 18, 200, 120)
+            .expect("success");
+        let after_ok = db.compute_quota(subject, limit).expect("after ok");
+        assert_eq!(after_ok.used_today, 1);
+        assert_eq!(after_ok.remaining_today, 4);
     }
 }

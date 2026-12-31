@@ -624,6 +624,11 @@ class AegisBridgeService {
 
   constructor() {
     applyCssAppearanceTokens(this.state.appearance);
+    // Real desktop sessions start with an honest empty rollback history.
+    // Sample snapshots stay available for browser preview and Judge Simulation Mode.
+    if (this.state.isTauriRuntime) {
+      this.state.rollbackHistory = [];
+    }
   }
 
   subscribe(listener: (snapshot: AegisStoreSnapshot) => void): () => void {
@@ -924,8 +929,39 @@ class AegisBridgeService {
 
   setSimulationMode(enabled: boolean): void {
     this.state.simulationMode = enabled;
+    if (enabled && this.state.rollbackHistory.length === 0) {
+      this.state.rollbackHistory = [
+        {
+          id: "sess-seed-1",
+          executedAt: "Today, 10:15",
+          triggerTitle: "Browser Cache & Discord Startup Cleanup",
+          summaryBeforeAfter: "RAM 78% -> 58% | Disk +2.1 GB freed",
+          savedRamGb: 2.3,
+          savedDiskGb: 2.1,
+          actionsCount: 2,
+          canRollback: true,
+          rolledBack: false,
+          snapshotId: "snap-8841a",
+        },
+        {
+          id: "sess-seed-2",
+          executedAt: "Yesterday, 19:40",
+          triggerTitle: "DNS Flush & Balanced Power Plan",
+          summaryBeforeAfter: "DNS latency restored | Power Plan -> Balanced",
+          savedRamGb: 0.4,
+          savedDiskGb: 0.0,
+          actionsCount: 2,
+          canRollback: false,
+          rolledBack: true,
+          snapshotId: "snap-7730c",
+        },
+      ];
+    }
     if (!enabled) {
       this.state.activeScenarioLabel = null;
+      this.state.rollbackHistory = this.state.rollbackHistory.filter(
+        (session) => !session.id.startsWith("sess-seed-"),
+      );
       if (this.state.agentState === "MONITORING" && this.lastRealTelemetry) {
         this.state.telemetry = this.lastRealTelemetry;
       }
@@ -2145,7 +2181,7 @@ class AegisBridgeService {
       return await invoke<AppVersionInfo>("get_app_version_info");
     }
     return {
-      currentVersion: "1.0.0",
+      currentVersion: "1.0.1",
       isInstalledBuild: false,
       uninstallerPath: null,
       autoUpdaterConfigured: false,
@@ -2161,15 +2197,15 @@ class AegisBridgeService {
       return await invoke<AppUpdateCheckResult>("check_and_prepare_update");
     }
     return {
-      currentVersion: "1.0.0",
-      latestVersion: "1.0.0",
+      currentVersion: "1.0.1",
+      latestVersion: "1.0.1",
       updateAvailable: false,
       canAutoInstall: false,
       source: "github_api",
       releaseUrl: null,
       downloadUrl: null,
       notes: null,
-      summary: "Preview Mode: You are viewing v1.0.0.",
+      summary: "Preview Mode: You are viewing v1.0.1.",
       checkedAt: nowTimeStr(),
     };
   }

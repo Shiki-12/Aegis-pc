@@ -11,6 +11,7 @@ import {
   Search,
   ShieldAlert,
 } from "lucide-react";
+import { useI18n } from "../../i18n/I18nContext";
 import type {
   DetailedProcessInfo,
   GroupedAppProcess,
@@ -40,6 +41,7 @@ export function ProcessesSubTab({
   onTerminateGroup,
   onRestartProcess,
 }: ProcessesSubTabProps) {
+  const { t } = useI18n();
   const [viewMode, setViewMode] = useState<"grouped" | "flat">("grouped");
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState<GroupFilter>("ALL");
@@ -109,7 +111,7 @@ export function ProcessesSubTab({
   if (!data && !groupedData) {
     return (
       <div className="aegis-card flex min-h-[280px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
-        Reading active Windows processes...
+        {t.common.loading}
       </div>
     );
   }
@@ -150,7 +152,7 @@ export function ProcessesSubTab({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search app name, process (.exe), or PID..."
+              placeholder={t.details.searchProcesses}
               className="aegis-text-primary w-full bg-transparent text-xs outline-none placeholder:text-zinc-400"
             />
           </div>
@@ -166,7 +168,7 @@ export function ProcessesSubTab({
               }`}
             >
               <Layers className="h-3 w-3" />
-              Grouped ({groupedData?.totalApps ?? 0})
+              {t.details.groupedCount.replace("{count}", String(groupedData?.totalApps ?? 0))}
             </button>
             <button
               type="button"
@@ -178,7 +180,7 @@ export function ProcessesSubTab({
               }`}
             >
               <List className="h-3 w-3" />
-              Semua PID ({data?.totalCount ?? 0})
+              {t.details.allPids.replace("{count}", String(data?.totalCount ?? 0))}
             </button>
           </div>
         </div>
@@ -186,10 +188,10 @@ export function ProcessesSubTab({
         <div className="flex flex-wrap items-center justify-between gap-2">
           {viewMode === "grouped" ? (
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span className="aegis-text-muted mr-1">Urutkan:</span>
+              <span className="aegis-text-muted mr-1">{t.details.sortBy}</span>
               {(
                 [
-                  { id: "impact", label: "Paling Berat" },
+                  { id: "impact", label: t.details.sortHeaviest },
                   { id: "ram", label: "RAM" },
                   { id: "cpu", label: "CPU" },
                   { id: "network", label: "Internet (Mbps)" },
@@ -319,7 +321,7 @@ export function ProcessesSubTab({
                                   {app.friendlyName}
                                 </span>
                                 <span className="aegis-text-muted font-mono text-[10px]">
-                                  ({app.processCount} proses)
+                                  ({t.details.processCount.replace("{count}", String(app.processCount))})
                                 </span>
                                 <span
                                   className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${sev.cls}`}
@@ -439,7 +441,7 @@ export function ProcessesSubTab({
                             </td>
                             <td className="aegis-text-muted px-3 py-2 text-right tabular-nums">
                               {child.activeConnections > 0
-                                ? `${child.activeConnections} kon.`
+                                ? `${child.activeConnections} ${t.details.connShort}`
                                 : "—"}
                             </td>
                             <td className="aegis-text-muted px-3 py-2 text-right tabular-nums">
@@ -546,7 +548,7 @@ export function ProcessesSubTab({
                         {diskTotal > 0 ? `${diskTotal.toFixed(0)} KB/s` : "—"}
                       </td>
                       <td className="aegis-text-secondary px-3 py-2.5 text-right tabular-nums">
-                        {proc.activeConnections > 0 ? `${proc.activeConnections} kon.` : "—"}
+                        {proc.activeConnections > 0 ? `${proc.activeConnections} ${t.details.connShort}` : "—"}
                       </td>
 
                       <td className="px-4 py-2.5">
@@ -666,7 +668,7 @@ export function ProcessesSubTab({
               </div>
               <div>
                 <h3 className="aegis-text-primary text-sm font-bold">
-                  Konfirmasi End Task: {confirmKill.friendlyName}
+                  {t.details.confirmEndTask.replace("{name}", confirmKill.friendlyName)}
                 </h3>
                 <p className="aegis-text-secondary mt-1 text-xs leading-relaxed">
                   End task for <strong>{confirmKill.name}</strong> (PID{" "}

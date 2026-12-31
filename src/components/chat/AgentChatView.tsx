@@ -7,7 +7,9 @@ import {
   HardDrive,
   Loader2,
   Plus,
+  RotateCcw,
   UploadCloud,
+  X,
   Zap,
 } from "lucide-react";
 import { useI18n } from "../../i18n/I18nContext";
@@ -92,6 +94,12 @@ export function AgentChatView({
 
   const historyRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const isSendingRef = useRef(false);
+  const lastSendRef = useRef<{
+    text: string;
+    attachments: ChatAttachmentInput[];
+    attachFlags?: string;
+  } | null>(null);
 
   const loadSessions = useCallback(async () => {
     try {
@@ -194,7 +202,12 @@ export function AgentChatView({
         } else if (ev.kind === "plan_proposed" && ev.plan) {
           setLiveProposedPlan(ev.plan);
         } else if (ev.kind === "error") {
-          setErrorMsg(ev.detail || "AI error");
+          const detail = ev.detail || "AI error";
+          setErrorMsg(
+            detail.includes("{") && detail.includes("}")
+              ? t.chat.errorUnreachable
+              : detail,
+          );
         }
       })
       .then((fn) => {
@@ -328,12 +341,40 @@ export function AgentChatView({
     }
   };
 
+  const friendlyChatError = (raw: string): string => {
+    if (raw.startsWith("GUEST_QUOTA_EXCEEDED:") || raw.startsWith("SESSION_EXPIRED:")) {
+      return raw;
+    }
+    if (raw.includes("HTTP 409") || raw.includes("409 Conflict") || /"error"\s*:/.test(raw) && raw.includes("409")) {
+      return t.chat.errorBusy;
+    }
+    if (raw.includes("HTTP 429") || raw.includes("429")) {
+      return t.chat.errorRateLimited;
+    }
+    if (
+      raw.includes("HTTP 502") ||
+      raw.includes("HTTP 503") ||
+      raw.includes("HTTP 504") ||
+      raw.toLowerCase().includes("timed out") ||
+      raw.toLowerCase().includes("network error")
+    ) {
+      return t.chat.errorUnreachable;
+    }
+    if (raw.includes("{") && raw.includes("}")) {
+      return t.chat.errorUnreachable;
+    }
+    return raw;
+  };
+
   const sendMessageText = async (
     rawText: string,
     attachmentsToSend: ChatAttachmentInput[] = pendingAttachments,
+    retryLast = false,
   ) => {
     const trimmed = rawText.trim();
-    if ((!trimmed && attachmentsToSend.length === 0) || sending || processingFiles) return;
+    if ((!trimmed && attachmentsToSend.length === 0) || processingFiles) return;
+    if (isSendingRef.current || sending) return;
+    isSendingRef.current = true;
     setErrorMsg(null);
     setSending(true);
     setThinkingDetail(t.chat.thinkingDefault);
@@ -351,18 +392,20 @@ export function AgentChatView({
         setActiveSessionId(created.id);
       }
 
-      const tempUserMsg: ChatMessage = {
-        id: `temp-u-${Date.now()}`,
-        sessionId: targetSessionId,
-        role: "user",
-        content: trimmed,
-        toolCalls: [],
-        attachments: attachmentsToSend.map(toAttachmentMeta),
-        createdAt: new Date().toISOString(),
-      };
-      setMessages((prev) => [...prev, tempUserMsg]);
-      setDraft("");
-      setPendingAttachments([]);
+      if (!retryLast) {
+        const tempUserMsg: ChatMessage = {
+          id: `temp-u-${Date.now()}`,
+          sessionId: targetSessionId,
+          role: "user",
+          content: trimmed,
+          toolCalls: [],
+          attachments: attachmentsToSend.map(toAttachmentMeta),
+          createdAt: new Date().toISOString(),
+        };
+        setMessages((prev) => [...prev, tempUserMsg]);
+        setDraft("");
+        setPendingAttachments([]);
+      }
 
       const attachFlags = [
         attached.telemetry ? "telemetry" : "",
@@ -372,11 +415,18 @@ export function AgentChatView({
         .filter(Boolean)
         .join(",");
 
+      lastSendRef.current = {
+        text: trimmed,
+        attachments: attachmentsToSend,
+        attachFlags: attachFlags || undefined,
+      };
+
       const assistantReply = await agentBridge.sendChatMessage(
         targetSessionId,
         trimmed,
         attachFlags || undefined,
         attachmentsToSend,
+        retryLast,
       );
       setMessages((prev) => [...prev, assistantReply]);
       setQuotaHit(false);
@@ -389,15 +439,27 @@ export function AgentChatView({
         setErrorMsg(msg.replace("GUEST_QUOTA_EXCEEDED:", "").trim());
         onQuotaRefresh();
       } else {
-        setErrorMsg(msg);
+        setErrorMsg(
+          msg.startsWith("SESSION_EXPIRED:")
+            ? msg.replace(/^SESSION_EXPIRED:\s*/, "")
+            : friendlyChatError(msg),
+        );
       }
     } finally {
+      isSendingRef.current = false;
       setSending(false);
       setThinkingDetail(null);
       setLiveToolName(null);
       setLiveToolRecords([]);
       setLiveProposedPlan(null);
     }
+  };
+
+  const handleRetryLast = () => {
+    const last = lastSendRef.current;
+    if (!last) return;
+    setErrorMsg(null);
+    void sendMessageText(last.text, last.attachments, true);
   };
 
   const handleStop = () => {
@@ -604,8 +666,29 @@ export function AgentChatView({
           )}
 
           {errorMsg && (
-            <div className="rounded-2xl border border-rose-500/30 bg-rose-500/12 px-4 py-2.5 text-xs font-medium text-rose-500">
-              {errorMsg}
+            <div className="flex items-start justify-between gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/12 px-4 py-2.5 text-xs font-medium text-rose-500">
+              <p className="min-w-0 flex-1 leading-relaxed">{errorMsg}</p>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {!quotaHit && lastSendRef.current && (
+                  <button
+                    type="button"
+                    onClick={handleRetryLast}
+                    className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-1 text-[10.5px] font-semibold text-white transition hover:bg-rose-500"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    {t.chat.retryBtn}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setErrorMsg(null)}
+                  title={t.chat.dismissError}
+                  aria-label={t.chat.dismissError}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-full text-rose-500 transition hover:bg-rose-500/15"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           )}
 

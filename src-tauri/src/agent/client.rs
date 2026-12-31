@@ -356,6 +356,119 @@ pub fn save_user_ai_config(
     Ok(build_config_view())
 }
 
+fn extract_json_object_slice(raw: &str) -> Option<Value> {
+    if let Ok(val) = serde_json::from_str::<Value>(raw.trim()) {
+        return Some(val);
+    }
+    let start = raw.find('{')?;
+    serde_json::from_str::<Value>(&raw[start..]).ok()
+}
+
+pub fn extract_provider_error_message(raw: &str) -> Option<String> {
+    let val = extract_json_object_slice(raw)?;
+    if let Some(err) = val.get("error") {
+        if let Some(s) = err.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(s.to_string());
+        }
+        if let Some(s) = err
+            .get("message")
+            .and_then(|m| m.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(s.to_string());
+        }
+    }
+    val.get("message")
+        .and_then(|m| m.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
+fn parse_http_status_from_error(raw: &str) -> Option<u16> {
+    let marker = "HTTP ";
+    let idx = raw.find(marker)?;
+    let digits: String = raw[idx + marker.len()..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+fn looks_like_raw_json(raw: &str) -> bool {
+    raw.contains('{') && raw.contains('}')
+}
+
+/// Maps upstream AI failures to a clean bilingual message. Never returns raw JSON.
+pub fn format_friendly_ai_error(status: Option<u16>, raw: &str) -> String {
+    if raw.contains("GUEST_QUOTA_EXCEEDED") || raw.contains("SESSION_EXPIRED") {
+        return raw.to_string();
+    }
+
+    let code = status.or_else(|| parse_http_status_from_error(raw));
+    match code {
+        Some(409) => tr(
+            "The AI service is momentarily busy processing a previous request. Please tap Retry.",
+            "Layanan AI sedang sibuk memproses permintaan sebelumnya. Silakan klik Coba Lagi.",
+        )
+        .to_string(),
+        Some(429) => tr(
+            "The AI provider is temporarily rate-limited. Wait a few seconds and tap Retry.",
+            "Penyedia AI sedang membatasi permintaan sementara. Tunggu beberapa detik lalu klik Coba Lagi.",
+        )
+        .to_string(),
+        Some(502 | 503 | 504) => tr(
+            "Could not reach the AI service right now. Please tap Retry.",
+            "Layanan AI sedang tidak dapat dijangkau saat ini. Silakan klik Coba Lagi.",
+        )
+        .to_string(),
+        _ => {
+            let lower = raw.to_ascii_lowercase();
+            if lower.contains("timed out") || lower.contains("timeout") || lower.contains("network error")
+            {
+                return tr(
+                    "Could not reach the AI service right now. Please tap Retry.",
+                    "Layanan AI sedang tidak dapat dijangkau saat ini. Silakan klik Coba Lagi.",
+                )
+                .to_string();
+            }
+            if let Some(extracted) = extract_provider_error_message(raw) {
+                if !looks_like_raw_json(&extracted) {
+                    return extracted;
+                }
+            }
+            if looks_like_raw_json(raw) {
+                tr(
+                    "Could not reach the AI service right now. Please tap Retry.",
+                    "Layanan AI sedang tidak dapat dijangkau saat ini. Silakan klik Coba Lagi.",
+                )
+                .to_string()
+            } else {
+                raw.to_string()
+            }
+        }
+    }
+}
+
+fn is_retryable_ai_status(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 409 | 502 | 503 | 504)
+}
+
+/// Managed Cloud already retries 409/502/503/504 internally. Desktop must not stack another 3× loop
+/// on that path (3×3 = 9). Custom BYOK / Xkiro still retries those HTTP statuses here.
+fn should_retry_http_status(source: &str, status: StatusCode) -> bool {
+    source != "aegis_cloud" && is_retryable_ai_status(status)
+}
+
+fn retry_backoff_ms(attempt: u32) -> u64 {
+    if attempt == 0 {
+        1500
+    } else {
+        3000
+    }
+}
+
 pub async fn send_chat_completion(
     cfg: &AiProviderConfig,
     source: &str,
@@ -416,10 +529,7 @@ pub async fn send_chat_completion(
                         .map_err(|e| format!("Invalid JSON response from AI provider: {e}"));
                 }
 
-                let retryable = matches!(
-                    status,
-                    StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE
-                ) || (status == StatusCode::TOO_MANY_REQUESTS && source != "aegis_cloud");
+                let retryable = should_retry_http_status(source, status);
                 let body_snippet = r.text().await.unwrap_or_default();
                 if status == StatusCode::UNAUTHORIZED && source == "aegis_cloud" && load_cloud_jwt().is_some() {
                     crate::account::clear_local_session();
@@ -437,29 +547,27 @@ pub async fn send_chat_completion(
                             return Err(format!("GUEST_QUOTA_EXCEEDED: {msg}"));
                         }
                         if !msg.is_empty() {
-                            return Err(msg.to_string());
+                            return Err(format_friendly_ai_error(Some(429), msg));
                         }
                     }
+                    return Err(format_friendly_ai_error(Some(429), &body_snippet));
                 }
-                let snippet: String = body_snippet.chars().take(240).collect();
-                last_err = format!("AI provider HTTP {status}: {snippet}");
+                last_err = format_friendly_ai_error(Some(status.as_u16()), &body_snippet);
 
                 if retryable && attempt < 2 {
-                    let backoff_ms = 800u64 * (1u64 << attempt);
-                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    tokio::time::sleep(Duration::from_millis(retry_backoff_ms(attempt))).await;
                     continue;
                 }
                 return Err(last_err);
             }
             Err(e) => {
                 last_err = if e.is_timeout() {
-                    format!("AI request timed out after {}s.", cfg.timeout_secs)
+                    format_friendly_ai_error(None, "AI request timed out")
                 } else {
-                    format!("AI network error: {e}")
+                    format_friendly_ai_error(None, &format!("AI network error: {e}"))
                 };
                 if attempt < 2 && (e.is_timeout() || e.is_connect()) {
-                    let backoff_ms = 800u64 * (1u64 << attempt);
-                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    tokio::time::sleep(Duration::from_millis(retry_backoff_ms(attempt))).await;
                     continue;
                 }
                 return Err(last_err);
@@ -774,5 +882,58 @@ pub async fn test_ai_connection() -> Result<AiConnectionTestResult, String> {
             model_used: cfg.model,
             message: err,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        format_friendly_ai_error, is_retryable_ai_status, retry_backoff_ms, should_retry_http_status,
+    };
+    use crate::i18n::{set_active_lang, Lang};
+    use reqwest::StatusCode;
+
+    #[test]
+    fn friendly_error_hides_raw_409_json() {
+        set_active_lang(Lang::En);
+        let raw = r#"AI provider HTTP 409 Conflict: {"error":{"message":"A duplicate request is already being processed","type":"conflict"}}"#;
+        let friendly = format_friendly_ai_error(Some(409), raw);
+        assert!(!friendly.contains('{'));
+        assert!(!friendly.contains("duplicate request"));
+        assert!(friendly.contains("momentarily busy"));
+        assert!(friendly.contains("Retry"));
+
+        set_active_lang(Lang::Id);
+        let friendly_id = format_friendly_ai_error(Some(409), raw);
+        assert!(!friendly_id.contains('{'));
+        assert!(friendly_id.contains("sibuk"));
+        set_active_lang(Lang::En);
+    }
+
+    #[test]
+    fn friendly_error_preserves_quota_and_session_codes() {
+        let quota = "GUEST_QUOTA_EXCEEDED: Daily guest AI quota reached (5/5).";
+        assert_eq!(format_friendly_ai_error(Some(429), quota), quota);
+        let expired = "SESSION_EXPIRED: Your session expired — please sign in again.";
+        assert_eq!(format_friendly_ai_error(Some(401), expired), expired);
+    }
+
+    #[test]
+    fn retry_guard_covers_conflict_and_gateway_failures() {
+        assert!(is_retryable_ai_status(StatusCode::CONFLICT));
+        assert!(is_retryable_ai_status(StatusCode::BAD_GATEWAY));
+        assert!(is_retryable_ai_status(StatusCode::SERVICE_UNAVAILABLE));
+        assert!(is_retryable_ai_status(StatusCode::GATEWAY_TIMEOUT));
+        assert!(!is_retryable_ai_status(StatusCode::TOO_MANY_REQUESTS));
+        assert!(!is_retryable_ai_status(StatusCode::UNAUTHORIZED));
+        assert_eq!(retry_backoff_ms(0), 1500);
+        assert_eq!(retry_backoff_ms(1), 3000);
+
+        // Managed Cloud already retries upstream; desktop must not stack another HTTP 409/5xx loop.
+        assert!(!should_retry_http_status("aegis_cloud", StatusCode::CONFLICT));
+        assert!(!should_retry_http_status("aegis_cloud", StatusCode::BAD_GATEWAY));
+        assert!(!should_retry_http_status("aegis_cloud", StatusCode::GATEWAY_TIMEOUT));
+        assert!(should_retry_http_status("custom", StatusCode::CONFLICT));
+        assert!(should_retry_http_status("xkiro", StatusCode::SERVICE_UNAVAILABLE));
     }
 }

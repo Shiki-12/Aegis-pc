@@ -1,4 +1,5 @@
 import { Cpu, Gauge, HardDrive, MonitorCog, Sparkles } from "lucide-react";
+import { useI18n } from "../../i18n/I18nContext";
 import type { DiagnosticTriggerContext, PerformanceSnapshot } from "../../types/agent";
 import { formatUptime } from "./formatters";
 
@@ -8,10 +9,11 @@ interface PerformanceSubTabProps {
 }
 
 export function PerformanceSubTab({ data, onAnalyzeWithAI }: PerformanceSubTabProps) {
+  const { t } = useI18n();
   if (!data) {
     return (
       <div className="aegis-card flex min-h-[280px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
-        Loading hardware telemetry...
+        {t.details.loadingPerf}
       </div>
     );
   }
@@ -36,25 +38,25 @@ export function PerformanceSubTab({ data, onAnalyzeWithAI }: PerformanceSubTabPr
 
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <div className="aegis-subtle-surface rounded-2xl px-3 py-2">
-              <p className="aegis-text-muted text-[10px]">Cores / Threads</p>
+              <p className="aegis-text-muted text-[10px]">{t.details.coresThreads}</p>
               <p className="aegis-text-primary text-xs font-bold tabular-nums">
                 {data.physicalCores}C / {data.logicalCores}T
               </p>
             </div>
             <div className="aegis-subtle-surface rounded-2xl px-3 py-2">
-              <p className="aegis-text-muted text-[10px]">Clock Speed</p>
+              <p className="aegis-text-muted text-[10px]">{t.details.clockSpeed}</p>
               <p className="aegis-text-primary text-xs font-bold tabular-nums">
                 {(data.cpuFrequencyMhz / 1000).toFixed(2)} GHz
               </p>
             </div>
             <div className="aegis-subtle-surface rounded-2xl px-3 py-2">
-              <p className="aegis-text-muted text-[10px]">Total Processes</p>
+              <p className="aegis-text-muted text-[10px]">{t.details.totalProcesses}</p>
               <p className="aegis-text-primary text-xs font-bold tabular-nums">
                 {data.processCount}
               </p>
             </div>
             <div className="aegis-subtle-surface rounded-2xl px-3 py-2">
-              <p className="aegis-text-muted text-[10px]">Uptime</p>
+              <p className="aegis-text-muted text-[10px]">{t.details.uptime}</p>
               <p className="aegis-text-primary truncate text-xs font-bold tabular-nums">
                 {formatUptime(data.uptimeSeconds)}
               </p>
@@ -63,7 +65,7 @@ export function PerformanceSubTab({ data, onAnalyzeWithAI }: PerformanceSubTabPr
 
           <div>
             <p className="aegis-text-muted mb-1.5 text-[11px] font-medium">
-              Beban per Logical Core ({data.cpuPerCore.length} threads)
+              {t.details.perCoreLoad.replace("{count}", String(data.cpuPerCore.length))}
             </p>
             <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
               {data.cpuPerCore.map((val, idx) => (
@@ -96,7 +98,7 @@ export function PerformanceSubTab({ data, onAnalyzeWithAI }: PerformanceSubTabPr
                 <h3 className="text-sm font-semibold text-white">Memory (RAM)</h3>
               </div>
               <p className="mt-0.5 text-xs text-zinc-400">
-                Pembacaan presisi Win32 GlobalMemoryStatusEx
+                {t.details.ramPreciseRead}
               </p>
             </div>
             <span className="text-3xl font-light tracking-tight text-white tabular-nums">
@@ -113,19 +115,19 @@ export function PerformanceSubTab({ data, onAnalyzeWithAI }: PerformanceSubTabPr
 
           <div className="grid grid-cols-2 gap-2.5">
             <div className="rounded-2xl bg-white/8 px-3 py-2.5">
-              <p className="text-[10px] text-zinc-400">Terpakai / Total</p>
+              <p className="text-[10px] text-zinc-400">{t.details.usedTotal}</p>
               <p className="mt-0.5 text-sm font-semibold text-white tabular-nums">
                 {data.ramUsedGb} / {data.ramTotalGb} GB
               </p>
             </div>
             <div className="rounded-2xl bg-white/8 px-3 py-2.5">
-              <p className="text-[10px] text-zinc-400">Tersedia</p>
+              <p className="text-[10px] text-zinc-400">{t.details.available}</p>
               <p className="mt-0.5 text-sm font-semibold text-emerald-300 tabular-nums">
                 {data.ramAvailableGb} GB
               </p>
             </div>
             <div className="rounded-2xl bg-white/8 px-3 py-2.5">
-              <p className="text-[10px] text-zinc-400">Commit / Pagefile</p>
+              <p className="text-[10px] text-zinc-400">{t.details.commitPagefile}</p>
               <p className="mt-0.5 text-xs font-semibold text-zinc-200 tabular-nums">
                 {data.commitUsedGb} / {data.commitTotalGb} GB
               </p>
@@ -142,7 +144,7 @@ export function PerformanceSubTab({ data, onAnalyzeWithAI }: PerformanceSubTabPr
               className="flex items-center justify-center gap-1.5 rounded-2xl bg-white px-3 py-2 text-xs font-semibold text-[#141416] transition hover:bg-zinc-200"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              Analyze with AI
+              {t.details.analyzeWithAi}
             </button>
           </div>
         </section>
@@ -207,7 +209,7 @@ export function PerformanceSubTab({ data, onAnalyzeWithAI }: PerformanceSubTabPr
 
           {data.gpus.length === 0 ? (
             <p className="aegis-text-muted py-6 text-center text-xs">
-              GPU adapter not detected or currently unavailable.
+              {t.details.gpuMissing}
             </p>
           ) : (
             <div className="space-y-2.5">
@@ -220,7 +222,7 @@ export function PerformanceSubTab({ data, onAnalyzeWithAI }: PerformanceSubTabPr
                     <div>
                       <p className="aegis-text-primary text-xs font-bold">{gpu.name}</p>
                       <p className="aegis-text-muted text-[10px]">
-                        {gpu.vendor} · Sumber: {gpu.source}
+                        {gpu.vendor} · {t.details.sourceLabel} {gpu.source}
                         {gpu.driverVersion ? ` · Driver ${gpu.driverVersion}` : ""}
                       </p>
                     </div>
