@@ -2,16 +2,18 @@
 //! Designed to run comfortably in ~15-25 MB RAM on an AWS EC2 `t3.micro` (1 GB RAM, Ubuntu).
 
 mod account;
+mod admin;
 mod ai_gateway;
 mod auth;
 mod config;
+mod controls;
 mod db;
 mod mailer;
 mod rate_limit;
 
 use axum::http::{header, HeaderName, Method};
 use axum::extract::{DefaultBodyLimit, State};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use config::AppConfig;
 use db::Db;
@@ -19,7 +21,7 @@ use rate_limit::IpRateLimiter;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
@@ -34,6 +36,7 @@ pub struct AppState {
     pub db: Db,
     pub http: Client,
     pub rate_limiter: IpRateLimiter,
+    pub started_at: Instant,
 }
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
@@ -68,6 +71,42 @@ fn build_router(state: AppState) -> Router {
             "/v1/account/devices/{device_id}",
             delete(account::delete_device),
         )
+        .route("/v1/admin/overview", get(admin::overview))
+        .route("/v1/admin/users", get(admin::list_users))
+        .route(
+            "/v1/admin/users/{user_id}",
+            get(admin::get_user).delete(admin::delete_user),
+        )
+        .route(
+            "/v1/admin/users/{user_id}/reset-quota",
+            post(admin::reset_quota),
+        )
+        .route(
+            "/v1/admin/users/{user_id}/quota-block",
+            post(admin::quota_block),
+        )
+        .route("/v1/admin/users/{user_id}/quota", patch(admin::patch_quota))
+        .route(
+            "/v1/admin/users/{user_id}/verify-email",
+            post(admin::verify_email),
+        )
+        .route(
+            "/v1/admin/users/{user_id}/suspend",
+            post(admin::suspend_user),
+        )
+        .route(
+            "/v1/admin/users/{user_id}/devices/{device_id}",
+            delete(admin::delete_user_device),
+        )
+        .route("/v1/admin/traffic", get(admin::traffic))
+        .route("/v1/admin/ip-rules", post(admin::create_ip_rule))
+        .route("/v1/admin/ip-rules/{ip}", delete(admin::delete_ip_rule))
+        .route("/v1/admin/telemetry/devices", get(admin::telemetry_devices))
+        .route(
+            "/v1/admin/settings",
+            get(admin::get_settings).patch(admin::patch_settings),
+        )
+        .route("/v1/admin/audit-logs", get(admin::audit_logs))
         .layer(DefaultBodyLimit::max(MAX_DEFAULT_BODY_BYTES))
         .layer(RequestBodyLimitLayer::new(MAX_DEFAULT_BODY_BYTES));
 
@@ -93,6 +132,7 @@ fn build_router(state: AppState) -> Router {
             Method::GET,
             Method::POST,
             Method::PUT,
+            Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,
         ])
@@ -169,6 +209,7 @@ async fn main() {
         db,
         http,
         rate_limiter: IpRateLimiter::default(),
+        started_at: Instant::now(),
     };
     let app = build_router(state);
 
@@ -190,6 +231,7 @@ mod tests {
     use super::auth::{issue_jwt, validate_loopback_redirect_uri, verify_jwt};
     use super::db::Db;
     use serde_json::json;
+    use std::time::Instant;
 
     #[test]
     fn sqlite_upserts_user_by_google_sub_and_increments_sync_revision() {
@@ -634,10 +676,12 @@ mod tests {
                 ai_ip_per_minute_limit: 12,
                 ai_anon_ip_daily_limit: 10,
                 auth_ip_per_minute_limit: 10,
+                admin_emails: Vec::new(),
             },
             db: Db::open_in_memory().expect("db"),
             http: Client::new(),
             rate_limiter: IpRateLimiter::default(),
+            started_at: Instant::now(),
         };
 
         let axum::Json(unset_val) = get_auth_config(State(make_state(None))).await;
@@ -687,10 +731,12 @@ mod tests {
                 ai_ip_per_minute_limit: 12,
                 ai_anon_ip_daily_limit: 10,
                 auth_ip_per_minute_limit: 10,
+                admin_emails: Vec::new(),
             },
             db: Db::open_in_memory().expect("db"),
             http: Client::new(),
             rate_limiter: IpRateLimiter::default(),
+            started_at: Instant::now(),
         };
 
         let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40000);

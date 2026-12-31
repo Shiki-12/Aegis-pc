@@ -4,6 +4,11 @@
 //! - Enforces daily quotas for both authenticated users (`Bearer JWT`) and anonymous devices (`X-Aegis-Device-Id`).
 
 use crate::auth::{extract_bearer_token, verify_jwt};
+use crate::controls::{
+    client_ip_string, guest_ai_disabled_response, ip_is_whitelisted, record_traffic,
+    reject_if_ip_blocked, reject_if_quota_blocked, reject_if_suspended, runtime_controls,
+};
+use crate::db::effective_daily_limit;
 use crate::rate_limit::{extract_client_ip, short_ip_hash};
 use crate::AppState;
 use axum::extract::{ConnectInfo, State};
@@ -29,8 +34,17 @@ fn sanitize_device_id(raw: &str) -> Option<String> {
     }
 }
 
-/// Resolves `(subject_key, daily_limit, tier)` from either `Bearer JWT` or `X-Aegis-Device-Id`.
-fn resolve_caller(headers: &HeaderMap, state: &AppState) -> Result<(String, i64, &'static str), Response> {
+struct ResolvedCaller {
+    subject_key: String,
+    daily_limit: i64,
+    tier: &'static str,
+    user_id: Option<String>,
+    device_id: Option<String>,
+}
+
+/// Resolves caller identity from either `Bearer JWT` or `X-Aegis-Device-Id`.
+fn resolve_caller(headers: &HeaderMap, state: &AppState) -> Result<ResolvedCaller, Response> {
+    let runtime = runtime_controls(state);
     if let Some(token) = extract_bearer_token(headers) {
         let claims = verify_jwt(token, &state.config.jwt_secret).map_err(|msg| {
             (
@@ -39,16 +53,26 @@ fn resolve_caller(headers: &HeaderMap, state: &AppState) -> Result<(String, i64,
             )
                 .into_response()
         })?;
-        // Verify account still exists & email is verified before granting Verified quota tier
         match state.db.get_user_by_id(&claims.sub) {
             Ok(Some(user)) if user.email_verified => {
-                return Ok((
-                    format!("user:{}", claims.sub),
-                    state.config.free_daily_ai_limit,
-                    "verified",
-                ));
+                if let Some(resp) = reject_if_suspended(&user) {
+                    return Err(resp);
+                }
+                if let Some(resp) = reject_if_quota_blocked(&user) {
+                    return Err(resp);
+                }
+                return Ok(ResolvedCaller {
+                    subject_key: format!("user:{}", claims.sub),
+                    daily_limit: effective_daily_limit(&user, runtime.verified_daily_limit),
+                    tier: "verified",
+                    user_id: Some(user.id),
+                    device_id: None,
+                });
             }
-            Ok(Some(_)) => {
+            Ok(Some(user)) => {
+                if let Some(resp) = reject_if_suspended(&user) {
+                    return Err(resp);
+                }
                 return Err((
                     StatusCode::FORBIDDEN,
                     Json(json!({
@@ -76,16 +100,22 @@ fn resolve_caller(headers: &HeaderMap, state: &AppState) -> Result<(String, i64,
         }
     }
 
+    if !runtime.guest_ai_enabled {
+        return Err(guest_ai_disabled_response());
+    }
+
     if let Some(raw_dev) = headers
         .get("x-aegis-device-id")
         .and_then(|v| v.to_str().ok())
     {
         if let Some(clean_id) = sanitize_device_id(raw_dev) {
-            return Ok((
-                format!("anon:{clean_id}"),
-                state.config.anon_daily_ai_limit,
-                "guest",
-            ));
+            return Ok(ResolvedCaller {
+                subject_key: format!("anon:{clean_id}"),
+                daily_limit: runtime.guest_daily_limit,
+                tier: "guest",
+                user_id: None,
+                device_id: Some(clean_id),
+            });
         }
     }
 
@@ -100,13 +130,21 @@ fn resolve_caller(headers: &HeaderMap, state: &AppState) -> Result<(String, i64,
 }
 
 /// `GET /v1/ai/quota` — Returns current daily AI quota for Guest or Verified caller.
-pub async fn get_ai_quota(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let (subject_key, daily_limit, _tier) = match resolve_caller(&headers, &state) {
-        Ok(triple) => triple,
+pub async fn get_ai_quota(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let client_ip = extract_client_ip(peer, &headers);
+    if let Some(resp) = reject_if_ip_blocked(&state, client_ip) {
+        return resp;
+    }
+    let caller = match resolve_caller(&headers, &state) {
+        Ok(c) => c,
         Err(resp) => return resp,
     };
 
-    match state.db.compute_quota(&subject_key, daily_limit) {
+    match state.db.compute_quota(&caller.subject_key, caller.daily_limit) {
         Ok(quota) => (StatusCode::OK, Json(quota)).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -211,23 +249,65 @@ pub async fn chat_completions(
             .into_response();
     };
 
-    let (subject_key, daily_limit, tier) = match resolve_caller(&headers, &state) {
-        Ok(triple) => triple,
-        Err(resp) => return resp,
-    };
-    let is_anon = tier == "guest";
     let client_ip = extract_client_ip(peer, &headers);
+    let ip_str = client_ip_string(peer, &headers);
+    if let Some(resp) = reject_if_ip_blocked(&state, client_ip) {
+        record_traffic(
+            &state,
+            "ai_blocked",
+            None,
+            None,
+            Some(&ip_str),
+            Some(403),
+            None,
+            None,
+        );
+        return resp;
+    }
+
+    let caller = match resolve_caller(&headers, &state) {
+        Ok(c) => c,
+        Err(resp) => {
+            let status = resp.status().as_u16() as i64;
+            if status == 403 || status == 503 {
+                record_traffic(
+                    &state,
+                    "ai_blocked",
+                    None,
+                    None,
+                    Some(&ip_str),
+                    Some(status),
+                    None,
+                    None,
+                );
+            }
+            return resp;
+        }
+    };
+    let is_anon = caller.tier == "guest";
+    let runtime = runtime_controls(&state);
+    let skip_anon_daily = is_anon && ip_is_whitelisted(&state, client_ip);
     if let Err(retry_after) = state.rate_limiter.check_and_hit_ai(
         client_ip,
-        is_anon,
+        is_anon && !skip_anon_daily,
         state.config.ai_ip_per_minute_limit,
-        state.config.ai_anon_ip_daily_limit,
+        runtime.anon_ip_daily_limit,
     ) {
         tracing::warn!(
             "Rate-limited AI request (ip_hash={}, anon={}, retry_after={}s)",
             short_ip_hash(client_ip),
             is_anon,
             retry_after
+        );
+        record_traffic(
+            &state,
+            "ai_429",
+            caller.user_id.as_deref(),
+            caller.device_id.as_deref(),
+            Some(&ip_str),
+            Some(429),
+            Some(&runtime.active_ai_model),
+            None,
         );
         let error_code = if is_anon {
             "GUEST_QUOTA_EXCEEDED"
@@ -250,7 +330,7 @@ pub async fn chat_completions(
         return resp;
     }
 
-    let quota = match state.db.compute_quota(&subject_key, daily_limit) {
+    let quota = match state.db.compute_quota(&caller.subject_key, caller.daily_limit) {
         Ok(q) => q,
         Err(e) => {
             return (
@@ -262,12 +342,22 @@ pub async fn chat_completions(
     };
 
     if quota.remaining_today <= 0 {
+        record_traffic(
+            &state,
+            "ai_429",
+            caller.user_id.as_deref(),
+            caller.device_id.as_deref(),
+            Some(&ip_str),
+            Some(429),
+            Some(&runtime.active_ai_model),
+            None,
+        );
         let (error_code, message) = if is_anon {
             (
                 "GUEST_QUOTA_EXCEEDED",
                 format!(
                     "Daily guest AI quota reached ({}/{}). Sign in with Google or verify an email account to unlock {} daily requests.",
-                    quota.used_today, quota.daily_limit, state.config.free_daily_ai_limit
+                    quota.used_today, quota.daily_limit, runtime.verified_daily_limit
                 ),
             )
         } else {
@@ -297,7 +387,7 @@ pub async fn chat_completions(
 
     // Only allow safe OpenAI Chat Completions fields & FORCE server-configured model.
     // Never log `messages` or base64 `image_url` data URLs.
-    let forwarded = match build_forwarded_payload(&mut body, &state.config.xkiro_model) {
+    let forwarded = match build_forwarded_payload(&mut body, &runtime.active_ai_model) {
         Ok(payload) => payload,
         Err(msg) => {
             return (
@@ -335,8 +425,8 @@ pub async fn chat_completions(
             // Transient 409/502/503/504 (after internal retries) and network errors never decrement the daily cap.
             let next_remaining = if should_commit_quota(status_code.as_u16()) {
                 let _ = state.db.record_ai_usage(
-                    &subject_key,
-                    &state.config.xkiro_model,
+                    &caller.subject_key,
+                    &runtime.active_ai_model,
                     prompt_tokens,
                     completion_tokens,
                     status_code.as_u16() as i64,
@@ -346,6 +436,26 @@ pub async fn chat_completions(
             } else {
                 quota.remaining_today
             };
+
+            let event_type = if should_commit_quota(status_code.as_u16()) {
+                "ai_ok"
+            } else if status_code.as_u16() == 429 {
+                "ai_429"
+            } else if status_code.as_u16() >= 500 {
+                "ai_5xx"
+            } else {
+                "ai_blocked"
+            };
+            record_traffic(
+                &state,
+                event_type,
+                caller.user_id.as_deref(),
+                caller.device_id.as_deref(),
+                Some(&ip_str),
+                Some(status_code.as_u16() as i64),
+                Some(&runtime.active_ai_model),
+                Some(latency_ms),
+            );
 
             let axum_status =
                 StatusCode::from_u16(status_code.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -357,6 +467,16 @@ pub async fn chat_completions(
         }
         Err(e) => {
             tracing::warn!("Upstream AI gateway error: {e}");
+            record_traffic(
+                &state,
+                "ai_5xx",
+                caller.user_id.as_deref(),
+                caller.device_id.as_deref(),
+                Some(&ip_str),
+                Some(502),
+                Some(&runtime.active_ai_model),
+                Some(latency_ms),
+            );
             (
                 StatusCode::BAD_GATEWAY,
                 Json(json!({ "ok": false, "error": "Upstream AI provider unreachable." })),
