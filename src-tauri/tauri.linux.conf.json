@@ -7,7 +7,7 @@
     "longDescription": "AegisPC is a lightweight cross-platform system monitoring, diagnostics, and maintenance companion with Human-in-the-Loop safety, local SQLite rollback history, polkit-gated Linux helper actions, and optional remote monitoring.",
     "linux": {
       "deb": {
-        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "polkitd | policykit-1"],
+        "depends": ["polkitd | policykit-1"],
         "desktopTemplate": "../packaging/linux/aegis-pc.desktop",
         "files": {
           "/usr/libexec/aegispc-helper": "target/release/aegispc-helper",

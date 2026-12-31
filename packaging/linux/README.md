@@ -52,6 +52,20 @@ To remove the privileged helper and polkit policy:
 sudo ./packaging/linux/uninstall-helper.sh
 ```
 
+## AppImage
+
+Make the AppImage executable and run it directly (for example `chmod +x AegisPC_*.AppImage` then
+double-click it). The AppImage bundles the desktop entry and icons but cannot register system-wide
+files, so the privileged helper/polkit/D-Bus policy is not installed inside it. To use helper-backed
+actions with the AppImage, install the helper separately with `sudo ./packaging/linux/install-helper.sh`.
+
+## Local `.env` and packaged builds
+
+Linux packages (`.rpm`, `.deb`, `.AppImage`) do not embed `.env`, because it can contain private API
+keys. For local cloud/OAuth/AI testing, launch the app from the repository root where `.env` lives
+(`dotenvy` loads cwd/parent `.env`), or export the needed variables in the launcher environment.
+Do not copy `.env` into packages or commit it.
+
 ## Uninstalling AegisPC
 
 - **RPM (Fedora):** `sudo dnf remove aegis-pc`
