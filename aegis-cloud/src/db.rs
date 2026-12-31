@@ -25,6 +25,13 @@ pub struct UserRecord {
     pub auth_provider: String,
     pub created_at: String,
     pub last_login_at: String,
+    pub is_suspended: bool,
+    pub suspended_reason: Option<String>,
+    pub quota_blocked_until: Option<String>,
+    pub quota_block_reason: Option<String>,
+    pub custom_daily_limit: Option<i64>,
+    pub quota_reset_at: Option<String>,
+    pub quota_reset_date: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -167,6 +174,110 @@ fn migrate_users_table_if_needed(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+fn table_columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    let mut cols = Vec::new();
+    while let Some(row) = rows.next()? {
+        cols.push(row.get::<_, String>(1)?);
+    }
+    Ok(cols)
+}
+
+fn ensure_column(conn: &Connection, table: &str, column: &str, decl: &str) -> rusqlite::Result<()> {
+    let cols = table_columns(conn, table)?;
+    if cols.iter().any(|c| c == column) {
+        return Ok(());
+    }
+    conn.execute(
+        &format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"),
+        [],
+    )?;
+    Ok(())
+}
+
+fn apply_admin_migrations(conn: &Connection) -> rusqlite::Result<()> {
+    ensure_column(conn, "users", "is_suspended", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "users", "suspended_reason", "TEXT")?;
+    ensure_column(conn, "users", "quota_blocked_until", "TEXT")?;
+    ensure_column(conn, "users", "quota_block_reason", "TEXT")?;
+    ensure_column(conn, "users", "custom_daily_limit", "INTEGER")?;
+    ensure_column(conn, "users", "quota_reset_at", "TEXT")?;
+    ensure_column(conn, "users", "quota_reset_date", "TEXT")?;
+    ensure_column(
+        conn,
+        "ai_usage_logs",
+        "quota_exempt",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS system_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            updated_by TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS ip_rules (
+            ip TEXT PRIMARY KEY,
+            rule_type TEXT NOT NULL,
+            reason TEXT,
+            expires_at TEXT,
+            created_at TEXT NOT NULL,
+            created_by TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS traffic_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL,
+            user_id TEXT,
+            device_id TEXT,
+            ip TEXT,
+            http_status INTEGER,
+            model TEXT,
+            latency_ms INTEGER,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_traffic_events_created
+            ON traffic_events(created_at);
+        CREATE INDEX IF NOT EXISTS idx_traffic_events_type_created
+            ON traffic_events(event_type, created_at);
+        CREATE INDEX IF NOT EXISTS idx_traffic_events_ip_created
+            ON traffic_events(ip, created_at);
+
+        CREATE TABLE IF NOT EXISTS admin_audit_logs (
+            id TEXT PRIMARY KEY,
+            admin_email TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target_type TEXT NOT NULL,
+            target_id TEXT,
+            reason TEXT,
+            details_json TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_admin_audit_created
+            ON admin_audit_logs(created_at);
+        CREATE INDEX IF NOT EXISTS idx_admin_audit_action
+            ON admin_audit_logs(action, created_at);
+        ",
+    )?;
+
+    prune_traffic_events_locked(conn)?;
+    Ok(())
+}
+
+fn prune_traffic_events_locked(conn: &Connection) -> rusqlite::Result<usize> {
+    let cutoff = (Utc::now() - Duration::days(30)).to_rfc3339();
+    conn.execute(
+        "DELETE FROM traffic_events WHERE created_at < ?1",
+        params![cutoff],
+    )
+}
+
 fn apply_migrations(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "
@@ -230,7 +341,9 @@ fn apply_migrations(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_ai_usage_subject_created
             ON ai_usage_logs(subject_key, created_at);
         ",
-    )
+    )?;
+
+    apply_admin_migrations(conn)
 }
 
 fn map_user_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserRecord> {
@@ -246,11 +359,18 @@ fn map_user_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserRecord> {
         auth_provider: row.get(8)?,
         created_at: row.get(9)?,
         last_login_at: row.get(10)?,
+        is_suspended: row.get::<_, i64>(11)? != 0,
+        suspended_reason: row.get(12)?,
+        quota_blocked_until: row.get(13)?,
+        quota_block_reason: row.get(14)?,
+        custom_daily_limit: row.get(15)?,
+        quota_reset_at: row.get(16)?,
+        quota_reset_date: row.get(17)?,
     })
 }
 
 const USER_SELECT_COLS: &str =
-    "id, google_sub, email, name, picture, plan_tier, password_hash, email_verified, auth_provider, created_at, last_login_at";
+    "id, google_sub, email, name, picture, plan_tier, password_hash, email_verified, auth_provider, created_at, last_login_at, is_suspended, suspended_reason, quota_blocked_until, quota_block_reason, custom_daily_limit, quota_reset_at, quota_reset_date";
 
 impl Db {
     pub fn open(path: &str) -> Result<Self, String> {
@@ -384,6 +504,13 @@ impl Db {
             auth_provider: "google".to_string(),
             created_at: now.clone(),
             last_login_at: now,
+            is_suspended: false,
+            suspended_reason: None,
+            quota_blocked_until: None,
+            quota_block_reason: None,
+            custom_daily_limit: None,
+            quota_reset_at: None,
+            quota_reset_date: None,
         })
     }
 
@@ -441,6 +568,13 @@ impl Db {
             auth_provider: "email".to_string(),
             created_at: now.clone(),
             last_login_at: now,
+            is_suspended: false,
+            suspended_reason: None,
+            quota_blocked_until: None,
+            quota_block_reason: None,
+            custom_daily_limit: None,
+            quota_reset_at: None,
+            quota_reset_date: None,
         })
     }
 
@@ -782,15 +916,53 @@ impl Db {
     }
 
     pub fn get_daily_usage_count(&self, subject_key: &str) -> Result<i64, String> {
-        let day_prefix = format!("{}%", Utc::now().format("%Y-%m-%d"));
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let day_prefix = format!("{today}%");
         let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
-        conn.query_row(
-            "SELECT COUNT(*) FROM ai_usage_logs
-             WHERE subject_key = ?1 AND created_at LIKE ?2 AND status_code >= 200 AND status_code < 400",
-            params![subject_key, day_prefix],
-            |row| row.get(0),
-        )
-        .map_err(|e| format!("Count usage error: {e}"))
+
+        let reset_at: Option<String> = if let Some(user_id) = subject_key.strip_prefix("user:") {
+            conn.query_row(
+                "SELECT quota_reset_at, quota_reset_date FROM users WHERE id = ?1",
+                params![user_id],
+                |row| {
+                    let reset_at: Option<String> = row.get(0)?;
+                    let reset_date: Option<String> = row.get(1)?;
+                    Ok(match (reset_at, reset_date) {
+                        (Some(at), Some(date)) if date == today => Some(at),
+                        (Some(at), None) if at.starts_with(&today) => Some(at),
+                        _ => None,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("Read quota reset error: {e}"))?
+            .flatten()
+        } else {
+            None
+        };
+
+        if let Some(reset_at) = reset_at {
+            conn.query_row(
+                "SELECT COUNT(*) FROM ai_usage_logs
+                 WHERE subject_key = ?1 AND created_at LIKE ?2
+                   AND status_code >= 200 AND status_code < 400
+                   AND COALESCE(quota_exempt, 0) = 0
+                   AND created_at > ?3",
+                params![subject_key, day_prefix, reset_at],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Count usage error: {e}"))
+        } else {
+            conn.query_row(
+                "SELECT COUNT(*) FROM ai_usage_logs
+                 WHERE subject_key = ?1 AND created_at LIKE ?2
+                   AND status_code >= 200 AND status_code < 400
+                   AND COALESCE(quota_exempt, 0) = 0",
+                params![subject_key, day_prefix],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Count usage error: {e}"))
+        }
     }
 
     pub fn compute_quota(&self, subject_key: &str, daily_limit: i64) -> Result<QuotaStatus, String> {
@@ -839,4 +1011,993 @@ impl Db {
         .map_err(|e| format!("Insert usage log error: {e}"))?;
         Ok(())
     }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.query_row(
+            "SELECT value FROM system_settings WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("Read setting error: {e}"))
+    }
+
+    pub fn upsert_setting(&self, key: &str, value: &str, updated_by: &str) -> Result<(), String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "INSERT INTO system_settings (key, value, updated_at, updated_by)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at,
+                updated_by = excluded.updated_by",
+            params![key, value, now, updated_by],
+        )
+        .map_err(|e| format!("Upsert setting error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn runtime_controls(&self, config: &crate::config::AppConfig) -> RuntimeControls {
+        let guest_ai_enabled = self
+            .get_setting("guest_ai_enabled")
+            .ok()
+            .flatten()
+            .map(|v| v.eq_ignore_ascii_case("true"))
+            .unwrap_or(true);
+        let active_ai_model = self
+            .get_setting("active_ai_model")
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| config.xkiro_model.clone());
+        let guest_daily_limit = self
+            .get_setting("guest_daily_limit")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|&n| n >= 0)
+            .unwrap_or(config.anon_daily_ai_limit);
+        let verified_daily_limit = self
+            .get_setting("verified_daily_limit")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|&n| n >= 0)
+            .unwrap_or(config.free_daily_ai_limit);
+        let anon_ip_daily_limit = self
+            .get_setting("anon_ip_daily_limit")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(config.ai_anon_ip_daily_limit);
+
+        RuntimeControls {
+            guest_ai_enabled,
+            active_ai_model,
+            guest_daily_limit,
+            verified_daily_limit,
+            anon_ip_daily_limit,
+        }
+    }
+
+    pub fn record_traffic_event(
+        &self,
+        event_type: &str,
+        user_id: Option<&str>,
+        device_id: Option<&str>,
+        ip: Option<&str>,
+        http_status: Option<i64>,
+        model: Option<&str>,
+        latency_ms: Option<i64>,
+    ) -> Result<(), String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "INSERT INTO traffic_events (
+                event_type, user_id, device_id, ip, http_status, model, latency_ms, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                event_type,
+                user_id,
+                device_id,
+                ip,
+                http_status,
+                model,
+                latency_ms,
+                now
+            ],
+        )
+        .map_err(|e| format!("Insert traffic event error: {e}"))?;
+        let _ = prune_traffic_events_locked(&conn);
+        Ok(())
+    }
+
+    pub fn insert_audit_log(
+        &self,
+        admin_email: &str,
+        action: &str,
+        target_type: &str,
+        target_id: Option<&str>,
+        reason: Option<&str>,
+        details_json: Option<&str>,
+    ) -> Result<(), String> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "INSERT INTO admin_audit_logs (
+                id, admin_email, action, target_type, target_id, reason, details_json, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                id,
+                admin_email,
+                action,
+                target_type,
+                target_id,
+                reason,
+                details_json,
+                now
+            ],
+        )
+        .map_err(|e| format!("Insert audit log error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn active_ip_rule(&self, ip: &str) -> Result<Option<IpRuleRecord>, String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let rule = conn
+            .query_row(
+                "SELECT ip, rule_type, reason, expires_at, created_at, created_by
+                 FROM ip_rules WHERE ip = ?1",
+                params![ip],
+                map_ip_rule_row,
+            )
+            .optional()
+            .map_err(|e| format!("Read IP rule error: {e}"))?;
+        Ok(rule.filter(|r| ip_rule_is_active(r, &now)))
+    }
+
+    pub fn list_ip_rules(&self) -> Result<Vec<IpRuleRecord>, String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT ip, rule_type, reason, expires_at, created_at, created_by
+                 FROM ip_rules ORDER BY created_at DESC",
+            )
+            .map_err(|e| format!("Prepare IP rules error: {e}"))?;
+        let rows = stmt
+            .query_map([], map_ip_rule_row)
+            .map_err(|e| format!("Read IP rules error: {e}"))?;
+        Ok(rows
+            .flatten()
+            .filter(|r| ip_rule_is_active(r, &now))
+            .collect())
+    }
+
+    pub fn upsert_ip_rule(
+        &self,
+        ip: &str,
+        rule_type: &str,
+        reason: Option<&str>,
+        expires_at: Option<&str>,
+        created_by: &str,
+    ) -> Result<(), String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "INSERT INTO ip_rules (ip, rule_type, reason, expires_at, created_at, created_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(ip) DO UPDATE SET
+                rule_type = excluded.rule_type,
+                reason = excluded.reason,
+                expires_at = excluded.expires_at,
+                created_at = excluded.created_at,
+                created_by = excluded.created_by",
+            params![ip, rule_type, reason, expires_at, now, created_by],
+        )
+        .map_err(|e| format!("Upsert IP rule error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_ip_rule(&self, ip: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let affected = conn
+            .execute("DELETE FROM ip_rules WHERE ip = ?1", params![ip])
+            .map_err(|e| format!("Delete IP rule error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    pub fn reset_user_quota_today(&self, user_id: &str) -> Result<i64, String> {
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let now = Utc::now().to_rfc3339();
+        let subject = format!("user:{user_id}");
+        let day_prefix = format!("{today}%");
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let marked = conn
+            .execute(
+                "UPDATE ai_usage_logs
+                 SET quota_exempt = 1
+                 WHERE subject_key = ?1 AND created_at LIKE ?2
+                   AND status_code >= 200 AND status_code < 400
+                   AND COALESCE(quota_exempt, 0) = 0",
+                params![subject, day_prefix],
+            )
+            .map_err(|e| format!("Exempt quota usage error: {e}"))? as i64;
+        conn.execute(
+            "UPDATE users SET quota_reset_at = ?2, quota_reset_date = ?3 WHERE id = ?1",
+            params![user_id, now, today],
+        )
+        .map_err(|e| format!("Set quota reset timestamp error: {e}"))?;
+        Ok(marked)
+    }
+
+    pub fn count_analytics_usage_today(&self, subject_key: &str) -> Result<i64, String> {
+        let day_prefix = format!("{}%", Utc::now().format("%Y-%m-%d"));
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM ai_usage_logs
+             WHERE subject_key = ?1 AND created_at LIKE ?2
+               AND status_code >= 200 AND status_code < 400",
+            params![subject_key, day_prefix],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("Count analytics usage error: {e}"))
+    }
+
+    pub fn set_user_suspended(
+        &self,
+        user_id: &str,
+        suspended: bool,
+        reason: Option<&str>,
+    ) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let affected = conn
+            .execute(
+                "UPDATE users SET is_suspended = ?2, suspended_reason = ?3 WHERE id = ?1",
+                params![user_id, if suspended { 1 } else { 0 }, reason],
+            )
+            .map_err(|e| format!("Set suspended error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    pub fn set_user_quota_block(
+        &self,
+        user_id: &str,
+        blocked_until: Option<&str>,
+        reason: Option<&str>,
+    ) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let affected = conn
+            .execute(
+                "UPDATE users SET quota_blocked_until = ?2, quota_block_reason = ?3 WHERE id = ?1",
+                params![user_id, blocked_until, reason],
+            )
+            .map_err(|e| format!("Set quota block error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    pub fn set_user_custom_quota(
+        &self,
+        user_id: &str,
+        custom_daily_limit: Option<i64>,
+        plan_tier: Option<&str>,
+    ) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let affected = if let Some(tier) = plan_tier {
+            conn.execute(
+                "UPDATE users SET custom_daily_limit = ?2, plan_tier = ?3 WHERE id = ?1",
+                params![user_id, custom_daily_limit, tier],
+            )
+        } else {
+            conn.execute(
+                "UPDATE users SET custom_daily_limit = ?2 WHERE id = ?1",
+                params![user_id, custom_daily_limit],
+            )
+        }
+        .map_err(|e| format!("Set custom quota error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    pub fn force_verify_email(&self, user_id: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let affected = conn
+            .execute(
+                "UPDATE users SET email_verified = 1 WHERE id = ?1",
+                params![user_id],
+            )
+            .map_err(|e| format!("Force verify email error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+}
+
+#[derive(Debug, Clone)]
+pub struct RuntimeControls {
+    pub guest_ai_enabled: bool,
+    pub active_ai_model: String,
+    pub guest_daily_limit: i64,
+    pub verified_daily_limit: i64,
+    pub anon_ip_daily_limit: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpRuleRecord {
+    pub ip: String,
+    pub rule_type: String,
+    pub reason: Option<String>,
+    pub expires_at: Option<String>,
+    pub created_at: String,
+    pub created_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficEventRecord {
+    pub id: i64,
+    pub event_type: String,
+    pub user_id: Option<String>,
+    pub device_id: Option<String>,
+    pub ip: Option<String>,
+    pub http_status: Option<i64>,
+    pub model: Option<String>,
+    pub latency_ms: Option<i64>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogRecord {
+    pub id: String,
+    pub admin_email: String,
+    pub action: String,
+    pub target_type: String,
+    pub target_id: Option<String>,
+    pub reason: Option<String>,
+    pub details_json: Option<String>,
+    pub created_at: String,
+}
+
+fn map_ip_rule_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IpRuleRecord> {
+    Ok(IpRuleRecord {
+        ip: row.get(0)?,
+        rule_type: row.get(1)?,
+        reason: row.get(2)?,
+        expires_at: row.get(3)?,
+        created_at: row.get(4)?,
+        created_by: row.get(5)?,
+    })
+}
+
+fn ip_rule_is_active(rule: &IpRuleRecord, now: &str) -> bool {
+    match rule.expires_at.as_deref() {
+        None | Some("") => true,
+        Some(exp) => exp > now,
+    }
+}
+
+pub fn quota_block_is_active(blocked_until: Option<&str>) -> bool {
+    let Some(until) = blocked_until.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if until.eq_ignore_ascii_case("permanent") {
+        return true;
+    }
+    until > Utc::now().to_rfc3339().as_str()
+}
+
+pub fn effective_daily_limit(user: &UserRecord, verified_daily_limit: i64) -> i64 {
+    user.custom_daily_limit
+        .filter(|&n| n >= 0)
+        .unwrap_or(verified_daily_limit)
+}
+
+impl Db {
+    pub fn list_admin_users(
+        &self,
+        search: &str,
+        filter: &str,
+        page: i64,
+        limit: i64,
+        verified_daily_limit: i64,
+    ) -> Result<(Vec<AdminUserRow>, i64), String> {
+        let page = page.max(1);
+        let limit = limit.clamp(1, 100);
+        let offset = (page - 1) * limit;
+        let like = format!("%{}%", search.trim().to_ascii_lowercase());
+        let now = Utc::now().to_rfc3339();
+        let today_prefix = format!("{}%", Utc::now().format("%Y-%m-%d"));
+
+        let filter_sql = match filter {
+            "verified" => "AND u.email_verified = 1",
+            "unverified" => "AND u.email_verified = 0",
+            "quota_blocked" => {
+                "AND u.quota_blocked_until IS NOT NULL AND (LOWER(u.quota_blocked_until) = 'permanent' OR u.quota_blocked_until > ?2)"
+            }
+            "suspended" => "AND u.is_suspended = 1",
+            "custom_quota" => "AND u.custom_daily_limit IS NOT NULL",
+            _ => "",
+        };
+
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let count_sql = format!(
+            "SELECT COUNT(*) FROM users u
+             WHERE (?1 = '%%' OR LOWER(u.email) LIKE ?1 OR LOWER(u.name) LIKE ?1)
+             {filter_sql}"
+        );
+        let list_filter_sql = match filter {
+            "quota_blocked" => {
+                "AND u.quota_blocked_until IS NOT NULL AND (LOWER(u.quota_blocked_until) = 'permanent' OR u.quota_blocked_until > ?4)"
+            }
+            other => match other {
+                "verified" => "AND u.email_verified = 1",
+                "unverified" => "AND u.email_verified = 0",
+                "suspended" => "AND u.is_suspended = 1",
+                "custom_quota" => "AND u.custom_daily_limit IS NOT NULL",
+                _ => "",
+            },
+        };
+
+        let total: i64 = if filter == "quota_blocked" {
+            conn.query_row(&count_sql, params![like, now], |row| row.get(0))
+        } else {
+            conn.query_row(&count_sql, params![like], |row| row.get(0))
+        }
+        .map_err(|e| format!("Count admin users error: {e}"))?;
+
+        let list_sql = format!(
+            "SELECT {USER_SELECT_COLS},
+                    (SELECT COUNT(*) FROM user_devices d WHERE d.user_id = u.id) AS device_count
+             FROM users u
+             WHERE (?1 = '%%' OR LOWER(u.email) LIKE ?1 OR LOWER(u.name) LIKE ?1)
+             {list_filter_sql}
+             ORDER BY u.created_at DESC
+             LIMIT ?2 OFFSET ?3"
+        );
+
+        let mut stmt = conn
+            .prepare(&list_sql)
+            .map_err(|e| format!("Prepare admin users error: {e}"))?;
+
+        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(UserRecord, i64)> {
+            Ok((map_user_row(row)?, row.get(18)?))
+        };
+
+        let rows: Vec<(UserRecord, i64)> = if filter == "quota_blocked" {
+            stmt.query_map(params![like, limit, offset, now], map_row)
+                .map_err(|e| format!("Query admin users error: {e}"))?
+                .flatten()
+                .collect()
+        } else {
+            stmt.query_map(params![like, limit, offset], map_row)
+                .map_err(|e| format!("Query admin users error: {e}"))?
+                .flatten()
+                .collect()
+        };
+        drop(stmt);
+
+        let mut out = Vec::with_capacity(rows.len());
+        for (user, device_count) in rows {
+            let subject = format!("user:{}", user.id);
+            let used_today: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM ai_usage_logs
+                     WHERE subject_key = ?1 AND created_at LIKE ?2
+                       AND status_code >= 200 AND status_code < 400
+                       AND COALESCE(quota_exempt, 0) = 0
+                       AND (?3 IS NULL OR created_at > ?3)",
+                    params![
+                        subject,
+                        today_prefix,
+                        user.quota_reset_at.as_ref().filter(|_| {
+                            user.quota_reset_date.as_deref()
+                                == Some(Utc::now().format("%Y-%m-%d").to_string().as_str())
+                                || user
+                                    .quota_reset_at
+                                    .as_deref()
+                                    .map(|s| s.starts_with(&Utc::now().format("%Y-%m-%d").to_string()))
+                                    .unwrap_or(false)
+                        })
+                    ],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            out.push(AdminUserRow {
+                effective_daily_limit: effective_daily_limit(&user, verified_daily_limit),
+                used_today,
+                device_count,
+                user,
+            });
+        }
+        Ok((out, total))
+    }
+
+    pub fn recent_traffic_for_user(
+        &self,
+        user_id: &str,
+        limit: i64,
+    ) -> Result<Vec<TrafficEventRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, event_type, user_id, device_id, ip, http_status, model, latency_ms, created_at
+                 FROM traffic_events WHERE user_id = ?1
+                 ORDER BY created_at DESC, id DESC LIMIT ?2",
+            )
+            .map_err(|e| format!("Prepare user traffic error: {e}"))?;
+        let rows = stmt
+            .query_map(params![user_id, limit], map_traffic_row)
+            .map_err(|e| format!("Read user traffic error: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn audit_logs_for_target(
+        &self,
+        target_id: &str,
+        limit: i64,
+    ) -> Result<Vec<AuditLogRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, admin_email, action, target_type, target_id, reason, details_json, created_at
+                 FROM admin_audit_logs WHERE target_id = ?1
+                 ORDER BY created_at DESC LIMIT ?2",
+            )
+            .map_err(|e| format!("Prepare target audit error: {e}"))?;
+        let rows = stmt
+            .query_map(params![target_id, limit], map_audit_row)
+            .map_err(|e| format!("Read target audit error: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn list_audit_logs(
+        &self,
+        action: Option<&str>,
+        page: i64,
+        limit: i64,
+    ) -> Result<(Vec<AuditLogRecord>, i64), String> {
+        let page = page.max(1);
+        let limit = limit.clamp(1, 200);
+        let offset = (page - 1) * limit;
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let (total, rows) = if let Some(action) = action.filter(|s| !s.is_empty()) {
+            let total: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM admin_audit_logs WHERE action = ?1",
+                    params![action],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("Count audit logs error: {e}"))?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, admin_email, action, target_type, target_id, reason, details_json, created_at
+                     FROM admin_audit_logs WHERE action = ?1
+                     ORDER BY created_at DESC LIMIT ?2 OFFSET ?3",
+                )
+                .map_err(|e| format!("Prepare audit logs error: {e}"))?;
+            let rows = stmt
+                .query_map(params![action, limit, offset], map_audit_row)
+                .map_err(|e| format!("Read audit logs error: {e}"))?
+                .flatten()
+                .collect::<Vec<_>>();
+            (total, rows)
+        } else {
+            let total: i64 = conn
+                .query_row("SELECT COUNT(*) FROM admin_audit_logs", [], |row| row.get(0))
+                .map_err(|e| format!("Count audit logs error: {e}"))?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, admin_email, action, target_type, target_id, reason, details_json, created_at
+                     FROM admin_audit_logs
+                     ORDER BY created_at DESC LIMIT ?1 OFFSET ?2",
+                )
+                .map_err(|e| format!("Prepare audit logs error: {e}"))?;
+            let rows = stmt
+                .query_map(params![limit, offset], map_audit_row)
+                .map_err(|e| format!("Read audit logs error: {e}"))?
+                .flatten()
+                .collect::<Vec<_>>();
+            (total, rows)
+        };
+        Ok((rows, total))
+    }
+
+    pub fn top_ai_subjects_today(
+        &self,
+        prefix: &str,
+        limit: i64,
+    ) -> Result<Vec<(String, i64)>, String> {
+        let day_prefix = format!("{}%", Utc::now().format("%Y-%m-%d"));
+        let like = format!("{prefix}%");
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT subject_key, COUNT(*) AS cnt FROM ai_usage_logs
+                 WHERE subject_key LIKE ?1 AND created_at LIKE ?2
+                   AND status_code >= 200 AND status_code < 400
+                 GROUP BY subject_key
+                 ORDER BY cnt DESC
+                 LIMIT ?3",
+            )
+            .map_err(|e| format!("Prepare top subjects error: {e}"))?;
+        let rows = stmt
+            .query_map(params![like, day_prefix, limit], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| format!("Read top subjects error: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn top_rate_limited_ips(&self, limit: i64) -> Result<Vec<(String, i64)>, String> {
+        let cutoff = (Utc::now() - Duration::hours(24)).to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT ip, COUNT(*) AS cnt FROM traffic_events
+                 WHERE ip IS NOT NULL AND created_at >= ?1
+                   AND event_type IN ('ai_429', 'auth_fail')
+                 GROUP BY ip
+                 ORDER BY cnt DESC
+                 LIMIT ?2",
+            )
+            .map_err(|e| format!("Prepare top rate-limited IPs error: {e}"))?;
+        let rows = stmt
+            .query_map(params![cutoff, limit], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| format!("Read top rate-limited IPs error: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn list_all_devices_recent(&self, limit: i64) -> Result<Vec<AdminDeviceRow>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT d.id, d.user_id, d.device_name, d.os_version, d.app_version, d.last_seen_at,
+                        u.email, u.name
+                 FROM user_devices d
+                 LEFT JOIN users u ON u.id = d.user_id
+                 ORDER BY d.last_seen_at DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| format!("Prepare recent devices error: {e}"))?;
+        let rows = stmt
+            .query_map(params![limit], |row| {
+                Ok(AdminDeviceRow {
+                    id: row.get(0)?,
+                    user_id: row.get(1)?,
+                    device_name: row.get(2)?,
+                    os_version: row.get(3)?,
+                    app_version: row.get(4)?,
+                    last_seen_at: row.get(5)?,
+                    owner_email: row.get(6)?,
+                    owner_name: row.get(7)?,
+                })
+            })
+            .map_err(|e| format!("Read recent devices error: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn device_version_and_os_counts(&self) -> Result<(Vec<(String, i64)>, Vec<(String, String, i64)>, i64), String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let total: i64 = conn
+            .query_row("SELECT COUNT(*) FROM user_devices", [], |row| row.get(0))
+            .map_err(|e| format!("Count devices error: {e}"))?;
+
+        let mut vstmt = conn
+            .prepare(
+                "SELECT COALESCE(NULLIF(app_version, ''), 'unknown') AS v, COUNT(*)
+                 FROM user_devices GROUP BY v ORDER BY COUNT(*) DESC",
+            )
+            .map_err(|e| format!("Prepare version adoption error: {e}"))?;
+        let versions = vstmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+            .map_err(|e| format!("Read version adoption error: {e}"))?
+            .flatten()
+            .collect();
+
+        let mut ostmt = conn
+            .prepare("SELECT os_version FROM user_devices")
+            .map_err(|e| format!("Prepare OS breakdown error: {e}"))?;
+        let os_rows = ostmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("Read OS breakdown error: {e}"))?;
+        let mut buckets: std::collections::BTreeMap<(String, String), i64> =
+            std::collections::BTreeMap::new();
+        for os in os_rows.flatten() {
+            let (family, version) = split_os_family(&os);
+            *buckets.entry((family, version)).or_insert(0) += 1;
+        }
+        let os = buckets
+            .into_iter()
+            .map(|((family, version), count)| (family, version, count))
+            .collect();
+        Ok((versions, os, total))
+    }
+
+    pub fn overview_counts(&self) -> Result<OverviewCounts, String> {
+        let now = Utc::now();
+        let today_prefix = format!("{}%", now.format("%Y-%m-%d"));
+        let day_ago = (now - Duration::hours(24)).to_rfc3339();
+        let week_ago = (now - Duration::days(7)).to_rfc3339();
+        let rfc_now = now.to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+
+        let q = |sql: &str| -> Result<i64, String> {
+            conn.query_row(sql, [], |row| row.get(0))
+                .map_err(|e| format!("Overview count error: {e}"))
+        };
+
+        Ok(OverviewCounts {
+            total_users: q("SELECT COUNT(*) FROM users")?,
+            verified_users: q("SELECT COUNT(*) FROM users WHERE email_verified = 1")?,
+            unverified_users: q("SELECT COUNT(*) FROM users WHERE email_verified = 0")?,
+            suspended_users: q("SELECT COUNT(*) FROM users WHERE is_suspended = 1")?,
+            quota_blocked_users: conn
+                .query_row(
+                    "SELECT COUNT(*) FROM users
+                     WHERE quota_blocked_until IS NOT NULL
+                       AND (LOWER(quota_blocked_until) = 'permanent' OR quota_blocked_until > ?1)",
+                    params![rfc_now],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("Overview quota blocked error: {e}"))?,
+            custom_quota_users: q("SELECT COUNT(*) FROM users WHERE custom_daily_limit IS NOT NULL")?,
+            active_users_24h: conn
+                .query_row(
+                    "SELECT COUNT(*) FROM users WHERE last_login_at >= ?1",
+                    params![day_ago],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("Overview active 24h error: {e}"))?,
+            active_users_7d: conn
+                .query_row(
+                    "SELECT COUNT(*) FROM users WHERE last_login_at >= ?1",
+                    params![week_ago],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("Overview active 7d error: {e}"))?,
+            total_devices: q("SELECT COUNT(*) FROM user_devices")?,
+            ai_requests_today: conn
+                .query_row(
+                    "SELECT COUNT(*) FROM ai_usage_logs
+                     WHERE created_at LIKE ?1 AND status_code >= 200 AND status_code < 400",
+                    params![today_prefix],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("Overview AI today error: {e}"))?,
+            ai_verified_today: conn
+                .query_row(
+                    "SELECT COUNT(*) FROM ai_usage_logs
+                     WHERE created_at LIKE ?1 AND status_code >= 200 AND status_code < 400
+                       AND subject_key LIKE 'user:%'",
+                    params![today_prefix],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("Overview AI verified today error: {e}"))?,
+            ai_guest_today: conn
+                .query_row(
+                    "SELECT COUNT(*) FROM ai_usage_logs
+                     WHERE created_at LIKE ?1 AND status_code >= 200 AND status_code < 400
+                       AND subject_key LIKE 'anon:%'",
+                    params![today_prefix],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("Overview AI guest today error: {e}"))?,
+            ai_errors_today: conn
+                .query_row(
+                    "SELECT COUNT(*) FROM traffic_events
+                     WHERE created_at LIKE ?1 AND event_type IN ('ai_5xx', 'ai_blocked')",
+                    params![today_prefix],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("Overview AI errors today error: {e}"))?,
+            rate_limit_hits_today: conn
+                .query_row(
+                    "SELECT COUNT(*) FROM traffic_events
+                     WHERE created_at LIKE ?1 AND event_type = 'ai_429'",
+                    params![today_prefix],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("Overview 429 today error: {e}"))?,
+            otp_sent_today: conn
+                .query_row(
+                    "SELECT COUNT(*) FROM traffic_events
+                     WHERE created_at LIKE ?1 AND event_type = 'otp_sent'",
+                    params![today_prefix],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("Overview OTP today error: {e}"))?,
+            otp_sent_last_7d: conn
+                .query_row(
+                    "SELECT COUNT(*) FROM traffic_events
+                     WHERE created_at >= ?1 AND event_type = 'otp_sent'",
+                    params![week_ago],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("Overview OTP 7d error: {e}"))?,
+            total_audit_logs: q("SELECT COUNT(*) FROM admin_audit_logs")?,
+            total_traffic_events: q("SELECT COUNT(*) FROM traffic_events")?,
+        })
+    }
+
+    pub fn overview_trends(&self, days: i64) -> Result<Vec<TrendDay>, String> {
+        let days = if days >= 30 { 30 } else { 7 };
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut out = Vec::new();
+        for i in (0..days).rev() {
+            let date = (Utc::now() - Duration::days(i)).format("%Y-%m-%d").to_string();
+            let prefix = format!("{date}%");
+            let signups: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM users WHERE created_at LIKE ?1",
+                    params![prefix],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            let ai_requests: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM ai_usage_logs
+                     WHERE created_at LIKE ?1 AND status_code >= 200 AND status_code < 400",
+                    params![prefix],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            let ai_verified: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM ai_usage_logs
+                     WHERE created_at LIKE ?1 AND status_code >= 200 AND status_code < 400
+                       AND subject_key LIKE 'user:%'",
+                    params![prefix],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            let ai_guest: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM ai_usage_logs
+                     WHERE created_at LIKE ?1 AND status_code >= 200 AND status_code < 400
+                       AND subject_key LIKE 'anon:%'",
+                    params![prefix],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            let errors_429: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM traffic_events WHERE created_at LIKE ?1 AND event_type = 'ai_429'",
+                    params![prefix],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            let errors_5xx: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM traffic_events WHERE created_at LIKE ?1 AND event_type = 'ai_5xx'",
+                    params![prefix],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            let otp_sent: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM traffic_events WHERE created_at LIKE ?1 AND event_type = 'otp_sent'",
+                    params![prefix],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            out.push(TrendDay {
+                date,
+                signups,
+                ai_requests,
+                ai_verified,
+                ai_guest,
+                errors_429,
+                errors_5xx,
+                otp_sent,
+            });
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AdminUserRow {
+    pub user: UserRecord,
+    pub used_today: i64,
+    pub device_count: i64,
+    pub effective_daily_limit: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminDeviceRow {
+    pub id: String,
+    pub user_id: String,
+    pub device_name: String,
+    pub os_version: String,
+    pub app_version: String,
+    pub last_seen_at: String,
+    pub owner_email: Option<String>,
+    pub owner_name: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OverviewCounts {
+    pub total_users: i64,
+    pub verified_users: i64,
+    pub unverified_users: i64,
+    pub suspended_users: i64,
+    pub quota_blocked_users: i64,
+    pub custom_quota_users: i64,
+    pub active_users_24h: i64,
+    pub active_users_7d: i64,
+    pub total_devices: i64,
+    pub ai_requests_today: i64,
+    pub ai_verified_today: i64,
+    pub ai_guest_today: i64,
+    pub ai_errors_today: i64,
+    pub rate_limit_hits_today: i64,
+    pub otp_sent_today: i64,
+    pub otp_sent_last_7d: i64,
+    pub total_audit_logs: i64,
+    pub total_traffic_events: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrendDay {
+    pub date: String,
+    pub signups: i64,
+    pub ai_requests: i64,
+    pub ai_verified: i64,
+    pub ai_guest: i64,
+    pub errors_429: i64,
+    pub errors_5xx: i64,
+    pub otp_sent: i64,
+}
+
+fn map_traffic_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrafficEventRecord> {
+    Ok(TrafficEventRecord {
+        id: row.get(0)?,
+        event_type: row.get(1)?,
+        user_id: row.get(2)?,
+        device_id: row.get(3)?,
+        ip: row.get(4)?,
+        http_status: row.get(5)?,
+        model: row.get(6)?,
+        latency_ms: row.get(7)?,
+        created_at: row.get(8)?,
+    })
+}
+
+fn map_audit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditLogRecord> {
+    Ok(AuditLogRecord {
+        id: row.get(0)?,
+        admin_email: row.get(1)?,
+        action: row.get(2)?,
+        target_type: row.get(3)?,
+        target_id: row.get(4)?,
+        reason: row.get(5)?,
+        details_json: row.get(6)?,
+        created_at: row.get(7)?,
+    })
+}
+
+fn split_os_family(os_version: &str) -> (String, String) {
+    let raw = os_version.trim();
+    if raw.is_empty() {
+        return ("unknown".to_string(), "unknown".to_string());
+    }
+    let lower = raw.to_ascii_lowercase();
+    let family = if lower.contains("windows") {
+        "windows"
+    } else if lower.contains("mac") || lower.contains("darwin") {
+        "macos"
+    } else if lower.contains("linux") {
+        "linux"
+    } else {
+        "other"
+    };
+    (family.to_string(), raw.to_string())
 }

@@ -37,6 +37,8 @@ pub struct AppConfig {
     pub ai_ip_per_minute_limit: u32,
     pub ai_anon_ip_daily_limit: u32,
     pub auth_ip_per_minute_limit: u32,
+    /// Lowercased, trimmed admin emails. Empty list is fail-closed.
+    pub admin_emails: Vec<String>,
 }
 
 fn non_empty_env(key: &str) -> Option<String> {
@@ -108,6 +110,8 @@ impl AppConfig {
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(DEFAULT_AUTH_IP_PER_MINUTE_LIMIT);
 
+        let admin_emails = parse_admin_emails(non_empty_env("ADMIN_EMAILS"));
+
         Self {
             bind_addr,
             port,
@@ -128,6 +132,7 @@ impl AppConfig {
             ai_ip_per_minute_limit,
             ai_anon_ip_daily_limit,
             auth_ip_per_minute_limit,
+            admin_emails,
         }
     }
 
@@ -145,5 +150,73 @@ impl AppConfig {
 
     pub fn email_auth_ready(&self) -> bool {
         self.resend_api_key.is_some()
+    }
+
+    /// Fail-closed: empty `ADMIN_EMAILS` never grants admin access.
+    pub fn is_admin_email(&self, email: &str) -> bool {
+        if self.admin_emails.is_empty() {
+            return false;
+        }
+        let needle = email.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return false;
+        }
+        self.admin_emails.iter().any(|allowed| allowed == &needle)
+    }
+}
+
+fn parse_admin_emails(raw: Option<String>) -> Vec<String> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    raw.split(',')
+        .map(|part| part.trim().to_ascii_lowercase())
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_admin_emails, AppConfig};
+
+    fn cfg_with_admins(emails: Vec<String>) -> AppConfig {
+        AppConfig {
+            bind_addr: "127.0.0.1".to_string(),
+            port: 0,
+            database_path: ":memory:".to_string(),
+            jwt_secret: "test-secret".to_string(),
+            google_client_id: None,
+            google_client_secret: None,
+            google_web_client_id: None,
+            resend_api_key: None,
+            email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
+            otp_ttl_minutes: 10,
+            otp_resend_cooldown_secs: 60,
+            xkiro_base_url: "https://api.xkiro.com/v1/chat/completions".to_string(),
+            xkiro_api_key: None,
+            xkiro_model: "qwen/qwen3.8-max:free".to_string(),
+            free_daily_ai_limit: 45,
+            anon_daily_ai_limit: 5,
+            ai_ip_per_minute_limit: 12,
+            ai_anon_ip_daily_limit: 10,
+            auth_ip_per_minute_limit: 10,
+            admin_emails: emails,
+        }
+    }
+
+    #[test]
+    fn admin_emails_are_trimmed_case_insensitive_and_fail_closed_when_empty() {
+        assert!(parse_admin_emails(None).is_empty());
+        assert_eq!(
+            parse_admin_emails(Some("  Admin@Example.COM , other@aegispc.web.id ".to_string())),
+            vec!["admin@example.com".to_string(), "other@aegispc.web.id".to_string()]
+        );
+
+        let empty = cfg_with_admins(Vec::new());
+        assert!(!empty.is_admin_email("admin@example.com"));
+
+        let cfg = cfg_with_admins(vec!["admin@example.com".to_string()]);
+        assert!(cfg.is_admin_email("  ADMIN@example.com "));
+        assert!(!cfg.is_admin_email("user@example.com"));
     }
 }
