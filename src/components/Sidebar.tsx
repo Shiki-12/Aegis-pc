@@ -8,7 +8,6 @@ import {
   Download,
   History,
   ListChecks,
-  LogIn,
   LogOut,
   MessageSquare,
   RefreshCw,
@@ -25,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n/I18nContext";
+import { GoogleLogoIcon } from "./GoogleLogoIcon";
 import { AegisLogo } from "./AegisLogo";
 import type {
   AccountStatus,
@@ -297,7 +297,7 @@ export function Sidebar({
                 }}
                 className="aegis-text-primary flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium hover:bg-zinc-500/12 disabled:opacity-50"
               >
-                <LogIn className="h-3.5 w-3.5 text-emerald-500" />
+                <GoogleLogoIcon size={16} />
                 {t.nav.signInGoogle}
               </button>
             ) : (

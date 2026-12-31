@@ -270,6 +270,7 @@ export const agentBridge = {
     message: string,
     attachContext?: string,
     attachments?: ChatAttachmentInput[],
+    retryLast = false,
   ): Promise<ChatMessage> {
     if (!isTauri()) {
       return {
@@ -289,6 +290,7 @@ export const agentBridge = {
       message,
       attachContext: attachContext ?? null,
       attachments: attachments && attachments.length > 0 ? attachments : null,
+      retryLast,
     });
   },
 

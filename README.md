@@ -10,8 +10,8 @@
   </p>
 
   <p>
-    <a href="https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.0.0">
-      <img src="https://img.shields.io/badge/release-v1.0.0-111827?style=flat-square&logo=github" alt="Release v1.0.0" />
+    <a href="https://github.com/Shiki-12/Aegis-pc/releases/latest">
+      <img src="https://img.shields.io/badge/release-v1.0.1-111827?style=flat-square&logo=github" alt="Release v1.0.1" />
     </a>
     <a href="https://github.com/Shiki-12/Aegis-pc/releases/latest">
       <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20(x64)-0f172a?style=flat-square&logo=windows" alt="Windows 10 / 11 x64" />
@@ -28,7 +28,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.0.0"><strong>Download v1.0.0</strong></a> ·
+    <a href="https://github.com/Shiki-12/Aegis-pc/releases/latest"><strong>Download v1.0.1</strong></a> ·
     <a href="https://aegispc.web.id"><strong>Official Website</strong></a> ·
     <a href="#security--privacy-guarantees"><strong>Security Architecture</strong></a> ·
     <a href="https://github.com/Shiki-12/Aegis-pc/releases"><strong>Changelog</strong></a> ·
@@ -80,12 +80,12 @@ Most Windows utilities fall into two extremes: intimidating raw consoles (*Event
 
 ## Installation
 
-Download the latest release from **[GitHub Releases `v1.0.0`](https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.0.0)**:
+Download the latest release from **[GitHub Releases `v1.0.1`](https://github.com/Shiki-12/Aegis-pc/releases/latest)**:
 
 | Installer | Best For | Features |
 | :--- | :--- | :--- |
-| **`AegisPC_1.0.0_x64-setup.exe`** *(Recommended)* | Personal PCs & everyday users | Signed in-app auto-updates, Dark Aurora setup wizard, seamless upgrade preservation, and custom interactive uninstaller. |
-| **`AegisPC_1.0.0_x64_en-US.msi`** | Labs, studios & IT deployment | Standard Windows Installer package for scripted or managed rollouts. |
+| **`AegisPC_1.0.1_x64-setup.exe`** *(Recommended)* | Personal PCs & everyday users | Signed in-app auto-updates, Dark Aurora setup wizard, seamless upgrade preservation, and custom interactive uninstaller. |
+| **`AegisPC_1.0.1_x64_en-US.msi`** | Labs, studios & IT deployment | Standard Windows Installer package for scripted or managed rollouts. |
 
 ### System Requirements
 - **OS:** Windows 10 (64-bit, 1903+) or Windows 11 (64-bit)
@@ -160,7 +160,7 @@ cargo test --manifest-path aegis-cloud/Cargo.toml
 $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$HOME\.tauri\aegis-pc.key" -Raw
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
 npm run tauri build -- --bundles nsis,msi
-node scripts/build-release-manifest.mjs "AegisPC v1.0.0 release."
+node scripts/build-release-manifest.mjs "AegisPC v1.0.1 release."
 ```
 
 ---

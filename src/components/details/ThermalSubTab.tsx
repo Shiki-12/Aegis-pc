@@ -132,12 +132,12 @@ export function ThermalSubTab({
           <div className="aegis-text-muted flex items-center justify-between text-xs">
             <span className="inline-flex items-center gap-1.5">
               <BatteryCharging className="h-3.5 w-3.5" />
-              Daya &amp; Power Plan
+              {t.details.powerPlan}
             </span>
           </div>
           <p className="aegis-text-primary mt-2 text-lg font-semibold tabular-nums">
             {data.power.hasBattery && data.power.batteryPercent !== null
-              ? `${data.power.batteryPercent}% (${data.power.isOnBattery ? "Baterai" : "AC"})`
+              ? `${data.power.batteryPercent}% (${data.power.isOnBattery ? t.details.battery : "AC"})`
               : "AC Power"}
           </p>
           <p className="aegis-text-muted truncate text-[11px]">{data.power.powerPlanName}</p>
@@ -156,7 +156,7 @@ export function ThermalSubTab({
             onClick={onRestartAsAdmin}
             className="shrink-0 rounded-full bg-[#141416] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
           >
-            Aktifkan Sensor Penuh (Admin)
+            {t.details.enableFullSensors}
           </button>
         </div>
       )}
@@ -247,7 +247,7 @@ export function ThermalSubTab({
                       </p>
                       <p className="aegis-text-muted text-[10px]">
                         {sensor.rawCode ? `${sensor.rawCode} · ` : ""}
-                        {sensor.category} · Sumber: {sensor.source}
+                        {sensor.category} · {t.details.sourceLabel} {sensor.source}
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">

@@ -10,7 +10,6 @@ import {
   EyeOff,
   Laptop,
   Loader2,
-  LogIn,
   LogOut,
   Mail,
   RefreshCw,
@@ -23,6 +22,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "../i18n/I18nContext";
 import { AegisLogo } from "./AegisLogo";
+import { GoogleLogoIcon } from "./GoogleLogoIcon";
 import { OtpCodeInput } from "./OtpCodeInput";
 import { aegisBridge } from "../services/aegisBridge";
 import { agentBridge } from "../services/agentBridge";
@@ -633,7 +633,7 @@ export function AccountView({
                   {busy ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <LogIn className="h-3.5 w-3.5" />
+                    <GoogleLogoIcon size={18} />
                   )}
                   {t.account.continueGoogle}
                 </button>

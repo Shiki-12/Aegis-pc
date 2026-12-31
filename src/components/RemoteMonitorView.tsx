@@ -174,10 +174,10 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
   const tunnelBadge = (() => {
     if (!status.running) return { label: "Standby", cls: "aegis-subtle-surface aegis-text-muted" };
     if (status.tunnelState === "CONNECTED") {
-      return { label: "Tunnel Aktif", cls: "bg-emerald-500/15 text-emerald-600 border border-emerald-500/25" };
+      return { label: t.remote.tunnelActive, cls: "bg-emerald-500/15 text-emerald-600 border border-emerald-500/25" };
     }
     if (status.tunnelState === "STARTING") {
-      return { label: "Menghubungkan...", cls: "bg-amber-500/15 text-amber-600 border border-amber-500/30" };
+      return { label: t.remote.tunnelConnecting, cls: "bg-amber-500/15 text-amber-600 border border-amber-500/30" };
     }
     if (status.tunnelState === "UNAVAILABLE") {
       return { label: "cloudflared N/A", cls: "bg-amber-500/15 text-amber-600 border border-amber-500/30" };
@@ -277,7 +277,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                       </span>
                     </div>
                     <p className="aegis-text-muted mt-0.5 text-xs">
-                      Akses aman dari luar rumah lewat Cloudflare Quick Tunnel (gratis, tanpa akun).
+                      {t.remote.tunnelHint}
                     </p>
                   </div>
                 </div>
@@ -322,7 +322,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                       ) : (
                         <Copy className="h-3 w-3" />
                       )}
-                      {copiedKey === "winget-cf" ? "Tersalin" : "Salin"}
+                      {copiedKey === "winget-cf" ? t.remote.copied : t.remote.copy}
                     </button>
                   </div>
                 </div>
@@ -332,7 +332,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                 <div className="aegis-subtle-surface mt-3 flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2 text-xs">
                   <div className="min-w-0">
                     <span className="aegis-text-muted text-[10px] font-semibold uppercase">
-                      Tailscale IPv4 Terdeteksi
+                      {t.remote.tailscaleDetected}
                     </span>
                     <p className="aegis-text-primary truncate font-mono text-[11px]">
                       {status.tailscaleUrl}
@@ -348,7 +348,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                     ) : (
                       <Copy className="h-3 w-3" />
                     )}
-                    Salin
+                    {t.remote.copy}
                   </button>
                 </div>
               )}
@@ -372,7 +372,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                       type="button"
                       disabled={busy}
                       onClick={() => void handleRegeneratePin()}
-                      title="Ganti PIN & Reset Session Token"
+                      title={t.remote.regenPinTitle}
                       className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/20 disabled:opacity-50"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
@@ -389,7 +389,7 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
                 }`}
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
-                {status.remoteControlEnabled ? "Remote Control Aktif" : "Read-Only Mode"}
+                {status.remoteControlEnabled ? t.remote.remoteControlActive : t.remote.readOnlyMode}
               </span>
             </div>
 

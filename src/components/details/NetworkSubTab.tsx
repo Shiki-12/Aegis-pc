@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, Gauge, Globe, Network, Search, ShieldCheck, Sparkles } from "lucide-react";
+import { useI18n } from "../../i18n/I18nContext";
 import type { DiagnosticTriggerContext, NetworkSnapshot } from "../../types/agent";
 import { formatBps, formatBytesTotal } from "./formatters";
 
@@ -14,6 +15,7 @@ export function NetworkSubTab({
   onRestartAsAdmin,
   onAnalyzeWithAI,
 }: NetworkSubTabProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [stateFilter, setStateFilter] = useState<"ALL" | "ESTABLISHED" | "LISTEN">("ALL");
 
@@ -36,7 +38,7 @@ export function NetworkSubTab({
   if (!data) {
     return (
       <div className="aegis-card flex min-h-[280px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
-        Scanning Windows network adapters and TCP/UDP connections...
+        {t.details.loadingNetwork}
       </div>
     );
   }
@@ -59,14 +61,18 @@ export function NetworkSubTab({
               onClick={() =>
                 onAnalyzeWithAI({
                   sourceTab: "network",
-                  title: "Audit Trafik Jaringan & Stabilitas DNS",
-                  summary: `Download ${formatBps(data.totalDownloadBps)}, Upload ${formatBps(data.totalUploadBps)}, ${data.establishedCount} koneksi ESTABLISHED & ${data.listeningCount} port LISTEN terdeteksi.`,
+                  title: t.details.networkAuditTitle,
+                  summary: t.details.networkAuditSummary
+                    .replace("{down}", formatBps(data.totalDownloadBps))
+                    .replace("{up}", formatBps(data.totalUploadBps))
+                    .replace("{established}", String(data.establishedCount))
+                    .replace("{listen}", String(data.listeningCount)),
                 })
               }
               className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-[#141416] transition hover:bg-zinc-200"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              Analisis AI
+              {t.details.analyzeAiShort}
             </button>
           </div>
 
@@ -146,18 +152,22 @@ export function NetworkSubTab({
           <div className="flex items-center gap-2">
             <Gauge className="aegis-text-primary h-4 w-4" />
             <h3 className="aegis-text-primary text-sm font-semibold">
-              Penyedot Internet Terkenceng (Per Aplikasi)
+              {t.details.topBandwidth}
             </h3>
           </div>
           <span className="aegis-subtle-surface aegis-text-secondary inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-semibold">
             {data.measurementMode === "EXACT_ESTATS" ? (
               <>
                 <ShieldCheck className="h-3 w-3 text-emerald-500" />
-                Presisi Tinggi (TCP EStats
-                {data.estatsTrackedConnections ? ` · ${data.estatsTrackedConnections} kon.` : ""})
+                {t.details.estatsPrecise.replace(
+                  "{extra}",
+                  data.estatsTrackedConnections
+                    ? ` · ${data.estatsTrackedConnections} ${t.details.connShort}`
+                    : "",
+                )}
               </>
             ) : (
-              "Estimasi Standard Mode"
+              t.details.estatsStandard
             )}
           </span>
         </div>
@@ -200,7 +210,7 @@ export function NetworkSubTab({
                       </span>
                       {app.processCount > 1 && (
                         <span className="aegis-text-muted text-[10px] tabular-nums">
-                          {app.processCount} proses
+                          {t.details.processCount.replace("{count}", String(app.processCount))}
                         </span>
                       )}
                     </div>
@@ -232,7 +242,9 @@ export function NetworkSubTab({
                   <div className="aegis-text-muted flex items-center justify-between text-[10px]">
                     <span>{app.plainStatus}</span>
                     <span className="tabular-nums">
-                      {app.sharePercent.toFixed(0)}% porsi • {app.activeConnections} koneksi aktif
+                      {t.details.shareActive
+                        .replace("{share}", app.sharePercent.toFixed(0))
+                        .replace("{count}", String(app.activeConnections))}
                     </span>
                   </div>
                 </div>
@@ -248,7 +260,7 @@ export function NetworkSubTab({
           <div className="flex items-center gap-2">
             <Globe className="aegis-text-primary h-4 w-4" />
             <h3 className="aegis-text-primary text-sm font-semibold">
-              Koneksi Aktif per Proses ({filteredConnections.length})
+              {t.details.activeConnections.replace("{count}", String(filteredConnections.length))}
             </h3>
           </div>
 

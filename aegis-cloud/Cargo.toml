@@ -1,6 +1,6 @@
 [package]
 name = "aegis-cloud"
-version = "1.0.0"
+version = "1.0.1"
 description = "Lightweight Managed AI Gateway, Google OAuth2 Broker & Cloud Sync backend for AegisPC"
 edition = "2021"
 

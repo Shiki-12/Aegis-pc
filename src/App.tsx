@@ -559,7 +559,7 @@ function App() {
   };
 
   const effectiveRollbackHistory =
-    snapshot.isTauriRuntime && !snapshot.simulationMode && dbRollbackSessions.length > 0
+    snapshot.isTauriRuntime && !snapshot.simulationMode
       ? dbRollbackSessions
       : snapshot.rollbackHistory;
 

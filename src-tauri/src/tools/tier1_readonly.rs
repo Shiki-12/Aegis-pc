@@ -780,7 +780,7 @@ if ($ev) {
     let event_id = val.get("Id")?.as_u64().unwrap_or(1000) as u32;
     let msg = sanitize_user_path(val.get("Message").and_then(|v| v.as_str()).unwrap_or(""));
     let app = extract_field_value(&msg, &["faulting application name", "nama aplikasi yang salah"])
-        .unwrap_or_else(|| "Aplikasi Windows".to_string());
+        .unwrap_or_else(|| tr("Windows Application", "Aplikasi Windows").to_string());
     Some((record_id, event_id, app))
 }
 
