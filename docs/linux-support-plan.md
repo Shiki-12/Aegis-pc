@@ -215,9 +215,9 @@ Done:
 
 **Verification:**
 - `cargo check --lib --bins --tests`: passed (28 pre-existing warnings, 0 errors)
-- `cargo build --bin aegispc-helper`: passed
+- `cargo build --bin aegispc-helper --features linux-helper`: passed
 - `cargo test --lib`: 97 passed, 0 failed
-- `cargo test --bin aegispc-helper`: 1 passed, 0 failed
+- `cargo test --bin aegispc-helper --features linux-helper`: 1 passed, 0 failed
 - `node scripts/verify-i18n.mjs`: EN=1076, ID=1076, 0 leaks
 - `npx tsc --noEmit && npm run build`: passed
 - `git diff --check`: clean
@@ -233,6 +233,7 @@ Done so far:
 - Linux updater & uninstall flow (`src-tauri/src/updater.rs`): detects installed builds (`APPIMAGE`, `/usr/`, `/opt/`), selects Linux release assets (`.rpm`/`.deb`/`.appimage`, ignoring `.sig` and `.exe`), skips Windows elevated GUI relaunch on Linux, and returns localized package-manager / AppImage uninstall instructions from `launch_uninstaller()`.
 - `fwupdmgr` LVFS firmware parsing polish (`src-tauri/src/tools/tier1_readonly.rs`): extracted `parse_fwupdmgr_updates_json()`, skips devices without pending releases, handles exit code `2` (no updates available), and provides `'fwupdmgr update'` / software-center guidance.
 - Linux bundle configuration (`src-tauri/tauri.linux.conf.json`): configured `deb`, `rpm`, and `appimage` targets bundling `/usr/libexec/aegispc-helper`, polkit policy, D-Bus activation/config files, AppStream metainfo (`packaging/linux/com.aegispc.app.metainfo.xml`), and desktop entry (`packaging/linux/aegis-pc.desktop`).
+- Gated `aegispc-helper` behind opt-in Cargo feature `linux-helper` (`required-features`) so Tauri does not auto-install a duplicate copy at `/usr/bin/aegispc-helper`; only the packaged `/usr/libexec/aegispc-helper` is shipped. Built and inspected an unsigned `AegisPC-1.0.0-1.x86_64.rpm` with the expected payload (`/usr/bin/aegis-pc`, `/usr/libexec/aegispc-helper`, desktop entry, AppStream metainfo, polkit policy, D-Bus activation/config, icons).
 - Helper install/removal scripts (`packaging/linux/install-helper.sh`, `packaging/linux/uninstall-helper.sh`) and updated `packaging/linux/README.md`.
 - GitHub Actions Linux CI workflow (`.github/workflows/linux.yml`): builds and tests Rust lib + helper, checks frontend/i18n/TypeScript, and validates XML/AppStream/desktop/shell packaging metadata.
 

@@ -17,7 +17,7 @@
       operations use the narrow polkit-gated com.aegispc.Helper1 D-Bus helper.
     </p>
   </description>
-  <launchable type="desktop-id">aegis-pc.desktop</launchable>
+  <launchable type="desktop-id">AegisPC.desktop</launchable>
   <url type="homepage">https://github.com/Shiki-12/Aegis-pc</url>
   <developer id="com.aegispc">
     <name>AegisPC Team</name>

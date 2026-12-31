@@ -53,11 +53,11 @@ jobs:
 
       - name: Run privileged helper tests
         working-directory: src-tauri
-        run: cargo test --bin aegispc-helper
+        run: cargo test --bin aegispc-helper --features linux-helper
 
       - name: Build release privileged helper
         working-directory: src-tauri
-        run: cargo build --release --bin aegispc-helper
+        run: cargo build --release --bin aegispc-helper --features linux-helper
 
       - name: Validate Linux packaging metadata
         run: |

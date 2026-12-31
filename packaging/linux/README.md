@@ -32,7 +32,7 @@ privileged helper first so `/usr/libexec/aegispc-helper` is included in the bund
 
 ```bash
 cd src-tauri
-cargo build --release --bin aegispc-helper
+cargo build --release --bin aegispc-helper --features linux-helper
 cd ..
 npm run tauri build -- --config src-tauri/tauri.linux.conf.json
 ```
@@ -41,7 +41,7 @@ For local development installation without building a `.deb`/`.rpm`:
 
 ```bash
 cd src-tauri
-cargo build --release --bin aegispc-helper
+cargo build --release --bin aegispc-helper --features linux-helper
 cd ..
 sudo ./packaging/linux/install-helper.sh
 ```

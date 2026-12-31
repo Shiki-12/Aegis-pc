@@ -12,7 +12,7 @@ HELPER_BIN="${1:-${REPO_ROOT}/src-tauri/target/release/aegispc-helper}"
 
 if [[ ! -x "${HELPER_BIN}" ]]; then
   echo "Helper binary not found or not executable: ${HELPER_BIN}" >&2
-  echo "Build it first with: (cd src-tauri && cargo build --release --bin aegispc-helper)" >&2
+  echo "Build it first with: (cd src-tauri && cargo build --release --bin aegispc-helper --features linux-helper)" >&2
   exit 1
 fi
 
