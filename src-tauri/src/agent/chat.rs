@@ -39,7 +39,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
 pub const EVENT_CHAT_EVENT: &str = "aegis://chat-event";
@@ -103,11 +103,37 @@ pub struct ChatEventPayload {
     pub message: Option<ChatMessageDto>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRunStatus {
+    pub session_id: String,
+    pub is_running: bool,
+    pub phase: String,
+    pub status_text: Option<String>,
+    pub active_tool_name: Option<String>,
+    pub live_trace_steps: Vec<ChatToolCallRecord>,
+    pub pending_approval: Option<ChatActionPlanCard>,
+    pub pending_approval_plan_id: Option<String>,
+    pub last_error: Option<String>,
+}
+
 #[derive(Clone, Default)]
 pub struct ChatRuntimeState {
     cancel_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    run_status: Arc<Mutex<HashMap<String, SessionRunStatus>>>,
     token_store: Arc<Mutex<ApprovalTokenStore>>,
     claimed_plans: Arc<Mutex<HashSet<String>>>,
+}
+
+struct SessionRunGuard {
+    runtime: ChatRuntimeState,
+    session_id: String,
+}
+
+impl Drop for SessionRunGuard {
+    fn drop(&mut self) {
+        self.runtime.finish_session_run(&self.session_id);
+    }
 }
 
 impl ChatRuntimeState {
@@ -125,6 +151,8 @@ impl ChatRuntimeState {
             .to_string());
         }
         map.insert(session_id.to_string(), Arc::clone(&flag));
+        drop(map);
+        self.begin_run_status(session_id);
         Ok(flag)
     }
 
@@ -140,6 +168,148 @@ impl ChatRuntimeState {
         if let Ok(mut map) = self.cancel_flags.lock() {
             map.remove(session_id);
         }
+        if let Ok(mut runs) = self.run_status.lock() {
+            if let Some(status) = runs.get_mut(session_id) {
+                status.is_running = false;
+                status.active_tool_name = None;
+                if status.pending_approval.is_some() {
+                    status.phase = "awaiting_approval".to_string();
+                } else if status.last_error.is_some() {
+                    status.phase = "error".to_string();
+                } else if status.phase != "error" {
+                    status.phase = "idle".to_string();
+                }
+            }
+        }
+    }
+
+    fn begin_run_status(&self, session_id: &str) {
+        if let Ok(mut runs) = self.run_status.lock() {
+            runs.insert(
+                session_id.to_string(),
+                SessionRunStatus {
+                    session_id: session_id.to_string(),
+                    is_running: true,
+                    phase: "thinking".to_string(),
+                    status_text: None,
+                    active_tool_name: None,
+                    live_trace_steps: Vec::new(),
+                    pending_approval: None,
+                    pending_approval_plan_id: None,
+                    last_error: None,
+                },
+            );
+        }
+    }
+
+    fn note_chat_event(&self, payload: &ChatEventPayload) {
+        let Ok(mut runs) = self.run_status.lock() else {
+            return;
+        };
+        let status = runs.entry(payload.session_id.clone()).or_insert_with(|| SessionRunStatus {
+            session_id: payload.session_id.clone(),
+            is_running: false,
+            phase: "idle".to_string(),
+            status_text: None,
+            active_tool_name: None,
+            live_trace_steps: Vec::new(),
+            pending_approval: None,
+            pending_approval_plan_id: None,
+            last_error: None,
+        });
+        match payload.kind.as_str() {
+            "thinking" => {
+                status.is_running = true;
+                status.phase = "thinking".to_string();
+                status.status_text = payload.detail.clone();
+                status.active_tool_name = None;
+                status.last_error = None;
+            }
+            "tool_start" => {
+                status.is_running = true;
+                status.phase = "executing_tool".to_string();
+                status.active_tool_name = payload.tool_name.clone();
+                status.status_text = payload.tool_name.clone();
+            }
+            "tool_done" => {
+                status.is_running = true;
+                status.phase = "thinking".to_string();
+                status.active_tool_name = None;
+                if let Some(tool_name) = payload.tool_name.clone() {
+                    status.live_trace_steps.push(ChatToolCallRecord {
+                        id: format!("{}-{}", tool_name, status.live_trace_steps.len()),
+                        tool_name: tool_name.clone(),
+                        tier: if tool_name == "propose_action_plan" {
+                            "HITL_PLAN".to_string()
+                        } else {
+                            "TIER_1".to_string()
+                        },
+                        args_json: payload.args_json.clone().unwrap_or_else(|| "{}".to_string()),
+                        output_summary: payload.output_summary.clone().unwrap_or_default(),
+                        duration_ms: payload.duration_ms.unwrap_or(0),
+                        success: payload.success.unwrap_or(true),
+                    });
+                }
+            }
+            "plan_proposed" => {
+                if let Some(plan) = payload.plan.clone() {
+                    status.pending_approval_plan_id = Some(plan.plan.id.clone());
+                    status.pending_approval = Some(strip_plan_token(plan));
+                    status.phase = "awaiting_approval".to_string();
+                }
+            }
+            "error" => {
+                status.is_running = false;
+                status.phase = "error".to_string();
+                status.active_tool_name = None;
+                status.last_error = payload.detail.clone();
+                status.status_text = payload.detail.clone();
+            }
+            "assistant_message" => {
+                status.is_running = false;
+                status.active_tool_name = None;
+                status.status_text = None;
+                let plan = payload
+                    .plan
+                    .clone()
+                    .or_else(|| payload.message.as_ref().and_then(|msg| msg.action_plan.clone()));
+                if let Some(plan) = plan {
+                    if plan.status == "AWAITING_HUMAN_APPROVAL" {
+                        status.pending_approval_plan_id = Some(plan.plan.id.clone());
+                        status.pending_approval = Some(strip_plan_token(plan));
+                        status.phase = "awaiting_approval".to_string();
+                    } else {
+                        status.pending_approval = None;
+                        status.pending_approval_plan_id = None;
+                        status.phase = "idle".to_string();
+                    }
+                } else if status.pending_approval.is_some() {
+                    status.phase = "awaiting_approval".to_string();
+                } else {
+                    status.phase = "idle".to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn session_run_status(&self, session_id: &str) -> Option<SessionRunStatus> {
+        let runs = self.run_status.lock().ok()?;
+        runs.get(session_id).cloned().map(sanitize_run_status)
+    }
+
+    fn active_agent_runs(&self) -> Vec<SessionRunStatus> {
+        let Ok(runs) = self.run_status.lock() else {
+            return Vec::new();
+        };
+        let mut active: Vec<SessionRunStatus> = runs
+            .values()
+            .filter(|status| status.is_running || status.pending_approval.is_some())
+            .cloned()
+            .map(sanitize_run_status)
+            .collect();
+        active.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+        active
     }
 
     fn try_claim_plan(&self, plan_id: &str) -> Result<(), String> {
@@ -183,7 +353,22 @@ fn row_to_dto(row: ChatMessageRow) -> ChatMessageDto {
     }
 }
 
+fn strip_plan_token(mut plan: ChatActionPlanCard) -> ChatActionPlanCard {
+    plan.plan.approval_token = None;
+    plan
+}
+
+fn sanitize_run_status(mut status: SessionRunStatus) -> SessionRunStatus {
+    if let Some(plan) = status.pending_approval.take() {
+        status.pending_approval = Some(strip_plan_token(plan));
+    }
+    status
+}
+
 fn emit_chat(app: &AppHandle, payload: ChatEventPayload) {
+    if let Some(runtime) = app.try_state::<ChatRuntimeState>() {
+        runtime.note_chat_event(&payload);
+    }
     let _ = app.emit(EVENT_CHAT_EVENT, payload);
 }
 
@@ -538,6 +723,10 @@ pub async fn send_chat_message(
     }
 
     let cancel_flag = chat_runtime.try_begin_session_run(&session_id)?;
+    let _run_guard = SessionRunGuard {
+        runtime: chat_runtime.inner().clone(),
+        session_id: session_id.clone(),
+    };
     let db_cloned = db.inner().clone();
 
     let db_attachments: Vec<ChatAttachmentMeta> = live_attachments
@@ -562,7 +751,6 @@ pub async fn send_chat_message(
     let existing_rows = match existing_rows {
         Ok(rows) => rows,
         Err(err) => {
-            chat_runtime.finish_session_run(&session_id);
             return Err(err);
         }
     };
@@ -602,7 +790,6 @@ pub async fn send_chat_message(
         .map_err(|e| format!("Save user message error: {e}"))
         .and_then(|inner| inner);
         if let Err(err) = insert_res {
-            chat_runtime.finish_session_run(&session_id);
             return Err(err);
         }
         existing_rows
@@ -626,7 +813,6 @@ pub async fn send_chat_message(
 
     let (cfg, source) = resolve_ai_config();
     if source == "unconfigured" {
-        chat_runtime.finish_session_run(&session_id);
         let reply_text = tr(
             "Aegis AI is currently offline / unconfigured. Configure the Aegis Cloud URL, or add a Custom Provider in **Settings -> AI Engine**.",
             "Aegis AI sedang offline / belum dikonfigurasi. Atur URL Aegis Cloud, atau tambahkan Custom Provider di **Pengaturan -> AI Engine**.",
@@ -778,7 +964,6 @@ pub async fn send_chat_message(
                         Ok(retry_v) => retry_v,
                         Err(retry_err) => {
                             let friendly = format_friendly_ai_error(None, &retry_err);
-                            chat_runtime.finish_session_run(&session_id);
                             emit_chat(
                                 &app,
                                 ChatEventPayload {
@@ -799,7 +984,6 @@ pub async fn send_chat_message(
                     }
                 } else {
                     let friendly = format_friendly_ai_error(None, &err);
-                    chat_runtime.finish_session_run(&session_id);
                     emit_chat(
                         &app,
                         ChatEventPayload {
@@ -827,7 +1011,6 @@ pub async fn send_chat_message(
         let parsed = match parse_llm_turn(&resp) {
             Ok(p) => p,
             Err(err) => {
-                chat_runtime.finish_session_run(&session_id);
                 return Err(err);
             }
         };
@@ -1059,7 +1242,6 @@ pub async fn send_chat_message(
     }
 
     let was_canceled = cancel_flag.load(Ordering::SeqCst);
-    chat_runtime.finish_session_run(&session_id);
 
     if final_text.is_empty() {
         if was_canceled {
@@ -1123,6 +1305,19 @@ pub async fn send_chat_message(
     );
 
     Ok(dto)
+}
+
+#[tauri::command]
+pub fn get_active_agent_runs(chat_runtime: State<'_, ChatRuntimeState>) -> Vec<SessionRunStatus> {
+    chat_runtime.active_agent_runs()
+}
+
+#[tauri::command]
+pub fn get_session_run_status(
+    chat_runtime: State<'_, ChatRuntimeState>,
+    session_id: String,
+) -> Option<SessionRunStatus> {
+    chat_runtime.session_run_status(&session_id)
 }
 
 #[tauri::command]
@@ -1561,6 +1756,72 @@ mod tests {
         runtime.finish_session_run("sess-1");
         assert!(runtime.try_begin_session_run("sess-1").is_ok());
         first.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[test]
+    fn run_status_survives_until_lock_release_and_hides_approval_token() {
+        let runtime = super::ChatRuntimeState::default();
+        let _flag = runtime.try_begin_session_run("sess-live").expect("run starts");
+        let started = runtime.session_run_status("sess-live").expect("status");
+        assert!(started.is_running);
+        assert_eq!(started.phase, "thinking");
+
+        runtime.note_chat_event(&super::ChatEventPayload {
+            session_id: "sess-live".to_string(),
+            kind: "tool_start".to_string(),
+            detail: None,
+            tool_name: Some("get_disk_health".to_string()),
+            args_json: Some("{}".to_string()),
+            output_summary: None,
+            duration_ms: None,
+            success: None,
+            plan: None,
+            message: None,
+        });
+        let executing = runtime.session_run_status("sess-live").expect("tool status");
+        assert_eq!(executing.phase, "executing_tool");
+        assert_eq!(executing.active_tool_name.as_deref(), Some("get_disk_health"));
+
+        let mut plan = super::ChatActionPlanCard {
+            status: "AWAITING_HUMAN_APPROVAL".to_string(),
+            plan: crate::agent::ActionPlanDto {
+                id: "plan-live".to_string(),
+                scenario_id: None,
+                created_at: "now".to_string(),
+                trigger_title: "Disk".to_string(),
+                plain_summary: "Check".to_string(),
+                root_cause: "Health".to_string(),
+                total_estimated_savings: "0".to_string(),
+                auto_snapshot_ready: false,
+                approval_token: Some("secret-token".to_string()),
+                items: Vec::new(),
+                before_after: None,
+            },
+        };
+        runtime.note_chat_event(&super::ChatEventPayload {
+            session_id: "sess-live".to_string(),
+            kind: "plan_proposed".to_string(),
+            detail: None,
+            tool_name: None,
+            args_json: None,
+            output_summary: None,
+            duration_ms: None,
+            success: Some(true),
+            plan: Some(plan.clone()),
+            message: None,
+        });
+        runtime.finish_session_run("sess-live");
+        let finished = runtime.session_run_status("sess-live").expect("finished");
+        assert!(!finished.is_running);
+        assert_eq!(finished.phase, "awaiting_approval");
+        assert_eq!(
+            finished.pending_approval.as_ref().and_then(|card| card.plan.approval_token.as_deref()),
+            None
+        );
+        assert_eq!(finished.pending_approval_plan_id.as_deref(), Some("plan-live"));
+        assert!(runtime.active_agent_runs().iter().any(|run| run.session_id == "sess-live"));
+        assert!(runtime.try_begin_session_run("sess-live").is_ok());
+        plan.plan.approval_token = None;
     }
 
     #[test]

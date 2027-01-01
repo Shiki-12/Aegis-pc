@@ -16,6 +16,7 @@ import type {
   ChatEventPayload,
   ChatMessage,
   ChatSession,
+  SessionRunStatus,
   ExtractedDocumentDto,
   HardwareProfile,
   TraceEvent,
@@ -315,6 +316,16 @@ export const agentBridge = {
   async cancelChatGeneration(sessionId: string): Promise<void> {
     if (!isTauri()) return;
     await invoke("cancel_chat_generation", { sessionId });
+  },
+
+  async getActiveAgentRuns(): Promise<SessionRunStatus[]> {
+    if (!isTauri()) return [];
+    return await invoke<SessionRunStatus[]>("get_active_agent_runs");
+  },
+
+  async getSessionRunStatus(sessionId: string): Promise<SessionRunStatus | null> {
+    if (!isTauri()) return null;
+    return await invoke<SessionRunStatus | null>("get_session_run_status", { sessionId });
   },
 
   async approveChatActionPlan(

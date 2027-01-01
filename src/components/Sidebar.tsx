@@ -83,6 +83,7 @@ interface SidebarProps {
   onImportProfileFile: () => void;
   onSignOut: () => void;
   tourHighlight?: "overview" | "details" | "chat" | "plan" | "account" | null;
+  chatRunIndicator?: "running" | "unread" | "approval" | null;
 }
 
 export function Sidebar({
@@ -108,6 +109,7 @@ export function Sidebar({
   onImportProfileFile,
   onSignOut,
   tourHighlight = null,
+  chatRunIndicator = null,
 }: SidebarProps) {
   const { t } = useI18n();
   const [manualCollapsed, setManualCollapsed] = useState<boolean | null>(null);
@@ -164,6 +166,14 @@ export function Sidebar({
 
   const isCompact = manualCollapsed ?? narrowViewport;
   const awaitingApproval = agentState === "AWAITING_HUMAN_APPROVAL";
+  const chatIndicatorLabel =
+    chatRunIndicator === "approval"
+      ? t.nav.chatNeedsApproval
+      : chatRunIndicator === "unread"
+        ? t.nav.chatUnread
+        : chatRunIndicator === "running"
+          ? t.nav.chatRunning
+          : null;
   const aiActive =
     activeView === "chat" ||
     activeView === "plan" ||
@@ -440,8 +450,13 @@ export function Sidebar({
               }`}
             >
               <Sparkles className="h-4 w-4" />
-              {awaitingApproval && (
-                <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-amber-400" />
+              {(awaitingApproval || chatRunIndicator) && (
+                <span
+                  title={chatIndicatorLabel ?? undefined}
+                  className={`absolute right-2 top-2 h-2 w-2 rounded-full ${
+                    chatRunIndicator === "running" ? "animate-pulse bg-sky-400" : "bg-amber-400"
+                  }`}
+                />
               )}
             </button>
           ) : (
@@ -481,7 +496,20 @@ export function Sidebar({
                       }`}
                     >
                       <MessageSquare className="h-3.5 w-3.5" />
-                      {t.nav.chat}
+                      <span className="min-w-0 flex-1 truncate">{t.nav.chat}</span>
+                      {chatRunIndicator && (
+                        <span
+                          title={chatIndicatorLabel ?? undefined}
+                          aria-label={chatIndicatorLabel ?? undefined}
+                          className={
+                            chatRunIndicator === "running"
+                              ? "h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-sky-400"
+                              : "inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-amber-400 px-1 text-[9px] font-bold text-zinc-950"
+                          }
+                        >
+                          {chatRunIndicator === "running" ? null : "1"}
+                        </span>
+                      )}
                     </button>
 
                     <button

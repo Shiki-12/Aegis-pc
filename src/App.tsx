@@ -9,6 +9,7 @@ import { HealthDashboard } from "./components/HealthDashboard";
 import { OnboardingConsentModal } from "./components/OnboardingConsentModal";
 import { OnboardingTour, type TourHighlightId } from "./components/OnboardingTour";
 import { Sidebar } from "./components/Sidebar";
+import { AgentRunProvider, useAgentRun } from "./context/AgentRunContext";
 import { TitleBar } from "./components/TitleBar";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { UpdateModal } from "./components/UpdateModal";
@@ -149,8 +150,17 @@ const INITIAL_FLEET_STATUS: FleetStatusSnapshot = {
 };
 
 function App() {
+  return (
+    <AgentRunProvider>
+      <AppShell />
+    </AgentRunProvider>
+  );
+}
+
+function AppShell() {
   const [snapshot, setSnapshot] = useState<AegisStoreSnapshot>(() => aegisBridge.getSnapshot());
   const [activeView, setActiveView] = useState<ActiveView>("health");
+  const { setChatTabActive, sidebarIndicator } = useAgentRun();
   const [detailsSubTab, setDetailsSubTab] = useState<DetailsSubTab>("performance");
   const [maintenanceSubTab, setMaintenanceSubTab] = useState<MaintenanceSubTab>("cleaner");
   const [dbRollbackSessions, setDbRollbackSessions] = useState<RollbackSession[]>([]);
@@ -969,6 +979,10 @@ function App() {
   );
   const shellRadiusClass = isWin11 && !isMaximized ? "rounded-[16px]" : "rounded-none";
 
+  useEffect(() => {
+    setChatTabActive(activeView === "chat");
+  }, [activeView, setChatTabActive]);
+
   return (
     <div
       className={`aegis-shell flex h-screen w-screen flex-col overflow-hidden transition-colors duration-200 ${shellRadiusClass} ${
@@ -1047,6 +1061,7 @@ function App() {
           onImportProfileFile={() => importFileRef.current?.click()}
           onSignOut={handleSignOut}
           tourHighlight={tourOpen ? tourHighlightForView(activeView) : null}
+          chatRunIndicator={sidebarIndicator}
         />
 
         <main className="aegis-scroll min-w-0 flex-1 overflow-y-auto px-1 pt-1 md:px-2">

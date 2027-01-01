@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
@@ -13,15 +13,11 @@ import {
   Zap,
 } from "lucide-react";
 import { useI18n } from "../../i18n/I18nContext";
+import { useAgentRun } from "../../context/AgentRunContext";
 import { AegisLogo } from "../AegisLogo";
 import { agentBridge } from "../../services/agentBridge";
 import type {
-  ChatActionPlanCard,
   ChatAttachmentInput,
-  ChatEventPayload,
-  ChatMessage,
-  ChatSession,
-  ChatToolCallRecord,
   CloudQuotaInfo,
   HardwareProfile,
 } from "../../types/agent";
@@ -30,7 +26,6 @@ import {
   MAX_ATTACHMENTS,
   MAX_TOTAL_MEDIA_BYTES,
   prepareChatAttachment,
-  toAttachmentMeta,
 } from "../../utils/chatAttachments";
 import { ChatComposer } from "./ChatComposer";
 import { ChatHistoryPopover } from "./ChatHistoryPopover";
@@ -62,18 +57,32 @@ export function AgentChatView({
   onQuotaRefresh,
 }: AgentChatViewProps) {
   const { t } = useI18n();
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const {
+    sessions,
+    activeSessionId,
+    messagesBySession,
+    runsBySession,
+    busyPlanId,
+    quotaHit,
+    quotaRevision,
+    setActiveSessionId,
+    createSession,
+    renameSession,
+    deleteSession,
+    sendMessage,
+    retrySession,
+    cancelSession,
+    approvePlan,
+    rejectPlan,
+    clearSessionError,
+    markSessionSeen,
+  } = useAgentRun();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
-  const [busyPlanId, setBusyPlanId] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [hwProfile, setHwProfile] = useState<HardwareProfile | null>(null);
   const [aiModeLabel, setAiModeLabel] = useState<string>(t.chat.modeCloud);
   const [aiSource, setAiSource] = useState<string>("aegis_cloud");
-  const [quotaHit, setQuotaHit] = useState<boolean>(false);
 
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachmentInput[]>([]);
   const [processingFiles, setProcessingFiles] = useState(false);
@@ -86,46 +95,26 @@ export function AgentChatView({
     fleet: false,
   });
 
-  // Live streaming indicators for the in-flight assistant turn
-  const [thinkingDetail, setThinkingDetail] = useState<string | null>(null);
-  const [liveToolName, setLiveToolName] = useState<string | null>(null);
-  const [liveToolRecords, setLiveToolRecords] = useState<ChatToolCallRecord[]>([]);
-  const [liveProposedPlan, setLiveProposedPlan] = useState<ChatActionPlanCard | null>(null);
-
   const historyRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
-  const isSendingRef = useRef(false);
-  const lastSendRef = useRef<{
-    text: string;
-    attachments: ChatAttachmentInput[];
-    attachFlags?: string;
-  } | null>(null);
-
-  const loadSessions = useCallback(async () => {
-    try {
-      const list = await agentBridge.listChatSessions();
-      setSessions(list);
-      return list;
-    } catch {
-      return [];
-    }
-  }, []);
-
-  const loadMessages = useCallback(async (sessionId: string) => {
-    try {
-      const msgs = await agentBridge.getChatMessages(sessionId);
-      setMessages(msgs);
-    } catch {
-      setMessages([]);
-    }
-  }, []);
+  const sessionRun = activeSessionId ? runsBySession[activeSessionId] : undefined;
+  const messages = activeSessionId ? messagesBySession[activeSessionId] ?? [] : [];
+  const sending = Boolean(sessionRun?.isRunning);
+  const thinkingDetail = sessionRun?.statusText ?? null;
+  const liveToolName = sessionRun?.liveToolName ?? null;
+  const liveToolRecords = sessionRun?.liveTraceSteps ?? [];
+  const liveProposedPlan = sending ? sessionRun?.pendingApproval ?? null : null;
+  const errorMsg = localError ?? sessionRun?.lastError ?? null;
 
   useEffect(() => {
-    void loadSessions().then((list) => {
-      if (list.length > 0) {
-        setActiveSessionId((prev) => prev ?? list[0].id);
-      }
-    });
+    if (activeSessionId) markSessionSeen(activeSessionId);
+  }, [activeSessionId, markSessionSeen, messages.length, sending]);
+
+  useEffect(() => {
+    if (quotaRevision > 0) onQuotaRefresh();
+  }, [quotaRevision, onQuotaRefresh]);
+
+  useEffect(() => {
     void agentBridge
       .getHardwareProfile()
       .then(setHwProfile)
@@ -141,15 +130,7 @@ export function AgentChatView({
         else setAiModeLabel(t.chat.modeOffline);
       })
       .catch(() => {});
-  }, [loadSessions, t.chat.modeCloud, t.chat.modeCustom, t.chat.modeEnv, t.chat.modeOffline]);
-
-  useEffect(() => {
-    if (activeSessionId) {
-      void loadMessages(activeSessionId);
-    } else {
-      setMessages([]);
-    }
-  }, [activeSessionId, loadMessages]);
+  }, [t.chat.modeCloud, t.chat.modeCustom, t.chat.modeEnv, t.chat.modeOffline]);
 
   useEffect(() => {
     if (initialDraftPrompt && initialDraftPrompt.trim()) {
@@ -162,6 +143,8 @@ export function AgentChatView({
     scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, sending, liveToolRecords.length, liveProposedPlan]);
 
+  // Chat events and the in-flight send live in AgentRunProvider, above tab switches.
+
   useEffect(() => {
     if (!historyOpen) return;
     const onOutside = (e: MouseEvent) => {
@@ -172,52 +155,6 @@ export function AgentChatView({
     window.addEventListener("mousedown", onOutside);
     return () => window.removeEventListener("mousedown", onOutside);
   }, [historyOpen]);
-
-  // Listen for real-time Rust agentic chat events
-  useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    void agentBridge
-      .listenChatEvent((ev: ChatEventPayload) => {
-        if (activeSessionId && ev.sessionId !== activeSessionId) return;
-        if (ev.kind === "thinking") {
-          setThinkingDetail(ev.detail || t.chat.thinkingDefault);
-        } else if (ev.kind === "tool_start") {
-          setThinkingDetail(null);
-          setLiveToolName(ev.toolName || null);
-        } else if (ev.kind === "tool_done") {
-          setLiveToolName(null);
-          if (ev.toolName) {
-            setLiveToolRecords((prev) => [
-              ...prev,
-              {
-                id: `${Date.now()}-${prev.length}`,
-                toolName: ev.toolName!,
-                tier: ev.toolName === "propose_action_plan" ? "HITL_PLAN" : "TIER_1",
-                argsJson: ev.argsJson || "{}",
-                outputSummary: ev.outputSummary || "",
-                durationMs: ev.durationMs || 0,
-                success: ev.success ?? true,
-              },
-            ]);
-          }
-        } else if (ev.kind === "plan_proposed" && ev.plan) {
-          setLiveProposedPlan(ev.plan);
-        } else if (ev.kind === "error") {
-          const detail = ev.detail || "AI error";
-          setErrorMsg(
-            detail.includes("{") && detail.includes("}")
-              ? t.chat.errorUnreachable
-              : detail,
-          );
-        }
-      })
-      .then((fn) => {
-        if (fn) unlisten = fn;
-      });
-    return () => {
-      if (unlisten) unlisten();
-    };
-  }, [activeSessionId, t.chat.thinkingDefault]);
 
   const mapAttachmentError = (err: unknown): string => {
     const code = err instanceof Error ? err.message : String(err);
@@ -235,15 +172,15 @@ export function AgentChatView({
 
     const remainingSlots = MAX_ATTACHMENTS - pendingAttachments.length;
     if (remainingSlots <= 0) {
-      setErrorMsg(t.chat.maxFilesError);
+      setLocalError(t.chat.maxFilesError);
       return;
     }
 
     const toProcess = fileList.slice(0, remainingSlots);
     if (fileList.length > remainingSlots) {
-      setErrorMsg(t.chat.maxFilesError);
+      setLocalError(t.chat.maxFilesError);
     } else {
-      setErrorMsg(null);
+      setLocalError(null);
     }
 
     setProcessingFiles(true);
@@ -254,12 +191,12 @@ export function AgentChatView({
           const prepared = await prepareChatAttachment(file);
           const candidate = [...nextItems, prepared];
           if (estimateMediaBytes(candidate) > MAX_TOTAL_MEDIA_BYTES) {
-            setErrorMsg(t.chat.mediaLimitError);
+            setLocalError(t.chat.mediaLimitError);
             continue;
           }
           nextItems.push(prepared);
         } catch (err) {
-          setErrorMsg(mapAttachmentError(err));
+          setLocalError(mapAttachmentError(err));
         }
       }
       setPendingAttachments(nextItems);
@@ -303,169 +240,65 @@ export function AgentChatView({
   };
 
   const handleNewChat = async () => {
-    setErrorMsg(null);
-    setLiveToolRecords([]);
-    setLiveToolName(null);
-    setLiveProposedPlan(null);
+    setLocalError(null);
     setPendingAttachments([]);
     try {
-      const created = await agentBridge.createChatSession(t.chat.newChat);
-      setSessions((prev) => [created, ...prev]);
-      setActiveSessionId(created.id);
-      setMessages([]);
+      await createSession(t.chat.newChat);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setLocalError(err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleRenameSession = async (id: string, title: string) => {
     try {
-      await agentBridge.renameChatSession(id, title);
-      setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s)));
+      await renameSession(id, title);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setLocalError(err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleDeleteSession = async (id: string) => {
     try {
-      await agentBridge.deleteChatSession(id);
-      setSessions((prev) => {
-        const next = prev.filter((s) => s.id !== id);
-        if (activeSessionId === id) {
-          setActiveSessionId(next.length > 0 ? next[0].id : null);
-        }
-        return next;
-      });
+      await deleteSession(id);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setLocalError(err instanceof Error ? err.message : String(err));
     }
-  };
-
-  const friendlyChatError = (raw: string): string => {
-    if (raw.startsWith("GUEST_QUOTA_EXCEEDED:") || raw.startsWith("SESSION_EXPIRED:")) {
-      return raw;
-    }
-    if (raw.includes("HTTP 409") || raw.includes("409 Conflict") || /"error"\s*:/.test(raw) && raw.includes("409")) {
-      return t.chat.errorBusy;
-    }
-    if (raw.includes("HTTP 429") || raw.includes("429")) {
-      return t.chat.errorRateLimited;
-    }
-    if (
-      raw.includes("HTTP 502") ||
-      raw.includes("HTTP 503") ||
-      raw.includes("HTTP 504") ||
-      raw.toLowerCase().includes("timed out") ||
-      raw.toLowerCase().includes("network error")
-    ) {
-      return t.chat.errorUnreachable;
-    }
-    if (raw.includes("{") && raw.includes("}")) {
-      return t.chat.errorUnreachable;
-    }
-    return raw;
   };
 
   const sendMessageText = async (
     rawText: string,
     attachmentsToSend: ChatAttachmentInput[] = pendingAttachments,
-    retryLast = false,
   ) => {
     const trimmed = rawText.trim();
-    if ((!trimmed && attachmentsToSend.length === 0) || processingFiles) return;
-    if (isSendingRef.current || sending) return;
-    isSendingRef.current = true;
-    setErrorMsg(null);
-    setSending(true);
-    setThinkingDetail(t.chat.thinkingDefault);
-    setLiveToolName(null);
-    setLiveToolRecords([]);
-    setLiveProposedPlan(null);
-
-    let targetSessionId = activeSessionId;
-    try {
-      if (!targetSessionId) {
-        const seedTitle = trimmed || attachmentsToSend[0]?.fileName || t.chat.newChat;
-        const created = await agentBridge.createChatSession(seedTitle.slice(0, 48));
-        targetSessionId = created.id;
-        setSessions((prev) => [created, ...prev]);
-        setActiveSessionId(created.id);
-      }
-
-      if (!retryLast) {
-        const tempUserMsg: ChatMessage = {
-          id: `temp-u-${Date.now()}`,
-          sessionId: targetSessionId,
-          role: "user",
-          content: trimmed,
-          toolCalls: [],
-          attachments: attachmentsToSend.map(toAttachmentMeta),
-          createdAt: new Date().toISOString(),
-        };
-        setMessages((prev) => [...prev, tempUserMsg]);
-        setDraft("");
-        setPendingAttachments([]);
-      }
-
-      const attachFlags = [
-        attached.telemetry ? "telemetry" : "",
-        attached.hardware ? "hardware" : "",
-        attached.fleet ? "fleet" : "",
-      ]
-        .filter(Boolean)
-        .join(",");
-
-      lastSendRef.current = {
-        text: trimmed,
-        attachments: attachmentsToSend,
-        attachFlags: attachFlags || undefined,
-      };
-
-      const assistantReply = await agentBridge.sendChatMessage(
-        targetSessionId,
-        trimmed,
-        attachFlags || undefined,
-        attachmentsToSend,
-        retryLast,
-      );
-      setMessages((prev) => [...prev, assistantReply]);
-      setQuotaHit(false);
-      onQuotaRefresh();
-      await loadSessions();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.startsWith("GUEST_QUOTA_EXCEEDED:")) {
-        setQuotaHit(true);
-        setErrorMsg(msg.replace("GUEST_QUOTA_EXCEEDED:", "").trim());
-        onQuotaRefresh();
-      } else {
-        setErrorMsg(
-          msg.startsWith("SESSION_EXPIRED:")
-            ? msg.replace(/^SESSION_EXPIRED:\s*/, "")
-            : friendlyChatError(msg),
-        );
-      }
-    } finally {
-      isSendingRef.current = false;
-      setSending(false);
-      setThinkingDetail(null);
-      setLiveToolName(null);
-      setLiveToolRecords([]);
-      setLiveProposedPlan(null);
-    }
+    if ((!trimmed && attachmentsToSend.length === 0) || processingFiles || sending) return;
+    setLocalError(null);
+    const attachFlags = [
+      attached.telemetry ? "telemetry" : "",
+      attached.hardware ? "hardware" : "",
+      attached.fleet ? "fleet" : "",
+    ]
+      .filter(Boolean)
+      .join(",");
+    setDraft("");
+    setPendingAttachments([]);
+    await sendMessage({
+      sessionId: activeSessionId,
+      text: trimmed,
+      attachments: attachmentsToSend,
+      attachFlags: attachFlags || undefined,
+      newChatTitle: t.chat.newChat,
+    });
   };
 
   const handleRetryLast = () => {
-    const last = lastSendRef.current;
-    if (!last) return;
-    setErrorMsg(null);
-    void sendMessageText(last.text, last.attachments, true);
+    if (!activeSessionId) return;
+    setLocalError(null);
+    void retrySession(activeSessionId);
   };
 
   const handleStop = () => {
     if (activeSessionId) {
-      void agentBridge.cancelChatGeneration(activeSessionId);
+      void cancelSession(activeSessionId);
     }
   };
 
@@ -475,38 +308,13 @@ export function AgentChatView({
     selectedItemIds: string[],
   ) => {
     if (!activeSessionId) return;
-    setBusyPlanId(planId);
-    setErrorMsg(null);
-    try {
-      const updated = await agentBridge.approveChatActionPlan(
-        activeSessionId,
-        messageId,
-        planId,
-        selectedItemIds,
-      );
-      setMessages((prev) => prev.map((m) => (m.id === messageId ? updated : m)));
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyPlanId(null);
-    }
+    setLocalError(null);
+    await approvePlan(activeSessionId, messageId, planId, selectedItemIds);
   };
 
   const handleRejectPlan = async (messageId: string, planId: string) => {
     if (!activeSessionId) return;
-    setBusyPlanId(planId);
-    try {
-      const updated = await agentBridge.rejectChatActionPlan(
-        activeSessionId,
-        messageId,
-        planId,
-      );
-      setMessages((prev) => prev.map((m) => (m.id === messageId ? updated : m)));
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyPlanId(null);
-    }
+    await rejectPlan(activeSessionId, messageId, planId);
   };
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
@@ -670,7 +478,7 @@ export function AgentChatView({
             <div className="flex items-start justify-between gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/12 px-4 py-2.5 text-xs font-medium text-rose-500">
               <p className="min-w-0 flex-1 leading-relaxed">{errorMsg}</p>
               <div className="flex shrink-0 items-center gap-1.5">
-                {!quotaHit && lastSendRef.current && (
+                {!quotaHit && sessionRun?.canRetry && (
                   <button
                     type="button"
                     onClick={handleRetryLast}
@@ -682,7 +490,10 @@ export function AgentChatView({
                 )}
                 <button
                   type="button"
-                  onClick={() => setErrorMsg(null)}
+                  onClick={() => {
+                    setLocalError(null);
+                    if (activeSessionId) clearSessionError(activeSessionId);
+                  }}
                   title={t.chat.dismissError}
                   aria-label={t.chat.dismissError}
                   className="inline-flex h-6 w-6 items-center justify-center rounded-full text-rose-500 transition hover:bg-rose-500/15"

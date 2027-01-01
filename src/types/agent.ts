@@ -841,6 +841,18 @@ export interface ChatMessage {
   createdAt: string;
 }
 
+export interface SessionRunStatus {
+  sessionId: string;
+  isRunning: boolean;
+  phase: string;
+  statusText?: string | null;
+  activeToolName?: string | null;
+  liveTraceSteps: ChatToolCallRecord[];
+  pendingApproval?: ChatActionPlanCard | null;
+  pendingApprovalPlanId?: string | null;
+  lastError?: string | null;
+}
+
 export interface ChatEventPayload {
   sessionId: string;
   kind:

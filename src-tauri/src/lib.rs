@@ -503,6 +503,8 @@ pub fn run() {
             agent::chat::delete_chat_session,
             agent::chat::send_chat_message,
             agent::chat::cancel_chat_generation,
+            agent::chat::get_active_agent_runs,
+            agent::chat::get_session_run_status,
             agent::chat::approve_chat_action_plan,
             agent::chat::reject_chat_action_plan,
             agent::attachments::extract_chat_document
