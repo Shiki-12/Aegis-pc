@@ -69,6 +69,14 @@ export function isLinuxPlatform(platform: PlatformInfo): boolean {
   return platform.platform === "linux";
 }
 
+/** Linux helper-backed mutations are available without treating the GUI as root. */
+export function linuxHelperReady(platform: PlatformInfo): boolean {
+  return (
+    isLinuxPlatform(platform) &&
+    (platform.capabilities.systemServices || platform.capabilities.powerProfileMutations)
+  );
+}
+
 export function supportsCredentialStorage(
   capabilities: PlatformCapabilities,
   account?: AccountStatus | null,

@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { formatMessage } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nContext";
-import { supportsUacElevation } from "../../services/platform";
+import { isLinuxPlatform, linuxHelperReady, supportsUacElevation } from "../../services/platform";
 import type {
   DiagnosticTriggerContext,
   PlatformInfo,
@@ -41,6 +41,8 @@ export function StartupServicesSubTab({
   const { t } = useI18n();
   const capabilities = platform.capabilities;
   const canElevate = supportsUacElevation(platform) && Boolean(onRestartAsAdmin);
+  const helperReady = linuxHelperReady(platform);
+  const linuxPlatform = isLinuxPlatform(platform);
   const impactLabel = (impact: string) =>
     impact === "High"
       ? t.details.impactHigh
@@ -143,7 +145,7 @@ export function StartupServicesSubTab({
         </button>
       </div>
 
-      {!data.isAdmin && (
+      {!linuxPlatform && !data.isAdmin && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-amber-500/30 bg-amber-500/12 px-4 py-2.5 text-xs">
           <div className="flex items-center gap-2 text-amber-700">
             <Shield className="h-4 w-4 shrink-0" />
@@ -158,6 +160,13 @@ export function StartupServicesSubTab({
               {t.settings.adminBtn}
             </button>
           )}
+        </div>
+      )}
+
+      {linuxPlatform && helperReady && (
+        <div className="flex flex-wrap items-center gap-2 rounded-[20px] border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-200">
+          <Shield className="h-4 w-4 shrink-0" />
+          <span>{t.platform.startupHelperHint}</span>
         </div>
       )}
 

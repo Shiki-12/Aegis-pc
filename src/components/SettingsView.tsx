@@ -27,7 +27,7 @@ import { AiProviderCard } from "./AiProviderCard";
 import { formatMessage } from "../i18n/format";
 import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
-import { isWindowsPlatform, supportsUacElevation } from "../services/platform";
+import { isWindowsPlatform, linuxHelperReady, supportsUacElevation } from "../services/platform";
 import type {
   AppearanceSettings,
   AppUpdateCheckResult,
@@ -113,6 +113,7 @@ export function SettingsView({
   const capabilities = platform.capabilities;
   const windowsPlatform = isWindowsPlatform(platform);
   const canElevate = supportsUacElevation(platform);
+  const helperReady = linuxHelperReady(platform);
   const [sensorDiagOpen, setSensorDiagOpen] = useState(false);
   const [sensorDiags, setSensorDiags] = useState<SensorSourceDiagnostic[]>([]);
   const [perfDiagOpen, setPerfDiagOpen] = useState(false);
@@ -650,7 +651,7 @@ export function SettingsView({
       <section className="aegis-card space-y-3.5 rounded-[24px] p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            {privilege.isAdmin ? (
+            {privilege.isAdmin || helperReady ? (
               <ShieldCheck className="h-4 w-4 text-emerald-600" />
             ) : (
               <Shield className="aegis-text-primary h-4 w-4" />
@@ -667,12 +668,16 @@ export function SettingsView({
 
           <span
             className={`rounded-full border px-3 py-1 text-[11px] font-semibold ${
-              privilege.isAdmin
+              privilege.isAdmin || helperReady
                 ? "border-emerald-500/30 bg-emerald-500/12 text-emerald-600"
                 : "aegis-subtle-surface aegis-text-primary"
             }`}
           >
-            {privilege.isAdmin ? t.settings.adminActive : t.common.standardMode}
+            {privilege.isAdmin
+              ? t.settings.adminActive
+              : helperReady
+                ? t.common.helperReady
+                : t.common.standardMode}
           </span>
         </div>
 

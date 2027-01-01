@@ -25,7 +25,7 @@ import {
 import { formatMessage } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nContext";
 import type { TranslationSchema } from "../../i18n/types";
-import { supportsUacElevation } from "../../services/platform";
+import { linuxHelperReady, supportsUacElevation } from "../../services/platform";
 import type { HardwareProfile, PlatformInfo } from "../../types/agent";
 import { AegisLogo } from "../AegisLogo";
 import { formatUptime } from "./formatters";
@@ -220,6 +220,7 @@ export function AboutComputerSubTab({
 }: AboutComputerSubTabProps) {
   const { t } = useI18n();
   const canElevate = supportsUacElevation(platform) && Boolean(onRestartAsAdmin);
+  const helperReady = linuxHelperReady(platform);
   const [copied, setCopied] = useState(false);
   const [showPlatformIds, setShowPlatformIds] = useState(false);
 
@@ -303,8 +304,8 @@ export function AboutComputerSubTab({
 
   return (
     <div className="flex flex-col gap-3.5">
-      {/* Slim Amber Standard Mode Banner (ONLY when !isAdmin) */}
-      {!profile.isAdmin && (
+      {/* Slim Amber Standard Mode Banner (ONLY when !isAdmin and helper is not ready) */}
+      {!profile.isAdmin && !helperReady && (
         <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <ShieldAlert className="h-4 w-4 shrink-0 text-amber-500" />
@@ -321,6 +322,14 @@ export function AboutComputerSubTab({
               {t.about.restartAdminBtn}
             </button>
           )}
+        </div>
+      )}
+      {helperReady && !profile.isAdmin && (
+        <div className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5">
+          <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-500" />
+          <p className="text-[11.5px] font-medium text-emerald-800 dark:text-emerald-200">
+            {t.platform.aboutHelperNote}
+          </p>
         </div>
       )}
 
@@ -405,17 +414,21 @@ export function AboutComputerSubTab({
             </div>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
-                profile.isAdmin
+                profile.isAdmin || helperReady
                   ? "bg-emerald-500/15 text-emerald-500"
                   : "border border-amber-500/30 bg-amber-500/12 text-amber-500"
               }`}
             >
-              {profile.isAdmin ? (
+              {profile.isAdmin || helperReady ? (
                 <ShieldCheck className="h-3 w-3" />
               ) : (
                 <ShieldAlert className="h-3 w-3" />
               )}
-              {profile.isAdmin ? t.about.adminBadge : t.about.standardBadge}
+              {profile.isAdmin
+                ? t.about.adminBadge
+                : helperReady
+                  ? t.about.helperBadge
+                  : t.about.standardBadge}
             </span>
           </div>
 
