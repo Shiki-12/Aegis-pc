@@ -1375,9 +1375,34 @@ mod tests {
             Some("::1")
         );
         assert_eq!(super::parse_proc_net_hex_address("invalid", false), None);
+        assert_eq!(super::parse_proc_net_hex_address("0100007", false), None);
+        assert_eq!(super::parse_proc_net_hex_address("ZZ00007F", false), None);
+        assert_eq!(super::parse_proc_net_hex_address("00", true), None);
         assert_eq!(super::linux_tcp_state_code("ESTABLISHED"), 5);
         assert_eq!(super::linux_ss_state_name("UNCONN", "UDP"), "BOUND");
         assert_eq!(super::linux_ss_state_name("TIME-WAIT", "TCP"), "TIME_WAIT");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ignores_malformed_ss_rows_and_truncated_counters() {
+        let fixture = concat!(
+            "not a socket line\n",
+            "tcp ESTAB 0 0 missing-ports\n",
+            "tcp ESTAB 0 0 999.1.1.1:80 1.1.1.1:443\n",
+            "udp UNCONN 0 0 *:53 *:*\n",
+            "\t bytes_sent:not-a-number bytes_received:12\n",
+            "tcp LISTEN 0 1 127.0.0.1:22 0.0.0.0:* ino:9\n"
+        );
+        let rows = super::parse_linux_ss_output(fixture);
+        assert_eq!(rows.len(), 2, "rows={rows:#?}");
+        assert_eq!(rows[0].local_port, 53);
+        assert_eq!(rows[1].local_port, 22);
+        assert_eq!(rows[1].bytes_sent, None);
+        assert!(super::parse_linux_ss_output("").is_empty());
+        assert_eq!(super::parse_linux_users_pid("no users here"), 0);
+        assert_eq!(super::parse_linux_socket_endpoint("no-port"), None);
+        assert_eq!(super::parse_linux_socket_endpoint("[::1]:https"), None);
     }
 
     #[test]

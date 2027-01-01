@@ -80,6 +80,7 @@ pub const PROTECTED_LINUX_UNITS: &[&str] = &[
     "gdm.service",
     "sddm.service",
     "lightdm.service",
+    "aegispc-helper.service",
 ];
 
 pub fn is_protected_service(service_name: &str) -> bool {
@@ -871,6 +872,18 @@ mod tests {
         assert!(is_protected_service("NetworkManager.service"));
         assert!(is_protected_service("-.mount"));
         assert!(is_protected_service("home.mount"));
+        assert!(is_protected_service("aegispc-helper.service"));
         assert!(!is_protected_service("cups.service"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ignores_malformed_systemd_show_pid_blocks() {
+        let map = super::parse_systemd_main_pids(
+            "garbage\nId=\nMainPID=not-a-pid\n\nId=cups.service\nMainPID=-1\n\nId=ssh.service\nMainPID=abc\n",
+        );
+        assert!(map.is_empty());
+        let truncated = super::parse_systemd_main_pids("Id=bluetooth.service\n");
+        assert!(truncated.is_empty());
     }
 }

@@ -1977,4 +1977,18 @@ Physical Memory Array
         assert_eq!(modules[0].form_factor.as_deref(), Some("DDR5"));
         assert_eq!(super::parse_dmidecode_slot_count(arr_sample), Some(2));
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ignores_malformed_dmidecode_memory_text() {
+        assert!(super::parse_dmidecode_memory_text("").is_empty());
+        assert!(super::parse_dmidecode_memory_text("Memory Device\n\tSize: not-a-size\n").is_empty()
+            || super::parse_dmidecode_memory_text("Memory Device\n\tSize: not-a-size\n")
+                .iter()
+                .all(|m| m.capacity_bytes.is_none()));
+        assert_eq!(super::parse_dmidecode_slot_count("Number Of Devices: nope"), None);
+        assert_eq!(super::parse_dmidecode_size("Unknown"), None);
+        assert_eq!(super::parse_dmidecode_size("No Module Installed"), None);
+        assert_eq!(super::parse_dmidecode_size("8192 MB"), Some(8192 * 1_048_576));
+    }
 }

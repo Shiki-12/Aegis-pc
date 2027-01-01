@@ -28,8 +28,20 @@ pub fn linux_x11_hotkeys_available() -> bool {
     if !cfg!(target_os = "linux") {
         return false;
     }
-    std::env::var("DISPLAY").map(|value| !value.trim().is_empty()).unwrap_or(false)
-        && std::env::var("XDG_SESSION_TYPE")
+    linux_x11_hotkeys_available_from_env(
+        std::env::var("DISPLAY").ok().as_deref(),
+        std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+    )
+}
+
+/// X11 global grabs need a display and a non-Wayland session. Headless and
+/// Wayland sessions keep in-app shortcuts only.
+pub fn linux_x11_hotkeys_available_from_env(
+    display: Option<&str>,
+    session_type: Option<&str>,
+) -> bool {
+    display.map(|value| !value.trim().is_empty()).unwrap_or(false)
+        && session_type
             .map(|value| !value.eq_ignore_ascii_case("wayland"))
             .unwrap_or(true)
 }
@@ -231,3 +243,18 @@ pub fn start_global_hotkeys(_app: AppHandle) {}
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn stop_global_hotkeys() {}
+
+#[cfg(test)]
+mod tests {
+    use super::linux_x11_hotkeys_available_from_env;
+
+    #[test]
+    fn disables_global_hotkeys_without_display_or_on_wayland() {
+        assert!(!linux_x11_hotkeys_available_from_env(None, Some("x11")));
+        assert!(!linux_x11_hotkeys_available_from_env(Some(""), Some("x11")));
+        assert!(!linux_x11_hotkeys_available_from_env(Some(":0"), Some("wayland")));
+        assert!(!linux_x11_hotkeys_available_from_env(Some(":0"), Some("Wayland")));
+        assert!(linux_x11_hotkeys_available_from_env(Some(":0"), Some("x11")));
+        assert!(linux_x11_hotkeys_available_from_env(Some(":1"), None));
+    }
+}

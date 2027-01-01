@@ -684,8 +684,22 @@ pub fn init_system_tray(app: &AppHandle) -> tauri::Result<()> {
         builder = builder.icon(icon.clone());
     }
 
-    builder.build(app)?;
-    Ok(())
+    match builder.build(app) {
+        Ok(_) => {
+            crate::platform::set_tray_ready(true);
+            Ok(())
+        }
+        Err(err) => {
+            crate::platform::set_tray_ready(false);
+            // Missing AppIndicator/tray support must not abort the desktop session on Linux.
+            if cfg!(target_os = "linux") {
+                eprintln!("AegisPC tray unavailable; continuing without a tray icon: {err}");
+                Ok(())
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

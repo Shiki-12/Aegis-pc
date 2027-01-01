@@ -43,8 +43,29 @@ pub fn probe_helper_status() -> HelperStatus {
         };
     }
 
-    let policy_installed = std::path::Path::new(HELPER_POLICY_PATH).exists();
-    let binary_installed = std::path::Path::new(HELPER_BINARY_PATH).exists();
+    helper_status_from_paths(
+        std::path::Path::new(HELPER_POLICY_PATH),
+        std::path::Path::new(HELPER_BINARY_PATH),
+    )
+}
+
+/// Builds helper availability from explicit policy/binary paths so tests can
+/// cover missing helper or missing polkit policy without touching the host.
+pub fn helper_status_from_paths(
+    policy_path: &std::path::Path,
+    binary_path: &std::path::Path,
+) -> HelperStatus {
+    if cfg!(target_os = "windows") {
+        return HelperStatus {
+            available: false,
+            bus_name: String::new(),
+            elevation_method: "uac".to_string(),
+            message: "Windows uses UAC elevation.".to_string(),
+        };
+    }
+
+    let policy_installed = policy_path.is_file();
+    let binary_installed = binary_path.is_file();
     let available = policy_installed && binary_installed;
 
     let (elevation_method, message) = if available {
@@ -66,6 +87,30 @@ pub fn probe_helper_status() -> HelperStatus {
         elevation_method,
         message,
     }
+}
+
+/// Maps helper/D-Bus/polkit failures into a stable client error without panicking
+/// on truncated, non-UTF8, or unexpected response text.
+pub fn describe_helper_failure(operation: &str, raw: &str) -> String {
+    let collapsed = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let snippet = if collapsed.is_empty() {
+        "no additional detail".to_string()
+    } else if collapsed.len() <= 240 {
+        collapsed
+    } else {
+        let mut end = 240;
+        while end > 0 && !collapsed.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}...", &collapsed[..end])
+    };
+    format!("{operation} failed: {snippet}")
 }
 
 /// Validates a systemd service unit name for typed helper calls.
@@ -186,7 +231,7 @@ pub fn resolve_existing_abs_path<'a>(candidates: &'a [&'a str]) -> Option<&'a st
     candidates
         .iter()
         .copied()
-        .find(|path| path.starts_with('/') && std::path::Path::new(path).exists())
+        .find(|path| path.starts_with('/') && std::path::Path::new(path).is_file())
 }
 
 #[cfg(target_os = "linux")]
@@ -230,11 +275,11 @@ pub fn call_read_dmi_memory(interactive: bool) -> Result<(String, String), Strin
                 "ReadDmiMemory",
                 &(interactive,),
             )
-            .map_err(|e| format!("Privileged DMI memory read failed: {e}"))?;
+            .map_err(|e| describe_helper_failure("Privileged DMI memory read", &e.to_string()))?;
         reply
             .body()
             .deserialize::<(String, String)>()
-            .map_err(|e| format!("Invalid ReadDmiMemory response from helper: {e}"))
+            .map_err(|e| describe_helper_failure("Invalid ReadDmiMemory response", &e.to_string()))
     })?
 }
 
@@ -252,11 +297,11 @@ pub fn call_set_power_profile(profile: &str) -> Result<String, String> {
                 "SetPowerProfile",
                 &(validated.as_str(),),
             )
-            .map_err(|e| format!("Privileged power profile switch failed: {e}"))?;
+            .map_err(|e| describe_helper_failure("Privileged power profile switch", &e.to_string()))?;
         reply
             .body()
             .deserialize::<String>()
-            .map_err(|e| format!("Invalid SetPowerProfile response from helper: {e}"))
+            .map_err(|e| describe_helper_failure("Invalid SetPowerProfile response", &e.to_string()))
     })?
 }
 
@@ -276,12 +321,15 @@ pub fn call_control_service(unit: &str, action: &str) -> Result<String, String> 
                 &(validated_unit.as_str(), validated_action),
             )
             .map_err(|e| {
-                format!("Privileged service control failed for '{validated_unit}': {e}")
+                describe_helper_failure(
+                    &format!("Privileged service control for '{validated_unit}'"),
+                    &e.to_string(),
+                )
             })?;
         reply
             .body()
             .deserialize::<String>()
-            .map_err(|e| format!("Invalid ControlService response from helper: {e}"))
+            .map_err(|e| describe_helper_failure("Invalid ControlService response", &e.to_string()))
     })?
 }
 
@@ -298,11 +346,11 @@ pub fn call_flush_dns() -> Result<String, String> {
                 "FlushDns",
                 &(),
             )
-            .map_err(|e| format!("Privileged DNS flush failed: {e}"))?;
+            .map_err(|e| describe_helper_failure("Privileged DNS flush", &e.to_string()))?;
         reply
             .body()
             .deserialize::<String>()
-            .map_err(|e| format!("Invalid FlushDns response from helper: {e}"))
+            .map_err(|e| describe_helper_failure("Invalid FlushDns response", &e.to_string()))
     })?
 }
 
@@ -329,6 +377,7 @@ pub fn call_flush_dns() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
+        describe_helper_failure, helper_status_from_paths, resolve_existing_abs_path,
         resolve_power_plan_target, validate_cache_target_id, validate_power_profile_name,
         validate_systemd_action, validate_systemd_unit_name, validate_value_in_allowlist,
     };
@@ -445,5 +494,86 @@ mod tests {
         assert_eq!(validate_cache_target_id("recycle_bin").unwrap(), "recycle_bin");
         assert!(validate_cache_target_id("windows_temp").is_err());
         assert!(validate_cache_target_id("../ssh").is_err());
+    }
+
+    #[test]
+    fn rejects_additional_protected_units_and_argument_injection() {
+        for unit in [
+            "systemd-resolved.service",
+            "dbus-broker.service",
+            "gdm.service",
+            "sddm.service",
+            "lightdm.service",
+            "aegispc-helper.service",
+        ] {
+            assert!(
+                validate_systemd_unit_name(unit).is_err(),
+                "expected protected unit rejection for {unit}"
+            );
+        }
+        assert!(validate_systemd_unit_name("cups.service --force").is_err());
+        assert!(validate_systemd_unit_name("cups.service\nreboot.service").is_err());
+        assert!(validate_systemd_unit_name("cups.socket").is_err());
+        assert!(validate_systemd_action("reload").is_err());
+        assert!(validate_systemd_action("kill").is_err());
+        assert!(validate_power_profile_name("balanced performance").is_err());
+        assert!(validate_power_profile_name(&"a".repeat(65)).is_err());
+        assert!(validate_value_in_allowlist("performance", "").is_err());
+    }
+
+    #[test]
+    fn reports_missing_helper_or_policy_as_capability_downgrade() {
+        let missing = helper_status_from_paths(
+            std::path::Path::new("/tmp/aegis-missing-helper.policy"),
+            std::path::Path::new("/tmp/aegis-missing-helper-bin"),
+        );
+        if cfg!(target_os = "windows") {
+            assert!(!missing.available);
+            assert_eq!(missing.elevation_method, "uac");
+        } else {
+            assert!(!missing.available);
+            assert_eq!(missing.elevation_method, "polkit-helper-pending");
+            assert!(missing.message.to_ascii_lowercase().contains("not installed"));
+        }
+
+        let policy_only = helper_status_from_paths(
+            std::path::Path::new(file!()),
+            std::path::Path::new("/tmp/aegis-missing-helper-bin"),
+        );
+        if !cfg!(target_os = "windows") {
+            assert!(!policy_only.available);
+        }
+    }
+
+    #[test]
+    fn describes_malformed_helper_and_polkit_failures_without_panicking() {
+        let denied = describe_helper_failure(
+            "Privileged DNS flush",
+            "org.freedesktop.DBus.Error.AccessDenied: Caller UID 1000 is not authorized",
+        );
+        assert!(denied.contains("Privileged DNS flush failed"));
+        assert!(denied.contains("AccessDenied"));
+
+        let noisy = describe_helper_failure("ReadDmiMemory", "bad\n\0response\twith   spaces");
+        assert!(!noisy.contains('\n'));
+        assert!(noisy.contains("bad"));
+
+        let empty = describe_helper_failure("SetPowerProfile", "   ");
+        assert!(empty.contains("no additional detail"));
+
+        let long = describe_helper_failure("ControlService", &"x".repeat(400));
+        assert!(long.ends_with("..."));
+    }
+
+    #[test]
+    fn resolve_existing_abs_path_requires_a_regular_file() {
+        assert!(resolve_existing_abs_path(&["relative/systemctl"]).is_none());
+        assert!(resolve_existing_abs_path(&["/tmp"]).is_none());
+        if std::path::Path::new("/usr/bin/systemctl").is_file() {
+            assert_eq!(
+                resolve_existing_abs_path(&["/no/such/systemctl", "/usr/bin/systemctl"]),
+                Some("/usr/bin/systemctl")
+            );
+        }
     }
 }

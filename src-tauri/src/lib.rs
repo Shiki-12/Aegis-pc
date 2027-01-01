@@ -361,7 +361,14 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .setup(move |app| {
             let handle = app.handle();
-            init_system_tray(handle)?;
+            if let Err(err) = init_system_tray(handle) {
+                if cfg!(target_os = "linux") {
+                    eprintln!("AegisPC tray initialization failed; continuing without tray: {err}");
+                    platform::set_tray_ready(false);
+                } else {
+                    return Err(err.into());
+                }
+            }
             hotkeys::start_global_hotkeys(handle.clone());
 
             // Auto-sync autostart registration if user accepted TOS with auto-start enabled.

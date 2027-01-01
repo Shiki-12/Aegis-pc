@@ -879,4 +879,16 @@ mod tests {
         assert_eq!(total, 16_384_000 * 1024);
         assert_eq!(avail, 8_192_000 * 1024);
     }
+
+    #[test]
+    fn rejects_malformed_or_truncated_meminfo() {
+        assert!(super::parse_meminfo_total_available("").is_none());
+        assert!(super::parse_meminfo_total_available("MemTotal:\nMemAvailable: nope\n").is_none());
+        assert!(super::parse_meminfo_total_available("MemAvailable: 1000 kB\n").is_none());
+        let fallback = "MemTotal: 2048 kB\nMemFree: 512 kB\nBuffers: 128 kB\nCached: 256 kB\n";
+        let (total, avail) =
+            super::parse_meminfo_total_available(fallback).expect("fallback meminfo");
+        assert_eq!(total, 2048 * 1024);
+        assert_eq!(avail, (512 + 128 + 256) * 1024);
+    }
 }

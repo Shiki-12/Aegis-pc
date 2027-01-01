@@ -350,7 +350,10 @@ pub fn read_aegis_autostart_entry() -> Option<DesktopEntry> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_aegis_autostart_file, parse_desktop_entry, set_desktop_keys};
+    use super::{
+        build_aegis_autostart_file, parse_desktop_entry, read_desktop_dir, set_desktop_keys,
+    };
+    use std::collections::BTreeMap;
 
     #[test]
     fn parses_basic_xdg_autostart_entry() {
@@ -395,5 +398,35 @@ mod tests {
         assert!(content.contains("Exec=\"/opt/Aegis PC/aegis-pc\" --minimized --startup-run"));
         assert!(content.contains("Hidden=false"));
         assert!(content.contains("X-GNOME-Autostart-enabled=true"));
+    }
+
+    #[test]
+    fn ignores_malformed_desktop_entries() {
+        assert!(parse_desktop_entry(
+            "broken.desktop",
+            "Name=No Section\nExec=foo\n",
+            std::path::PathBuf::from("/tmp/broken.desktop"),
+            false,
+        )
+        .is_none());
+        let parsed = parse_desktop_entry(
+            "odd.desktop",
+            "[Desktop Entry]\nName\n=dangling\nExec=/usr/bin/odd\nHidden=maybe\n",
+            std::path::PathBuf::from("/tmp/odd.desktop"),
+            true,
+        )
+        .expect("partial entry");
+        assert_eq!(parsed.exec, "/usr/bin/odd");
+    }
+
+    #[test]
+    fn missing_autostart_directories_are_ignored() {
+        let mut entries = BTreeMap::new();
+        read_desktop_dir(
+            std::path::Path::new("/tmp/aegis-missing-autostart-dir"),
+            true,
+            &mut entries,
+        );
+        assert!(entries.is_empty());
     }
 }

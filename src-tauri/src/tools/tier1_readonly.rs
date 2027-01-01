@@ -1975,9 +1975,7 @@ pub fn check_winget_packages_impl() -> WingetCheckReport {
 
 #[cfg(target_os = "linux")]
 fn linux_command_exists(program: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|path| path.join(program).is_file()))
-        .unwrap_or(false)
+    crate::platform::argv::linux_program_exists(program)
 }
 
 #[cfg(target_os = "linux")]
@@ -2495,5 +2493,29 @@ Power Scheme GUID: a1841308-3541-4fab-bc81-f71556f20b4a  (Power saver)
         assert_eq!(items[0].driver_provider, "LENOVO");
         assert_eq!(items[0].driver_version_date, "1.24");
         assert!(super::parse_fwupdmgr_updates_json(br#"{"Devices": []}"#).is_empty());
+        assert!(super::parse_fwupdmgr_updates_json(b"not-json").is_empty());
+        assert!(super::parse_fwupdmgr_updates_json(br#"{"Devices":[{"Name":"x"}]}"#).is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ignores_malformed_journal_and_package_update_lines() {
+        assert!(super::parse_linux_journal_output("", 10).is_empty());
+        assert!(super::parse_linux_journal_output("not json\n{broken", 10).is_empty());
+        let mixed = concat!(
+            "noise\n",
+            "{\"MESSAGE\":\"disk warning\",\"PRIORITY\":\"4\",\"SYSLOG_IDENTIFIER\":\"kernel\"}\n",
+            "{]\n"
+        );
+        let entries = super::parse_linux_journal_output(mixed, 10);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].provider_name, "kernel");
+
+        assert!(super::parse_linux_dnf_updates("\nshort\nonly-two fields\n").is_empty());
+        assert!(super::parse_linux_apt_updates("Listing...\nfoo\n").is_empty());
+        assert!(super::parse_linux_pacman_updates("").is_empty());
+        assert!(super::parse_linux_zypper_updates("S | Name\n--+--\n").is_empty());
+        let (_profiles, active) = super::parse_tuned_profiles("Available profiles:\nCurrent active profile: \n");
+        assert!(active.is_none() || active.as_deref() == Some(""));
     }
 }

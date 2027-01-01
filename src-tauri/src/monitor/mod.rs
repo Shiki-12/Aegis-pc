@@ -43,15 +43,24 @@ const SMART_CACHE_TTL: Duration = Duration::from_secs(15);
 const STARTUP_SERVICES_CACHE_TTL: Duration = Duration::from_secs(12);
 
 /// Spawns external commands on Windows with `CREATE_NO_WINDOW` (`0x08000000`) so no console flashes.
+/// On Linux, well-known diagnostic binaries are resolved to fixed absolute paths first.
 pub fn hidden_command(program: &str) -> Command {
-    let mut cmd = Command::new(program);
+    #[cfg(target_os = "linux")]
+    let program = crate::platform::argv::resolve_linux_program(program);
+    #[cfg(not(target_os = "linux"))]
+    let program = program.to_string();
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = Command::new(program);
         cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
     }
-    cmd
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new(program)
+    }
 }
 
 struct MonitorInner {

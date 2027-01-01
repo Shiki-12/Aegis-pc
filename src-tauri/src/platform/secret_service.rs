@@ -367,8 +367,26 @@ mod linux_impl {
 
 #[cfg(target_os = "linux")]
 pub fn is_secret_service_available() -> bool {
-    crate::platform::dbus_blocking::run("secret-service-probe", linux_impl::is_available)
-        .unwrap_or(false)
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    const TTL: Duration = Duration::from_secs(8);
+
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((probed_at, available)) = *guard {
+            if probed_at.elapsed() < TTL {
+                return available;
+            }
+        }
+    }
+
+    let available = crate::platform::dbus_blocking::run("secret-service-probe", linux_impl::is_available)
+        .unwrap_or(false);
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((Instant::now(), available));
+    }
+    available
 }
 
 #[cfg(not(target_os = "linux"))]

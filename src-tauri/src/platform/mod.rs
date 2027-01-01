@@ -4,11 +4,28 @@
 //! backend and UI can degrade gracefully instead of pretending Windows-only features exist.
 
 #[cfg(target_os = "linux")]
+pub mod argv;
+#[cfg(target_os = "linux")]
 pub(crate) mod dbus_blocking;
 pub mod helper;
 pub mod paths;
 pub mod secret_service;
 pub mod xdg;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+// Linux tray/AppIndicator is optional and may be missing; start unavailable until init succeeds.
+// Windows keeps the historical default of available until a failed init says otherwise.
+static TRAY_READY: AtomicBool = AtomicBool::new(cfg!(not(target_os = "linux")));
+
+/// Records whether the native tray/AppIndicator initialized successfully.
+pub fn set_tray_ready(ready: bool) {
+    TRAY_READY.store(ready, Ordering::Relaxed);
+}
+
+pub fn tray_is_available() -> bool {
+    TRAY_READY.load(Ordering::Relaxed)
+}
 
 use serde::Serialize;
 
@@ -106,16 +123,21 @@ pub fn client_device_name() -> String {
     "PC".to_string()
 }
 
-/// Reads the effective UID without pulling in an extra native dependency.
-/// On Linux `/proc/self/status` exposes real, effective, saved, and filesystem UIDs.
-#[cfg(target_os = "linux")]
-fn linux_effective_uid() -> Option<u32> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+/// Parses the effective UID from a `/proc/*/status` dump.
+pub fn parse_proc_status_euid(status: &str) -> Option<u32> {
     let uid_line = status.lines().find(|line| line.starts_with("Uid:"))?;
     let mut fields = uid_line.split_whitespace();
     fields.next()?; // "Uid:"
     fields.next()?; // real uid
     fields.next()?.parse::<u32>().ok()
+}
+
+/// Reads the effective UID without pulling in an extra native dependency.
+/// On Linux `/proc/self/status` exposes real, effective, saved, and filesystem UIDs.
+#[cfg(target_os = "linux")]
+fn linux_effective_uid() -> Option<u32> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    parse_proc_status_euid(&status)
 }
 
 #[cfg(target_os = "linux")]
@@ -165,28 +187,38 @@ fn read_linux_distro() -> String {
     String::new()
 }
 
+/// Classifies a Linux session from environment values without reading process state.
+pub fn classify_linux_session_type(
+    xdg_session_type: Option<&str>,
+    wayland_display: Option<&str>,
+    display: Option<&str>,
+) -> String {
+    if let Some(raw) = xdg_session_type {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
+    if wayland_display
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return "wayland".to_string();
+    }
+    if display.map(|v| !v.trim().is_empty()).unwrap_or(false) {
+        return "x11".to_string();
+    }
+    "tty".to_string()
+}
+
 fn detect_session_type() -> String {
     #[cfg(target_os = "linux")]
     {
-        if let Ok(raw) = std::env::var("XDG_SESSION_TYPE") {
-            let trimmed = raw.trim().to_ascii_lowercase();
-            if !trimmed.is_empty() {
-                return trimmed;
-            }
-        }
-        if std::env::var("WAYLAND_DISPLAY")
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false)
-        {
-            return "wayland".to_string();
-        }
-        if std::env::var("DISPLAY")
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false)
-        {
-            return "x11".to_string();
-        }
-        "tty".to_string()
+        classify_linux_session_type(
+            std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+            std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+            std::env::var("DISPLAY").ok().as_deref(),
+        )
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -223,7 +255,7 @@ pub fn collect_platform_capabilities() -> PlatformCapabilities {
             credential_storage: true,
             global_hotkeys: true,
             notifications: true,
-            tray: true,
+            tray: tray_is_available(),
             crash_diagnostics: true,
             hardware_diagnostics: true,
             package_manager: true,
@@ -257,7 +289,7 @@ pub fn collect_platform_capabilities() -> PlatformCapabilities {
             credential_storage: keyring_available,
             global_hotkeys: cfg!(target_os = "linux") && crate::hotkeys::linux_x11_hotkeys_available(),
             notifications: true,
-            tray: true,
+            tray: tray_is_available(),
             crash_diagnostics: cfg!(target_os = "linux"),
             hardware_diagnostics: cfg!(target_os = "linux"),
             package_manager: cfg!(target_os = "linux"),
@@ -335,6 +367,63 @@ ID=fedora
         let fallback = "NAME='Test Linux'\nID=test\n";
         assert_eq!(parse_os_release_pretty(fallback).as_deref(), Some("Test Linux"));
         assert_eq!(parse_os_release_pretty(""), None);
+        assert_eq!(parse_os_release_pretty("PRETTY_NAME=\nNAME=\nID=empty\n"), None);
+        assert_eq!(
+            parse_os_release_pretty("not-a-pair\nPRETTY_NAME=\"Quoted Distro\"\n").as_deref(),
+            Some("Quoted Distro")
+        );
+        assert_eq!(
+            parse_os_release_pretty("# comment\nNAME='Fallback OS'\nBROKEN").as_deref(),
+            Some("Fallback OS")
+        );
+    }
+
+    #[test]
+    fn parses_effective_uid_and_rejects_malformed_proc_status() {
+        let sample = "Name:\taegis-pc\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n";
+        assert_eq!(super::parse_proc_status_euid(sample), Some(1000));
+        assert_eq!(super::parse_proc_status_euid("Uid:\t0\t0\t0\t0\n"), Some(0));
+        assert_eq!(super::parse_proc_status_euid(""), None);
+        assert_eq!(super::parse_proc_status_euid("Uid:\n"), None);
+        assert_eq!(super::parse_proc_status_euid("Uid:\t1000\n"), None);
+        assert_eq!(super::parse_proc_status_euid("Uid:\tabc\tdef\n"), None);
+    }
+
+    #[test]
+    fn classifies_headless_wayland_and_x11_sessions() {
+        assert_eq!(
+            super::classify_linux_session_type(Some("wayland"), None, None),
+            "wayland"
+        );
+        assert_eq!(
+            super::classify_linux_session_type(Some(" x11 "), Some("wayland-0"), None),
+            "x11"
+        );
+        assert_eq!(
+            super::classify_linux_session_type(None, Some("wayland-1"), Some(":0")),
+            "wayland"
+        );
+        assert_eq!(
+            super::classify_linux_session_type(None, None, Some(":0")),
+            "x11"
+        );
+        assert_eq!(
+            super::classify_linux_session_type(Some("  "), Some(""), Some("")),
+            "tty"
+        );
+        assert_eq!(super::classify_linux_session_type(None, None, None), "tty");
+    }
+
+    #[test]
+    fn tray_capability_tracks_runtime_availability() {
+        let previous = super::tray_is_available();
+        super::set_tray_ready(false);
+        assert!(!super::tray_is_available());
+        assert!(!super::collect_platform_capabilities().tray);
+        super::set_tray_ready(true);
+        assert!(super::tray_is_available());
+        assert!(super::collect_platform_capabilities().tray);
+        super::set_tray_ready(previous);
     }
 
     #[cfg(target_os = "linux")]

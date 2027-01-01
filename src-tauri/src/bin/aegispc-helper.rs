@@ -21,8 +21,10 @@ mod linux_helper {
         POLKIT_ACTION_READ_DMI, POLKIT_ACTION_SET_POWER_PROFILE,
     };
     use std::collections::HashMap;
+    use std::io::Read;
     use std::path::Path;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
     use zbus::fdo;
     use zbus::message::Header;
     use zbus::zvariant::Value;
@@ -41,6 +43,11 @@ mod linux_helper {
 
     const POLKIT_ALLOW_USER_INTERACTION: u32 = 1;
     const MAX_STDERR_CHARS: usize = 240;
+    const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
+
+    pub(crate) fn caller_uid_is_allowed(uid: u32) -> bool {
+        uid != 0
+    }
 
     pub(crate) fn sanitize_cmd_stderr(raw: &[u8]) -> String {
         let trimmed = String::from_utf8_lossy(raw)
@@ -60,20 +67,71 @@ mod linux_helper {
         }
     }
 
+    fn read_pipe(pipe: Option<impl Read>) -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(mut reader) = pipe {
+            let _ = reader.read_to_end(&mut buf);
+        }
+        buf
+    }
+
+    fn run_fixed_cmd_blocking(
+        path: &'static str,
+        args: Vec<String>,
+    ) -> std::result::Result<std::process::Output, String> {
+        let mut child = Command::new(path)
+            .args(&args)
+            .env_clear()
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed to execute {path}: {e}"))?;
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let stdout_handle = std::thread::spawn(move || read_pipe(stdout));
+        let stderr_handle = std::thread::spawn(move || read_pipe(stderr));
+        let started = Instant::now();
+
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if started.elapsed() >= COMMAND_TIMEOUT => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!(
+                        "{path} timed out after {}s.",
+                        COMMAND_TIMEOUT.as_secs()
+                    ));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!("Failed to wait for {path}: {e}"));
+                }
+            }
+        };
+
+        Ok(std::process::Output {
+            status,
+            stdout: stdout_handle.join().unwrap_or_default(),
+            stderr: stderr_handle.join().unwrap_or_default(),
+        })
+    }
+
     async fn run_fixed_cmd(
         path: &'static str,
         args: Vec<String>,
     ) -> std::result::Result<std::process::Output, String> {
-        tokio::task::spawn_blocking(move || {
-            Command::new(path)
-                .args(&args)
-                .env_clear()
-                .env("LC_ALL", "C")
-                .output()
-                .map_err(|e| format!("Failed to execute {path}: {e}"))
-        })
-        .await
-        .map_err(|e| format!("Helper worker task failed for {path}: {e}"))?
+        tokio::task::spawn_blocking(move || run_fixed_cmd_blocking(path, args))
+            .await
+            .map_err(|e| format!("Helper worker task failed for {path}: {e}"))?
     }
 
     async fn authorize_caller(
@@ -102,6 +160,12 @@ mod linux_helper {
             .body()
             .deserialize()
             .map_err(|e| fdo::Error::AccessDenied(format!("Invalid caller UID response: {e}")))?;
+        if !caller_uid_is_allowed(caller_uid) {
+            return Err(fdo::Error::AccessDenied(
+                "Root callers are not accepted; the AegisPC GUI must run as a desktop user."
+                    .to_string(),
+            ));
+        }
 
         let mut subject_details: HashMap<&str, Value<'_>> = HashMap::new();
         subject_details.insert("name", Value::from(sender_name));
@@ -248,7 +312,8 @@ mod linux_helper {
                     for entry in entries.flatten() {
                         let name = entry.file_name();
                         let name_str = name.to_string_lossy();
-                        if !name_str.starts_with("cpu")
+                        if name_str.len() <= 3
+                            || !name_str.starts_with("cpu")
                             || !name_str[3..].chars().all(|c| c.is_ascii_digit())
                         {
                             continue;
@@ -383,7 +448,7 @@ fn main() {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::linux_helper::sanitize_cmd_stderr;
+    use super::linux_helper::{caller_uid_is_allowed, sanitize_cmd_stderr};
 
     #[test]
     fn sanitizes_and_truncates_helper_stderr() {
@@ -394,5 +459,20 @@ mod tests {
         let truncated = sanitize_cmd_stderr(long_raw.as_bytes());
         assert!(truncated.ends_with("..."));
         assert_eq!(truncated.len(), 243);
+    }
+
+    #[test]
+    fn sanitizes_invalid_utf8_and_empty_helper_stderr() {
+        assert_eq!(sanitize_cmd_stderr(b""), "");
+        let invalid = sanitize_cmd_stderr(&[0xff, b'o', b'k', b'\n', 0xfe]);
+        assert!(invalid.contains("ok"));
+        assert!(!invalid.contains('\n'));
+    }
+
+    #[test]
+    fn rejects_root_helper_callers() {
+        assert!(!caller_uid_is_allowed(0));
+        assert!(caller_uid_is_allowed(1000));
+        assert!(caller_uid_is_allowed(u32::MAX));
     }
 }

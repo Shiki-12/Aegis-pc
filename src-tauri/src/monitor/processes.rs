@@ -637,7 +637,7 @@ pub fn open_process_location_impl(pid: u32) -> Result<String, String> {
             .parent()
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| std::path::PathBuf::from(&path_str));
-        std::process::Command::new("xdg-open")
+        crate::monitor::hidden_command("xdg-open")
             .arg(&parent_dir)
             .spawn()
             .map_err(|e| format!("Failed to open file manager with xdg-open: {e}"))?;

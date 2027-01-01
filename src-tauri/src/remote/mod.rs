@@ -1208,7 +1208,7 @@ fn lock_windows_workstation() -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn lock_windows_workstation() -> Result<(), String> {
-    let status = std::process::Command::new("loginctl")
+    let status = crate::monitor::hidden_command("loginctl")
         .arg("lock-session")
         .status()
         .map_err(|e| format!("Failed to invoke loginctl lock-session: {e}"))?;
