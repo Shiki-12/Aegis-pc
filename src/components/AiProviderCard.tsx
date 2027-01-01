@@ -17,12 +17,6 @@ import type { AiConnectionTestResult, AiProviderConfigView } from "../types/agen
 
 const PROVIDER_PRESETS = [
   {
-    id: "xkiro",
-    label: "Xkiro",
-    baseUrl: "https://api.xkiro.com/v1/chat/completions",
-    model: "qwen/qwen3.8-max:free",
-  },
-  {
     id: "openrouter",
     label: "OpenRouter",
     baseUrl: "https://openrouter.ai/api/v1/chat/completions",
@@ -46,8 +40,8 @@ export function AiProviderCard() {
   const { t } = useI18n();
   const [config, setConfig] = useState<AiProviderConfigView | null>(null);
   const [customEnabled, setCustomEnabled] = useState(false);
-  const [baseUrl, setBaseUrl] = useState("https://api.xkiro.com/v1/chat/completions");
-  const [model, setModel] = useState("qwen/qwen3.8-max:free");
+  const [baseUrl, setBaseUrl] = useState("https://api.openai.com/v1/chat/completions");
+  const [model, setModel] = useState("gpt-4o-mini");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -229,7 +223,7 @@ export function AiProviderCard() {
                 type="text"
                 value={baseUrl}
                 onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder="https://api.xkiro.com/v1/chat/completions"
+                placeholder="https://api.openai.com/v1/chat/completions"
                 className="aegis-subtle-surface aegis-text-primary w-full rounded-xl px-3 py-2 font-mono text-xs outline-none focus:ring-2 focus:ring-zinc-500/30"
               />
             </label>

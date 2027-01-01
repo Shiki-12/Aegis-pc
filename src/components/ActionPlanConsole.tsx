@@ -2,8 +2,6 @@ import { useState } from "react";
 import {
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Copy,
   Lock,
   Play,
@@ -46,12 +44,7 @@ export function ActionPlanConsole({
   onReturnToMonitoring,
 }: ActionPlanConsoleProps) {
   const { lang, t } = useI18n();
-  const [expandedTechIds, setExpandedTechIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  const toggleTech = (id: string) => {
-    setExpandedTechIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
 
   const handleCopyScript = (itemId: string, script: string) => {
     void navigator.clipboard?.writeText(script).then(() => {
@@ -254,7 +247,6 @@ export function ActionPlanConsole({
         </div>
 
         {activePlan.items.map((item) => {
-          const techExpanded = Boolean(expandedTechIds[item.id]);
           const isPwshCmd = item.toolName === "run_pwsh_command";
           const pwshScript =
             isPwshCmd && typeof (item.toolArgs as { script?: unknown })?.script === "string"
@@ -341,35 +333,17 @@ export function ActionPlanConsole({
                     <span className="aegis-subtle-surface aegis-text-primary rounded-full px-2.5 py-1 text-[11px] font-semibold">
                       {item.estimatedImpact}
                     </span>
-
-                    {!isPwshCmd && (
-                      <button
-                        type="button"
-                        onClick={() => toggleTech(item.id)}
-                        className="aegis-text-secondary inline-flex items-center gap-1 text-[11px] font-semibold hover:opacity-80"
-                      >
-                        <Terminal className="h-3.5 w-3.5" />
-                        {techExpanded ? t.plan.hideTechDetails : t.plan.viewTechDetails}
-                        {techExpanded ? (
-                          <ChevronUp className="h-3.5 w-3.5" />
-                        ) : (
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                    )}
                   </div>
 
-                  {!isPwshCmd && techExpanded && (
-                    <div className="mt-2 rounded-2xl bg-[#141416] p-3 font-mono text-[11px] text-zinc-200">
-                      <p className="text-zinc-400">
-                        Tier-2 Whitelisted Tool:{" "}
-                        <span className="font-semibold text-white">{item.toolName}</span>
-                      </p>
-                      <pre className="mt-1 overflow-x-auto text-[11px] text-emerald-300">
-                        {JSON.stringify(item.toolArgs, null, 2)}
-                      </pre>
-                    </div>
-                  )}
+                  <div className="mt-2 rounded-2xl bg-[#141416] p-3 font-mono text-[11px] text-zinc-200">
+                    <p className="text-zinc-400">
+                      {t.plan.commandArgsLabel}:{" "}
+                      <span className="font-semibold text-white">{item.toolName}</span>
+                    </p>
+                    <pre className="mt-1 overflow-x-auto text-[11px] text-emerald-300">
+                      {JSON.stringify(item.toolArgs, null, 2)}
+                    </pre>
+                  </div>
                 </div>
               </div>
             </article>

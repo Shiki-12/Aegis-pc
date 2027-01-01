@@ -94,6 +94,7 @@ export interface AppPreferences {
   deviceId?: string;
   cloudUrl?: string;
   autoSync?: boolean;
+  hasCompletedTour?: boolean;
 }
 
 export interface CloudQuotaInfo {

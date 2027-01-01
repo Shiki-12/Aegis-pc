@@ -7,6 +7,7 @@ pub mod fleet;
 pub mod hotkeys;
 pub mod i18n;
 pub mod monitor;
+pub(crate) mod net_guard;
 pub mod pill_window;
 pub mod preferences;
 pub mod privilege;
@@ -262,9 +263,13 @@ fn acquire_single_instance_or_focus(is_handover: bool) -> Option<SingleInstanceG
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let _ = dotenvy::dotenv();
-    if dotenvy::from_filename("../.env").is_err() {
-        // Fallback already attempted cwd `.env`
+    // Release builds must never load `.env` from the current working directory.
+    #[cfg(debug_assertions)]
+    {
+        let _ = dotenvy::dotenv();
+        if dotenvy::from_filename("../.env").is_err() {
+            // Fallback already attempted cwd `.env`
+        }
     }
     let args: Vec<String> = std::env::args().collect();
     let start_minimized = args.iter().any(|a| a == "--minimized");

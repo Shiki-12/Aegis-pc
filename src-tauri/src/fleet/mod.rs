@@ -7,6 +7,7 @@
 //! - Client enforces Protected Process Denylist + dual notification (Windows Toast + UI event)
 
 pub mod client;
+pub mod crypto;
 pub mod server;
 
 use crate::db::DbState;
@@ -28,8 +29,9 @@ use uuid::Uuid;
 
 pub const DEFAULT_FLEET_HTTP_PORT: u16 = 19430;
 pub const DEFAULT_FLEET_UDP_PORT: u16 = 19431;
-pub const FLEET_BEACON_MAGIC: &str = "AEGIS_FLEET_V1";
-pub const FLEET_DISCOVER_MAGIC: &str = "AEGIS_FLEET_DISCOVER_V1";
+pub const FLEET_BEACON_MAGIC: &str = "AEGIS_FLEET_V2";
+pub const FLEET_DISCOVER_MAGIC: &str = "AEGIS_FLEET_DISCOVER_V2";
+pub const JOIN_CODE_DIGITS: usize = crypto::JOIN_CODE_DIGITS;
 pub const NODE_STALE_TIMEOUT_SECS: u64 = 10;
 pub const FLEET_HMAC_WINDOW_SECS: i64 = 90;
 pub const REJECT_COOLDOWN_SECS: i64 = 60;
@@ -208,6 +210,52 @@ fn escape_xml(raw: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// Strips PowerShell / XML metacharacters from remote-controlled display names.
+pub fn sanitize_display_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '$' | '`'
+                        | '"'
+                        | '\''
+                        | '@'
+                        | '{'
+                        | '}'
+                        | '('
+                        | ')'
+                        | ';'
+                        | '|'
+                        | '&'
+                        | '<'
+                        | '>'
+                        | '\n'
+                        | '\r'
+                )
+        })
+        .take(64)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "Fleet PC".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn sanitize_toast_text(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '$' | '`' | '@' | '{' | '}' | '<' | '>')
+        })
+        .take(max_chars)
+        .collect::<String>()
+        .replace(['\r', '\n'], " ")
+}
+
 /// Fires a guaranteed visible Windows 10/11 Action Center Toast Notification even in
 /// unsigned, portable, dev, or Administrator builds where `tauri-plugin-notification`
 /// can be silently suppressed due to an unregistered AppUserModelID.
@@ -216,39 +264,44 @@ pub(crate) fn show_windows_native_toast(title: String, message: String) {
     std::thread::Builder::new()
         .name("aegis-fleet-toast".to_string())
         .spawn(move || {
-            let xml_title = escape_xml(&title);
-            let xml_msg = escape_xml(&message);
-            let script = format!(
-                r#"
+            let xml_title = escape_xml(&sanitize_toast_text(&title, 80));
+            let xml_msg = escape_xml(&sanitize_toast_text(&message, 240));
+            // User-controlled text is passed only through environment variables.
+            // The script itself is a constant literal here-string, never expandable.
+            const TOAST_SCRIPT: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-$xmlStr = @"
+$title = [Environment]::GetEnvironmentVariable('AEGIS_TOAST_TITLE')
+$msg = [Environment]::GetEnvironmentVariable('AEGIS_TOAST_MESSAGE')
+$xmlStr = @'
 <toast duration="short">
   <visual>
     <binding template="ToastGeneric">
-      <text>{xml_title}</text>
-      <text>{xml_msg}</text>
+      <text>__TITLE__</text>
+      <text>__MESSAGE__</text>
     </binding>
   </visual>
   <audio src="ms-winsoundevent:Notification.Default" />
 </toast>
-"@
+'@
+$xmlStr = $xmlStr.Replace('__TITLE__', $title).Replace('__MESSAGE__', $msg)
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
 $xml.LoadXml($xmlStr)
 $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
-$appId = '{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\WindowsPowerShell\v1.0\powershell.exe'
+$appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
-"#
-            );
+"#;
             let _ = crate::monitor::hidden_command("powershell")
+                .env("AEGIS_TOAST_TITLE", xml_title)
+                .env("AEGIS_TOAST_MESSAGE", xml_msg)
                 .args([
                     "-NoProfile",
                     "-NonInteractive",
                     "-WindowStyle",
                     "Hidden",
                     "-Command",
-                    &script,
+                    TOAST_SCRIPT,
                 ])
                 .output();
         })
@@ -295,6 +348,7 @@ pub(crate) struct StoredPendingJoin {
     pub hardware: HardwareProfile,
     pub created_at: Instant,
     pub decision: PendingJoinDecision,
+    pub session_key: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -349,12 +403,24 @@ pub(crate) struct ServerRuntime {
     pub server_ip: String,
     pub port: u16,
     pub join_code: String,
+    pub join_salt: String,
+    pub join_key_hex: String,
     pub auto_rotate_join_code: bool,
     pub nodes: HashMap<String, RegisteredNode>,
     pub pending_requests: HashMap<String, StoredPendingJoin>,
     pub blocked_clients: HashMap<String, BlockedFleetClient>,
+    pub join_attempts: HashMap<String, crate::net_guard::AttemptLimiter>,
     pub shutdown_tx: Option<oneshot::Sender<()>>,
     pub beacon_stop: Arc<AtomicBool>,
+}
+
+impl ServerRuntime {
+    pub fn rotate_join_secret(&mut self) {
+        self.join_code = generate_join_code();
+        self.join_salt = crypto::random_salt_hex();
+        self.join_key_hex = crypto::join_key_hex(&normalize_join_code(&self.join_code), &self.join_salt)
+            .unwrap_or_default();
+    }
 }
 
 pub(crate) struct ClientRuntime {
@@ -405,8 +471,7 @@ impl Default for FleetState {
 }
 
 pub fn generate_join_code() -> String {
-    let n = (Uuid::new_v4().as_u128() % 900_000) + 100_000;
-    format!("{n:06}")
+    crypto::generate_join_code_v2()
 }
 
 pub fn normalize_join_code(raw: &str) -> String {
@@ -414,13 +479,13 @@ pub fn normalize_join_code(raw: &str) -> String {
 }
 
 pub fn constant_time_str_eq(a: &str, b: &str) -> bool {
-    constant_time_eq::constant_time_eq(a.as_bytes(), b.as_bytes())
+    crate::net_guard::constant_time_str_eq(a, b)
 }
 
 pub fn validate_join_code(expected: &str, provided: &str) -> bool {
     let exp = normalize_join_code(expected);
     let got = normalize_join_code(provided);
-    exp.len() == 6 && constant_time_str_eq(&exp, &got)
+    crate::net_guard::constant_time_digit_eq(&exp, &got, JOIN_CODE_DIGITS)
 }
 
 /// Computes lowercase hex HMAC-SHA256 over `"<timestamp_secs>.<body>"` using the per-client session token.
@@ -1115,7 +1180,7 @@ pub fn stop_fleet_server(fleet: State<'_, FleetState>) -> FleetStatusSnapshot {
 pub fn regenerate_fleet_join_code(fleet: State<'_, FleetState>) -> FleetStatusSnapshot {
     if let Ok(mut guard) = fleet.inner.lock() {
         if let Some(ref mut srv) = guard.server {
-            srv.join_code = generate_join_code();
+            srv.rotate_join_secret();
         }
     }
     fleet.snapshot()
@@ -1359,7 +1424,14 @@ pub fn approve_fleet_join_request(
             )
             .to_string());
         };
-        let token = Uuid::new_v4().to_string();
+        let token = req.session_key.clone();
+        if token.is_empty() {
+            return Err(tr(
+                "Join handshake is incomplete. Ask the Client to reconnect.",
+                "Handshake gabung belum lengkap. Minta Client untuk terhubung ulang.",
+            )
+            .to_string());
+        }
         let info = req.info.clone();
         let hw = req.hardware.clone();
         let hw_json = serde_json::to_string(&hw).unwrap_or_else(|_| "{}".to_string());
@@ -1764,10 +1836,11 @@ mod tests {
 
     #[test]
     fn validates_join_codes_and_stale_timeout() {
-        assert!(validate_join_code("482915", "482-915"));
-        assert!(validate_join_code("482915", " 482 915 "));
-        assert!(!validate_join_code("482915", "482914"));
-        assert!(!validate_join_code("48291", "48291"));
+        assert!(validate_join_code("482915001122", "482-915-001-122"));
+        assert!(validate_join_code("482915001122", " 482 915 001 122 "));
+        assert!(!validate_join_code("482915001122", "482915001123"));
+        assert!(!validate_join_code("482915", "482915"));
+        assert!(!validate_join_code("482915001122", "482915"));
 
         assert!(!is_node_stale(NODE_STALE_TIMEOUT_SECS));
         assert!(is_node_stale(NODE_STALE_TIMEOUT_SECS + 1));
@@ -1797,5 +1870,32 @@ mod tests {
         );
         assert!(super::is_client_blocked(&blocked, "node-bad", "10.0.0.5", now + 30));
         assert!(!super::is_client_blocked(&blocked, "node-bad", "10.0.0.5", now + 90));
+    }
+
+    #[test]
+    fn rejects_unsigned_or_empty_fleet_signatures() {
+        let token = "session-key-hex";
+        let body = br#"{"nodeId":"pc-1"}"#;
+        let now = 1_700_000_000i64;
+        let sig = super::sign_fleet_payload(token, now, body);
+        assert!(!super::verify_fleet_signature(token, "", &sig, body, now));
+        assert!(!super::verify_fleet_signature(token, &now.to_string(), "", body, now));
+        assert!(!super::verify_fleet_signature("", &now.to_string(), &sig, body, now));
+        assert!(super::verify_fleet_signature(token, &now.to_string(), &sig, body, now));
+    }
+
+    #[test]
+    fn sanitizes_display_names_and_blocks_powershell_expansion() {
+        let hostile = r#"Lab$(Write-Output pwned)`nPC"#;
+        let clean = super::sanitize_display_name(hostile);
+        assert!(!clean.contains('$'));
+        assert!(!clean.contains('`'));
+        assert!(!clean.contains('('));
+        assert!(!clean.contains(')'));
+        assert_eq!(super::sanitize_display_name("  Studio-01  "), "Studio-01");
+        assert_eq!(super::sanitize_display_name("$$$"), "Fleet PC");
+        let toast = super::sanitize_toast_text("Admin$(calc) notice", 240);
+        assert!(!toast.contains('$'));
+        assert!(!toast.contains('`'));
     }
 }

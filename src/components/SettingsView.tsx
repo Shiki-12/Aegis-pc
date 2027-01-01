@@ -22,7 +22,6 @@ import {
   WifiOff,
 } from "lucide-react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { AegisLogo } from "./AegisLogo";
 import { AiProviderCard } from "./AiProviderCard";
 import { useI18n } from "../i18n/I18nContext";
@@ -45,6 +44,8 @@ import type {
   SurfaceContrast,
   WindowMaterial,
 } from "../types/agent";
+import { APP_VERSION } from "../utils/appVersion";
+import { openSafeExternalUrl } from "../utils/safeExternalUrl";
 
 interface SettingsViewProps {
   appearance: AppearanceSettings;
@@ -72,6 +73,7 @@ interface SettingsViewProps {
   onToggleSimulation: (enabled: boolean) => void;
   onTriggerScenario: (scenarioId: SimulationScenarioId) => void;
   onToggleOffline: (offline: boolean) => void;
+  onReplayTour: () => void;
 }
 
 const CONTRAST_OPTIONS: Array<{ id: SurfaceContrast; label: string }> = [
@@ -117,6 +119,7 @@ export function SettingsView({
   onToggleSimulation,
   onTriggerScenario,
   onToggleOffline,
+  onReplayTour,
 }: SettingsViewProps) {
   const { lang, setLang, t } = useI18n();
   const [sensorDiagOpen, setSensorDiagOpen] = useState(false);
@@ -124,7 +127,7 @@ export function SettingsView({
   const [perfDiagOpen, setPerfDiagOpen] = useState(false);
   const [perfDiag, setPerfDiag] = useState<PerfDiagnosticsSnapshot | null>(null);
   const [versionInfo, setVersionInfo] = useState<AppVersionInfo>({
-    currentVersion: "1.1.0",
+    currentVersion: APP_VERSION,
     isInstalledBuild: false,
     uninstallerPath: null,
     autoUpdaterConfigured: false,
@@ -218,11 +221,7 @@ export function SettingsView({
   };
 
   const handleOpenUpdateUrl = (url: string) => {
-    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-      void openUrl(url);
-    } else {
-      window.open(url, "_blank", "noopener,noreferrer");
-    }
+    void openSafeExternalUrl(url);
   };
 
   const handleLaunchUninstaller = () => {
@@ -923,6 +922,17 @@ export function SettingsView({
               {t.settings.viewTosBtn}
             </span>
             <span className="aegis-text-muted text-[11px]">{t.onboarding.legalSub}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onReplayTour}
+            className="aegis-subtle-surface flex flex-col items-start justify-center gap-1 rounded-2xl px-4 py-3 text-left transition hover:opacity-85"
+          >
+            <span className="aegis-text-primary inline-flex items-center gap-1.5 text-xs font-semibold">
+              {t.settings.replayTourBtn}
+            </span>
+            <span className="aegis-text-muted text-[11px]">{t.settings.replayTourSub}</span>
           </button>
         </div>
       </section>

@@ -371,7 +371,7 @@ export function buildBrowserRemoteStatusFallback(
     tunnelState: running ? (tunnel ? "CONNECTED" : "OFF") : "OFF",
     cloudflaredInstalled: true,
     connectedClients: running ? 1 : 0,
-    remoteControlEnabled: true,
+    remoteControlEnabled: false,
     recentActions: [],
   };
 }

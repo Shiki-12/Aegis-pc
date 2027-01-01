@@ -645,7 +645,11 @@ impl DbState {
                 id, created_at, trigger_title, plain_summary, root_cause, status
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
             ON CONFLICT(id) DO UPDATE SET
-                status = excluded.status",
+                status = CASE
+                    WHEN action_plans.status IN ('COMPLETED', 'REJECTED', 'EXECUTING')
+                    THEN action_plans.status
+                    ELSE excluded.status
+                END",
             params![
                 plan_id,
                 now,
@@ -680,6 +684,36 @@ impl DbState {
             .map_err(|e| format!("Failed to save plan_item: {e}"))?;
         }
         Ok(())
+    }
+
+    /// Atomically claims a plan for execution so a completed/rejected plan cannot be replayed.
+    pub fn claim_action_plan_for_execution(&self, plan_id: &str) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Ok(());
+        };
+        let changed = conn
+            .execute(
+                "UPDATE action_plans SET status = 'EXECUTING' WHERE id = ?1 AND status = 'AWAITING_HUMAN_APPROVAL'",
+                params![plan_id],
+            )
+            .map_err(|e| format!("Failed to claim action_plan for execution: {e}"))?;
+        if changed == 1 {
+            return Ok(());
+        }
+        let status: Option<String> = conn
+            .query_row(
+                "SELECT status FROM action_plans WHERE id = ?1",
+                params![plan_id],
+                |row| row.get(0),
+            )
+            .ok();
+        match status.as_deref() {
+            Some(s) => Err(format!(
+                "This Action Plan cannot be executed again (status: {s})."
+            )),
+            None => Ok(()),
+        }
     }
 
     pub fn update_action_plan_status(

@@ -969,25 +969,37 @@ pub async fn sign_in_with_google(app: tauri::AppHandle) -> Result<AccountStatus,
     if let Some(cloud_url) = cloud_endpoint {
         let prefs = load_preferences();
         let dev_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".to_string());
-        let ex_resp = http
-            .post(format!("{cloud_url}/v1/auth/google/exchange"))
-            .json(&serde_json::json!({
-                "code": auth_code,
-                "codeVerifier": verifier,
-                "redirectUri": redirect_uri,
-                "deviceId": prefs.device_id,
-                "deviceName": dev_name,
-                "osVersion": "Windows",
-                "appVersion": env!("CARGO_PKG_VERSION"),
-            }))
-            .send()
-            .await
-            .map_err(|e| format!("Failed to reach Aegis Cloud auth broker: {e}"))?;
+        let exchange_body = serde_json::to_vec(&serde_json::json!({
+            "code": auth_code,
+            "codeVerifier": verifier,
+            "redirectUri": redirect_uri,
+            "deviceId": prefs.device_id,
+            "deviceName": dev_name,
+            "osVersion": "Windows",
+            "appVersion": env!("CARGO_PKG_VERSION"),
+        }))
+        .map_err(|e| format!("Failed to encode sign-in request: {e}"))?;
+        let signed = client_attestation::attest_and_sign(
+            &cloud_url,
+            "POST",
+            "/v1/auth/google/exchange",
+            &exchange_body,
+        )
+        .await?;
+        let ex_resp = client_attestation::apply_signed_headers(
+            http.post(format!("{cloud_url}/v1/auth/google/exchange"))
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(exchange_body),
+            &signed,
+        )
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach Aegis Cloud auth broker: {e}"))?;
 
         if !ex_resp.status().is_success() {
             let status = ex_resp.status();
             let text = ex_resp.text().await.unwrap_or_default();
-            return Err(format!("Aegis Cloud sign-in failed (HTTP {status}): {text}"));
+            return Err(parse_cloud_auth_error(&text, status));
         }
 
         let body: serde_json::Value = ex_resp
@@ -1162,11 +1174,17 @@ async fn finalize_cloud_auth_session(
     };
 
     // Initial cloud sync: pull existing profile if revision > 0, else push local preferences.
-    if let Ok(sync_resp) = http
-        .get(format!("{cloud_url}/v1/account/sync"))
-        .bearer_auth(jwt)
+    let sync_get = match client_attestation::attest_and_sign(&cloud_url, "GET", "/v1/account/sync", &[]).await {
+        Ok(signed) => client_attestation::apply_signed_headers(
+            http.get(format!("{cloud_url}/v1/account/sync")).bearer_auth(jwt),
+            &signed,
+        )
         .send()
         .await
+        .ok(),
+        Err(_) => None,
+    };
+    if let Some(sync_resp) = sync_get
     {
         if sync_resp.status().is_success() {
             if let Ok(val) = sync_resp.json::<serde_json::Value>().await {
@@ -1204,19 +1222,33 @@ async fn finalize_cloud_auth_session(
                         })
                         .collect();
                     let bundle = build_safe_sync_bundle(&prefs, rollbacks);
-                    if let Ok(put_r) = http
-                        .put(format!("{cloud_url}/v1/account/sync"))
-                        .bearer_auth(jwt)
-                        .json(&serde_json::json!({
-                            "preferences": bundle.preferences,
-                            "history": bundle.recent_rollback_summaries,
-                        }))
+                    let put_body = serde_json::to_vec(&serde_json::json!({
+                        "preferences": bundle.preferences,
+                        "history": bundle.recent_rollback_summaries,
+                    }))
+                    .unwrap_or_default();
+                    let put_signed = client_attestation::attest_and_sign(
+                        &cloud_url,
+                        "PUT",
+                        "/v1/account/sync",
+                        &put_body,
+                    )
+                    .await;
+                    if let Ok(signed) = put_signed {
+                    if let Ok(put_r) = client_attestation::apply_signed_headers(
+                        http.put(format!("{cloud_url}/v1/account/sync"))
+                            .bearer_auth(jwt)
+                            .header(reqwest::header::CONTENT_TYPE, "application/json")
+                            .body(put_body),
+                        &signed,
+                    )
                         .send()
                         .await
                     {
                         if let Ok(pv) = put_r.json::<serde_json::Value>().await {
                             sess.sync_revision = pv.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
                         }
+                    }
                     }
                 }
             }
@@ -1271,19 +1303,31 @@ pub async fn verify_email_otp(
     let http = build_http_client()?;
     let prefs = load_preferences();
     let dev_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".to_string());
-    let resp = http
-        .post(format!("{cloud_url}/v1/auth/verify-email"))
-        .json(&serde_json::json!({
-            "email": email.trim(),
-            "code": code.trim(),
-            "deviceId": prefs.device_id,
-            "deviceName": dev_name,
-            "osVersion": "Windows",
-            "appVersion": env!("CARGO_PKG_VERSION"),
-        }))
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach Aegis Cloud: {e}"))?;
+    let verify_body = serde_json::to_vec(&serde_json::json!({
+        "email": email.trim(),
+        "code": code.trim(),
+        "deviceId": prefs.device_id,
+        "deviceName": dev_name,
+        "osVersion": "Windows",
+        "appVersion": env!("CARGO_PKG_VERSION"),
+    }))
+    .map_err(|e| format!("Failed to encode verification request: {e}"))?;
+    let signed = client_attestation::attest_and_sign(
+        &cloud_url,
+        "POST",
+        "/v1/auth/verify-email",
+        &verify_body,
+    )
+    .await?;
+    let resp = client_attestation::apply_signed_headers(
+        http.post(format!("{cloud_url}/v1/auth/verify-email"))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(verify_body),
+        &signed,
+    )
+    .send()
+    .await
+    .map_err(|e| format!("Failed to reach Aegis Cloud: {e}"))?;
 
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
@@ -1337,19 +1381,31 @@ pub async fn sign_in_with_email(
     let http = build_http_client()?;
     let prefs = load_preferences();
     let dev_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".to_string());
-    let resp = http
-        .post(format!("{cloud_url}/v1/auth/login"))
-        .json(&serde_json::json!({
-            "email": email.trim(),
-            "password": password,
-            "deviceId": prefs.device_id,
-            "deviceName": dev_name,
-            "osVersion": "Windows",
-            "appVersion": env!("CARGO_PKG_VERSION"),
-        }))
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach Aegis Cloud: {e}"))?;
+    let login_body = serde_json::to_vec(&serde_json::json!({
+        "email": email.trim(),
+        "password": password,
+        "deviceId": prefs.device_id,
+        "deviceName": dev_name,
+        "osVersion": "Windows",
+        "appVersion": env!("CARGO_PKG_VERSION"),
+    }))
+    .map_err(|e| format!("Failed to encode login request: {e}"))?;
+    let signed = client_attestation::attest_and_sign(
+        &cloud_url,
+        "POST",
+        "/v1/auth/login",
+        &login_body,
+    )
+    .await?;
+    let resp = client_attestation::apply_signed_headers(
+        http.post(format!("{cloud_url}/v1/auth/login"))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(login_body),
+        &signed,
+    )
+    .send()
+    .await
+    .map_err(|e| format!("Failed to reach Aegis Cloud: {e}"))?;
 
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
@@ -1593,16 +1649,28 @@ pub async fn sync_account_cloud(db: State<'_, DbState>) -> Result<AccountStatus,
             .collect();
         let bundle = build_safe_sync_bundle(&prefs, rollbacks);
 
-        let put_resp = http
-            .put(format!("{cloud_url}/v1/account/sync"))
-            .bearer_auth(&jwt)
-            .json(&serde_json::json!({
-                "preferences": bundle.preferences,
-                "history": bundle.recent_rollback_summaries,
-            }))
-            .send()
-            .await
-            .map_err(|e| format!("Cloud sync upload failed: {e}"))?;
+        let put_body = serde_json::to_vec(&serde_json::json!({
+            "preferences": bundle.preferences,
+            "history": bundle.recent_rollback_summaries,
+        }))
+        .map_err(|e| format!("Cloud sync upload failed: {e}"))?;
+        let signed = client_attestation::attest_and_sign(
+            &cloud_url,
+            "PUT",
+            "/v1/account/sync",
+            &put_body,
+        )
+        .await?;
+        let put_resp = client_attestation::apply_signed_headers(
+            http.put(format!("{cloud_url}/v1/account/sync"))
+                .bearer_auth(&jwt)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(put_body),
+            &signed,
+        )
+        .send()
+        .await
+        .map_err(|e| format!("Cloud sync upload failed: {e}"))?;
         if put_resp.status() == reqwest::StatusCode::UNAUTHORIZED {
             delete_session();
             return Err(tr(
@@ -1843,6 +1911,7 @@ mod tests {
             device_id: "dev-123".to_string(),
             cloud_url: String::new(),
             auto_sync: true,
+            has_completed_tour: false,
         };
         let bundle = build_safe_sync_bundle(&original, Vec::new());
         let restored = apply_imported_sync_bundle(AppPreferences::default(), &bundle);

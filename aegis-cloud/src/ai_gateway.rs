@@ -18,6 +18,9 @@ use crate::providers::{
 use crate::rate_limit::{extract_client_ip, short_ip_hash};
 use crate::AppState;
 use axum::body::Bytes;
+
+/// Upper bound for a single completion, so one request cannot pin an upstream provider.
+const MAX_OUTPUT_TOKENS: i64 = 8192;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -60,6 +63,17 @@ fn resolve_caller(headers: &HeaderMap, state: &AppState) -> Result<ResolvedCalle
             )
                 .into_response()
         })?;
+        if (claims.iat as i64) < state.db.sessions_valid_after(&claims.sub).unwrap_or(i64::MAX) {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "ok": false,
+                    "errorCode": "SESSION_REVOKED",
+                    "error": "Your session has ended. Please sign in again."
+                })),
+            )
+                .into_response());
+        }
         match state.db.get_user_by_id(&claims.sub) {
             Ok(Some(user)) if user.email_verified => {
                 if let Some(resp) = reject_if_suspended(&user) {
@@ -184,6 +198,13 @@ pub(crate) fn build_forwarded_payload(body: &mut Value, forced_model: &str) -> R
 
     if !forwarded.contains_key("messages") {
         return Err("Missing required 'messages' array.");
+    }
+    if let Some(max) = forwarded.get("max_tokens") {
+        let requested = max.as_i64().unwrap_or(MAX_OUTPUT_TOKENS);
+        forwarded.insert(
+            "max_tokens".to_string(),
+            Value::from(requested.clamp(1, MAX_OUTPUT_TOKENS)),
+        );
     }
 
     Ok(Value::Object(forwarded))
@@ -393,6 +414,22 @@ pub async fn chat_completions(
         }
         return resp;
     }
+    // Held until this handler returns, so parallel requests cannot all pass the same quota check.
+    let Some(_reservation) =
+        state
+            .quota_reservations
+            .try_reserve(&caller.subject_key, quota.used_today, quota.daily_limit)
+    else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "ok": false,
+                "errorCode": "QUOTA_BUSY",
+                "error": "Too many AI requests are already in progress for this account. Please retry shortly.",
+            })),
+        )
+            .into_response();
+    };
 
     // Only allow safe OpenAI Chat Completions fields. Never log `messages` or image data URLs.
     let forwarded = match build_forwarded_payload(&mut body, "aegis-auto") {
@@ -593,9 +630,6 @@ mod tests {
                 email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
                 otp_ttl_minutes: 10,
                 otp_resend_cooldown_secs: 60,
-                xkiro_base_url: "https://api.xkiro.com/v1/chat/completions".to_string(),
-                xkiro_api_key: Some("test-key".to_string()),
-                xkiro_model: "qwen/qwen3.8-max:free".to_string(),
                 free_daily_ai_limit: 45,
                 anon_daily_ai_limit: 5,
                 ai_ip_per_minute_limit: 12,
@@ -604,12 +638,15 @@ mod tests {
                 admin_emails: Vec::new(),
                 encryption_master_key: crate::crypto::sha256_bytes(b"unit-test-secret-key-32bytes-min"),
                 client_app_secret: "test-client-secret".to_string(),
+                allow_private_provider_urls: true,
             },
             db: crate::db::Db::open_in_memory().expect("db"),
             http: reqwest::Client::new(),
+            provider_http: reqwest::Client::new(),
             rate_limiter: crate::rate_limit::IpRateLimiter::default(),
             started_at: std::time::Instant::now(),
             attestation: crate::attestation::AttestationStore::default(),
+            quota_reservations: crate::quota_guard::QuotaReservations::default(),
         }
     }
 
@@ -706,10 +743,8 @@ mod tests {
     #[tokio::test]
     async fn zero_active_route_targets_returns_503_without_env_fallback() {
         let url = spawn_mock(200).await;
-        let mut state = test_state();
-        // A working `.env` provider is configured, and must never be contacted.
-        state.config.xkiro_base_url = format!("{url}/chat/completions");
-        state.config.xkiro_api_key = Some("env-key".to_string());
+        let state = test_state();
+        // Nothing is configured from the environment; an empty pool must answer 503.
         let empty = (503, "AI_NO_ACTIVE_PROVIDER".to_string());
         assert_eq!(chat(&state, "device-empty-1", None).await, empty);
 
@@ -740,19 +775,6 @@ mod tests {
 
         let quota = state.db.compute_quota("anon:device-empty-1", 5).unwrap();
         assert_eq!(quota.used_today, 2, "only the two served requests count");
-
-        // The bootstrap seed runs once: a restart must not resurrect deleted providers.
-        let seed = |db: &crate::db::Db| {
-            db.seed_default_xkiro_provider(&state.config.encryption_master_key, &url, "env-key", "m")
-                .unwrap()
-        };
-        let fresh = crate::db::Db::open_in_memory().unwrap();
-        assert!(seed(&fresh));
-        for p in fresh.list_ai_providers().unwrap() {
-            fresh.delete_ai_provider(&p.id).unwrap();
-        }
-        assert!(!seed(&fresh));
-        assert_eq!(fresh.count_ai_providers().unwrap(), 0);
     }
 
     async fn spawn_mock(status: u16) -> String {

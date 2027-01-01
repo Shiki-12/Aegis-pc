@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit as emitTauriEvent, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { APP_VERSION } from "../utils/appVersion";
+import { openSafeExternalUrl } from "../utils/safeExternalUrl";
 import { relaunch } from "@tauri-apps/plugin-process";
 import type {
   AccountStatus,
@@ -1502,6 +1503,7 @@ class AegisBridgeService {
       autoStartRequested: true,
       startMinimized: true,
       autoCheckUpdates: true,
+      hasCompletedTour: false,
     };
   }
 
@@ -1728,17 +1730,7 @@ class AegisBridgeService {
   }
 
   async openExternalUrl(url: string): Promise<void> {
-    if (this.state.isTauriRuntime) {
-      try {
-        await openUrl(url);
-        return;
-      } catch {
-        // Fallback below
-      }
-    }
-    if (typeof window !== "undefined") {
-      window.open(url, "_blank", "noopener,noreferrer");
-    }
+    await openSafeExternalUrl(url);
   }
 
   getStoredPillConfig(): PillConfig {
@@ -2181,7 +2173,7 @@ class AegisBridgeService {
       return await invoke<AppVersionInfo>("get_app_version_info");
     }
     return {
-      currentVersion: "1.1.0",
+      currentVersion: APP_VERSION,
       isInstalledBuild: false,
       uninstallerPath: null,
       autoUpdaterConfigured: false,
@@ -2197,15 +2189,17 @@ class AegisBridgeService {
       return await invoke<AppUpdateCheckResult>("check_and_prepare_update");
     }
     return {
-      currentVersion: "1.1.0",
-      latestVersion: "1.1.0",
+      currentVersion: APP_VERSION,
+      latestVersion: APP_VERSION,
       updateAvailable: false,
       canAutoInstall: false,
       source: "github_api",
       releaseUrl: null,
       downloadUrl: null,
       notes: null,
-      summary: "Preview Mode: You are viewing v1.1.0.",
+      summary: APP_VERSION
+        ? `Preview Mode: You are viewing v${APP_VERSION}.`
+        : "Preview Mode: You are viewing the current app version.",
       checkedAt: nowTimeStr(),
     };
   }
@@ -2254,7 +2248,7 @@ class AegisBridgeService {
       localIpv4: "192.168.1.10",
       isAdmin: false,
       motherboard: "Preview Board",
-      biosVersion: "1.0.0",
+      biosVersion: "Preview",
       architecture: "64-bit",
       ramSlotsUsed: 2,
       defaultGateway: "192.168.1.1",
@@ -2322,7 +2316,7 @@ class AegisBridgeService {
       serverName: serverName || "Preview Fleet Hub",
       serverIp: "192.168.1.10",
       serverPort: 19430,
-      joinCode: "482910",
+      joinCode: "482910573821",
     };
   }
 
@@ -2339,7 +2333,7 @@ class AegisBridgeService {
     }
     return {
       ...(await this.startFleetServer()),
-      joinCode: String(Math.floor(100000 + Math.random() * 900000)),
+      joinCode: String(Math.floor(100_000_000_000 + Math.random() * 900_000_000_000)),
     };
   }
 
