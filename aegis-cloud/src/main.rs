@@ -142,6 +142,14 @@ fn build_router(state: AppState) -> Router {
         )
         .route("/v1/admin/client-devices", get(admin::list_client_devices))
         .route(
+            "/v1/admin/client-devices/cleanup",
+            post(admin::cleanup_client_devices),
+        )
+        .route(
+            "/v1/admin/client-devices/{device_id}",
+            delete(admin::delete_client_device),
+        )
+        .route(
             "/v1/admin/client-devices/{device_id}/revoke",
             post(admin::revoke_client_device),
         )

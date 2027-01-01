@@ -1777,11 +1777,98 @@ pub async fn revoke_client_device(
     }
 }
 
+/// `DELETE /v1/admin/client-devices/{device_id}`
+pub async fn delete_client_device(
+    State(state): State<AppState>,
+    admin: AdminActor,
+    Path(device_id): Path<String>,
+) -> Response {
+    let deleted = state.db.delete_client_attestation(&device_id).and_then(|deleted| {
+        Ok((deleted, !deleted && state.db.get_client_attestation(&device_id)?.is_some()))
+    });
+    match deleted {
+        Ok((true, _)) => {
+            audit(
+                &state,
+                &admin,
+                "delete_client",
+                "client_device",
+                Some(&device_id),
+                None,
+                json!({ "deleted": true }),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true, "deleted": 1 }))).into_response()
+        }
+        Ok((false, true)) => json_error(
+            StatusCode::CONFLICT,
+            "DEVICE_REVOKED",
+            "Restore this device before deleting it. Deleting a revoked device would lift its block.",
+        ),
+        Ok((false, false)) => json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Device not found."),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+const MIN_CLEANUP_INACTIVE_DAYS: i64 = 7;
+const MAX_CLEANUP_INACTIVE_DAYS: i64 = 3650;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupClientsBody {
+    pub inactive_days: i64,
+}
+
+/// `POST /v1/admin/client-devices/cleanup`
+pub async fn cleanup_client_devices(
+    State(state): State<AppState>,
+    admin: AdminActor,
+    Json(body): Json<CleanupClientsBody>,
+) -> Response {
+    if !(MIN_CLEANUP_INACTIVE_DAYS..=MAX_CLEANUP_INACTIVE_DAYS).contains(&body.inactive_days) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_INACTIVE_DAYS",
+            "inactiveDays must be between 7 and 3650.",
+        );
+    }
+    match state
+        .db
+        .delete_inactive_client_attestations(body.inactive_days)
+    {
+        Ok(deleted) => {
+            audit(
+                &state,
+                &admin,
+                "cleanup_clients",
+                "client_device",
+                None,
+                None,
+                json!({ "inactiveDays": body.inactive_days, "deleted": deleted }),
+            );
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "deleted": deleted })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        get_settings, overview, patch_settings, require_admin, reset_quota, OverviewQuery,
-        ReasonBody, SettingsPatchBody,
+        cleanup_client_devices, delete_client_device, get_settings, overview, patch_settings,
+        require_admin, reset_quota, CleanupClientsBody, OverviewQuery, ReasonBody,
+        SettingsPatchBody,
     };
     use crate::ai_gateway::get_ai_quota;
     use crate::attestation::{error_code_for_test, signed_headers_for_test};
@@ -2142,6 +2229,59 @@ mod tests {
         assert_eq!(setting("guest_ai_enabled").as_deref(), Some("false"));
         assert_eq!(setting("strict_client_signing"), None);
         assert_eq!(audit_total(), 2);
+    }
+
+    #[tokio::test]
+    async fn deleting_client_devices_never_lifts_a_revocation() {
+        let state = test_state(vec!["admin@example.com".to_string()]);
+        let admin = verified_user(&state, "admin@example.com");
+        let jwt = issue_jwt(&admin.id, &admin.email, "free", &state.config.jwt_secret).unwrap();
+        let actor = || require_admin(&state, &bearer(&jwt)).unwrap();
+        for id in ["device-active", "device-revoked"] {
+            state
+                .db
+                .upsert_client_attestation(id, "secret", Some("1.1.0"), Some("Windows"))
+                .unwrap();
+        }
+        state
+            .db
+            .set_client_revoked("device-revoked", true, Some("abuse"))
+            .unwrap();
+        let exists = |id: &str| state.db.get_client_attestation(id).unwrap().is_some();
+        let delete = |id: &str| {
+            delete_client_device(State(state.clone()), actor(), Path(id.to_string()))
+        };
+
+        let resp = delete("device-revoked").await;
+        assert_eq!(
+            error_code_for_test(resp).await,
+            (409, "DEVICE_REVOKED".to_string())
+        );
+        assert!(exists("device-revoked"));
+
+        // Recently seen and revoked devices both survive a cleanup.
+        let cleanup = |days: i64| {
+            cleanup_client_devices(
+                State(state.clone()),
+                actor(),
+                Json(CleanupClientsBody { inactive_days: days }),
+            )
+        };
+        assert_eq!(cleanup(7).await.status(), StatusCode::OK);
+        assert!(exists("device-active"));
+        assert_eq!(cleanup(0).await.status(), StatusCode::BAD_REQUEST);
+        // A negative window puts the cutoff in the future, so every device counts as inactive.
+        assert_eq!(state.db.delete_inactive_client_attestations(-1).unwrap(), 1);
+        assert!(!exists("device-active"));
+        assert!(exists("device-revoked"));
+
+        state.db.set_client_revoked("device-revoked", false, None).unwrap();
+        assert_eq!(delete("device-revoked").await.status(), StatusCode::OK);
+        assert!(!exists("device-revoked"));
+        assert_eq!(delete("device-revoked").await.status(), StatusCode::NOT_FOUND);
+
+        assert_eq!(state.db.list_audit_logs(Some("delete_client"), 1, 50).unwrap().1, 1);
+        assert_eq!(state.db.list_audit_logs(Some("cleanup_clients"), 1, 50).unwrap().1, 1);
     }
 
     #[tokio::test]
