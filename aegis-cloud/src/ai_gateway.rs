@@ -3,16 +3,19 @@
 //! - Forces `model` to `XKIRO_MODEL` from server `.env` (prevents client model spoofing).
 //! - Enforces daily quotas for both authenticated users (`Bearer JWT`) and anonymous devices (`X-Aegis-Device-Id`).
 
+use crate::attestation::enforce_client_attestation;
 use crate::auth::{extract_bearer_token, verify_jwt};
 use crate::controls::{
     client_ip_string, guest_ai_disabled_response, ip_is_whitelisted, record_traffic,
     reject_if_ip_blocked, reject_if_quota_blocked, reject_if_suspended, runtime_controls,
 };
 use crate::db::effective_daily_limit;
+use crate::providers::{dispatch_chat, is_failover_status, order_route_targets};
 use crate::rate_limit::{extract_client_ip, short_ip_hash};
 use crate::AppState;
+use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
@@ -135,6 +138,11 @@ pub async fn get_ai_quota(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
+    if let Err(resp) =
+        enforce_client_attestation(&state, &Method::GET, "/v1/ai/quota", &headers, &[])
+    {
+        return resp;
+    }
     let client_ip = extract_client_ip(peer, &headers);
     if let Some(resp) = reject_if_ip_blocked(&state, client_ip) {
         return resp;
@@ -234,20 +242,62 @@ async fn post_upstream_with_retry(
     Err(last_err.expect("upstream retry loop must return a response or error"))
 }
 
+fn gateway_unavailable() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({ "ok": false, "error": "Managed AI Gateway is not configured on this server." })),
+    )
+        .into_response()
+}
+
+fn friendly_all_targets_failed() -> Response {
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({
+            "ok": false,
+            "errorCode": "AI_UPSTREAM_UNAVAILABLE",
+            "error": "All AI providers are temporarily unavailable. Please retry shortly.",
+        })),
+    )
+        .into_response()
+}
+
 /// `POST /v1/ai/chat/completions`
 pub async fn chat_completions(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(mut body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
-    let Some(ref api_key) = state.config.xkiro_api_key else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "ok": false, "error": "Managed AI Gateway is not configured on this server." })),
-        )
-            .into_response();
+    if let Err(resp) = enforce_client_attestation(
+        &state,
+        &Method::POST,
+        "/v1/ai/chat/completions",
+        &headers,
+        &raw_body,
+    ) {
+        return resp;
+    }
+
+    let mut body: Value = match serde_json::from_slice(&raw_body) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": "Request body must be valid JSON." })),
+            )
+                .into_response();
+        }
     };
+
+    let pool_ready = state
+        .db
+        .list_active_route_targets("aegis-auto")
+        .map(|t| !t.is_empty())
+        .unwrap_or(false);
+    if !pool_ready && state.config.xkiro_api_key.is_none() {
+        return gateway_unavailable();
+    }
 
     let client_ip = extract_client_ip(peer, &headers);
     let ip_str = client_ip_string(peer, &headers);
@@ -385,9 +435,8 @@ pub async fn chat_completions(
         return resp;
     }
 
-    // Only allow safe OpenAI Chat Completions fields & FORCE server-configured model.
-    // Never log `messages` or base64 `image_url` data URLs.
-    let forwarded = match build_forwarded_payload(&mut body, &runtime.active_ai_model) {
+    // Only allow safe OpenAI Chat Completions fields. Never log `messages` or image data URLs.
+    let forwarded = match build_forwarded_payload(&mut body, "aegis-auto") {
         Ok(payload) => payload,
         Err(msg) => {
             return (
@@ -399,52 +448,57 @@ pub async fn chat_completions(
     };
 
     let started = Instant::now();
-    let upstream_res = post_upstream_with_retry(&state, api_key, &forwarded).await;
-
+    let routed = route_chat_completions(&state, &forwarded).await;
     let latency_ms = started.elapsed().as_millis() as i64;
 
-    match upstream_res {
-        Ok(upstream) => {
-            let status_code = upstream.status();
-            let raw_text = upstream.text().await.unwrap_or_default();
-            let parsed_json: Value = serde_json::from_str(&raw_text)
-                .unwrap_or_else(|_| json!({ "raw": raw_text }));
-
-            let prompt_tokens = parsed_json
+    match routed {
+        Ok(success) => {
+            let prompt_tokens = success
+                .body
                 .get("usage")
                 .and_then(|u| u.get("prompt_tokens"))
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
-            let completion_tokens = parsed_json
+            let completion_tokens = success
+                .body
                 .get("usage")
                 .and_then(|u| u.get("completion_tokens"))
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
-
-            // Commit at most one quota unit, and only after a successful upstream response.
-            // Transient 409/502/503/504 (after internal retries) and network errors never decrement the daily cap.
-            let next_remaining = if should_commit_quota(status_code.as_u16()) {
-                let _ = state.db.record_ai_usage(
-                    &caller.subject_key,
-                    &runtime.active_ai_model,
-                    prompt_tokens,
-                    completion_tokens,
-                    status_code.as_u16() as i64,
-                    latency_ms,
-                );
-                (quota.remaining_today - 1).max(0)
-            } else {
-                quota.remaining_today
-            };
-
-            let event_type = if should_commit_quota(status_code.as_u16()) {
-                "ai_ok"
-            } else if status_code.as_u16() == 429 {
+            let _ = state.db.record_ai_usage(
+                &caller.subject_key,
+                &success.model,
+                prompt_tokens,
+                completion_tokens,
+                success.status as i64,
+                latency_ms,
+            );
+            record_traffic(
+                &state,
+                "ai_ok",
+                caller.user_id.as_deref(),
+                caller.device_id.as_deref(),
+                Some(&ip_str),
+                Some(success.status as i64),
+                Some(&success.model),
+                Some(latency_ms),
+            );
+            let next_remaining = (quota.remaining_today - 1).max(0);
+            let axum_status = StatusCode::from_u16(success.status).unwrap_or(StatusCode::OK);
+            let mut resp = (axum_status, Json(success.body)).into_response();
+            if let Ok(hv) = HeaderValue::from_str(&next_remaining.to_string()) {
+                resp.headers_mut().insert("x-aegis-quota-remaining", hv);
+            }
+            if let Ok(hv) = HeaderValue::from_str(&success.provider_name) {
+                resp.headers_mut().insert("x-aegis-routed-provider", hv);
+            }
+            resp
+        }
+        Err(fail) => {
+            let event_type = if fail.status == 429 {
                 "ai_429"
-            } else if status_code.as_u16() >= 500 {
-                "ai_5xx"
             } else {
-                "ai_blocked"
+                "ai_5xx"
             };
             record_traffic(
                 &state,
@@ -452,37 +506,117 @@ pub async fn chat_completions(
                 caller.user_id.as_deref(),
                 caller.device_id.as_deref(),
                 Some(&ip_str),
-                Some(status_code.as_u16() as i64),
+                Some(fail.status as i64),
                 Some(&runtime.active_ai_model),
                 Some(latency_ms),
             );
+            friendly_all_targets_failed()
+        }
+    }
+}
 
-            let axum_status =
-                StatusCode::from_u16(status_code.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-            let mut resp = (axum_status, Json(parsed_json)).into_response();
-            if let Ok(hv) = HeaderValue::from_str(&next_remaining.to_string()) {
-                resp.headers_mut().insert("x-aegis-quota-remaining", hv);
+#[derive(Debug)]
+struct RouteSuccess {
+    status: u16,
+    body: Value,
+    provider_name: String,
+    model: String,
+}
+
+#[derive(Debug)]
+struct RouteFailure {
+    status: u16,
+}
+
+async fn route_chat_completions(
+    state: &AppState,
+    forwarded: &Value,
+) -> Result<RouteSuccess, RouteFailure> {
+    let runtime = runtime_controls(state);
+    let targets = state
+        .db
+        .list_active_route_targets("aegis-auto")
+        .unwrap_or_default();
+    if targets.is_empty() {
+        return legacy_xkiro_dispatch(state, forwarded).await;
+    }
+    let ordered = order_route_targets(&runtime.auto_routing_strategy, targets);
+    let mut last_status = 502u16;
+    for target in ordered {
+        let started = Instant::now();
+        match dispatch_chat(state, &target, forwarded).await {
+            Ok((status, body)) if (200..400).contains(&status) => {
+                let latency_ms = started.elapsed().as_millis() as i64;
+                let _ = state
+                    .db
+                    .record_provider_success(&target.provider_id, latency_ms);
+                return Ok(RouteSuccess {
+                    status,
+                    body,
+                    provider_name: target.provider_name,
+                    model: target.remote_model_id,
+                });
             }
-            resp
+            Ok((status, _)) => {
+                last_status = status;
+                if is_failover_status(status) {
+                    let _ = state.db.record_provider_failure(
+                        &target.provider_id,
+                        &format!("HTTP {status}"),
+                        runtime.circuit_breaker_threshold,
+                        runtime.circuit_breaker_cooldown_secs,
+                    );
+                }
+                continue;
+            }
+            Err(err) => {
+                last_status = 502;
+                let _ = state.db.record_provider_failure(
+                    &target.provider_id,
+                    &err,
+                    runtime.circuit_breaker_threshold,
+                    runtime.circuit_breaker_cooldown_secs,
+                );
+                continue;
+            }
         }
-        Err(e) => {
-            tracing::warn!("Upstream AI gateway error: {e}");
-            record_traffic(
-                &state,
-                "ai_5xx",
-                caller.user_id.as_deref(),
-                caller.device_id.as_deref(),
-                Some(&ip_str),
-                Some(502),
-                Some(&runtime.active_ai_model),
-                Some(latency_ms),
-            );
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "ok": false, "error": "Upstream AI provider unreachable." })),
-            )
-                .into_response()
+    }
+    Err(RouteFailure { status: last_status })
+}
+
+async fn legacy_xkiro_dispatch(
+    state: &AppState,
+    forwarded: &Value,
+) -> Result<RouteSuccess, RouteFailure> {
+    let Some(ref api_key) = state.config.xkiro_api_key else {
+        return Err(RouteFailure { status: 503 });
+    };
+    let runtime = runtime_controls(state);
+    let mut payload = forwarded.clone();
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "model".to_string(),
+            Value::String(runtime.active_ai_model.clone()),
+        );
+    }
+    match post_upstream_with_retry(state, api_key, &payload).await {
+        Ok(upstream) => {
+            let status = upstream.status().as_u16();
+            let raw_text = upstream.text().await.unwrap_or_default();
+            let parsed: Value =
+                serde_json::from_str(&raw_text).unwrap_or_else(|_| json!({ "raw": raw_text }));
+            if should_commit_quota(status) {
+                Ok(RouteSuccess {
+                    status,
+                    body: parsed,
+                    provider_name: "Default Xkiro".to_string(),
+                    model: runtime.active_ai_model,
+                })
+            } else {
+                Err(RouteFailure { status })
+            }
         }
+        Err(_) => Err(RouteFailure { status: 502 }),
     }
 }
 
@@ -529,5 +663,201 @@ mod tests {
         let after_ok = db.compute_quota(subject, limit).expect("after ok");
         assert_eq!(after_ok.used_today, 1);
         assert_eq!(after_ok.remaining_today, 4);
+    }
+
+    fn test_state() -> crate::AppState {
+        crate::AppState {
+            config: crate::config::AppConfig {
+                bind_addr: "127.0.0.1".to_string(),
+                port: 0,
+                database_path: ":memory:".to_string(),
+                jwt_secret: "unit-test-secret-key-32bytes-min".to_string(),
+                google_client_id: None,
+                google_client_secret: None,
+                google_web_client_id: None,
+                resend_api_key: None,
+                email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
+                otp_ttl_minutes: 10,
+                otp_resend_cooldown_secs: 60,
+                xkiro_base_url: "https://api.xkiro.com/v1/chat/completions".to_string(),
+                xkiro_api_key: Some("test-key".to_string()),
+                xkiro_model: "qwen/qwen3.8-max:free".to_string(),
+                free_daily_ai_limit: 45,
+                anon_daily_ai_limit: 5,
+                ai_ip_per_minute_limit: 12,
+                ai_anon_ip_daily_limit: 10,
+                auth_ip_per_minute_limit: 10,
+                admin_emails: Vec::new(),
+                encryption_master_key: crate::crypto::sha256_bytes(b"unit-test-secret-key-32bytes-min"),
+                client_app_secret: "test-client-secret".to_string(),
+            },
+            db: crate::db::Db::open_in_memory().expect("db"),
+            http: reqwest::Client::new(),
+            rate_limiter: crate::rate_limit::IpRateLimiter::default(),
+            started_at: std::time::Instant::now(),
+            attestation: crate::attestation::AttestationStore::default(),
+        }
+    }
+
+    async fn spawn_mock(status: u16) -> String {
+        use axum::routing::post;
+        use axum::{Json, Router};
+        let app = Router::new().route(
+            "/chat/completions",
+            post(move || async move {
+                (
+                    axum::http::StatusCode::from_u16(status).unwrap(),
+                    Json(serde_json::json!({
+                        "choices": [{ "message": { "role": "assistant", "content": "OK" } }],
+                        "usage": { "prompt_tokens": 1, "completion_tokens": 1 }
+                    })),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{addr}")
+    }
+
+    fn insert_provider_with_model(
+        state: &crate::AppState,
+        name: &str,
+        base_url: &str,
+        priority: i64,
+        weight: i64,
+    ) -> (String, String) {
+        let now = chrono::Utc::now().to_rfc3339();
+        let provider_id = uuid::Uuid::new_v4().to_string();
+        let model_id = uuid::Uuid::new_v4().to_string();
+        let encrypted =
+            crate::crypto::encrypt_secret(&state.config.encryption_master_key, "sk-test-key").unwrap();
+        state
+            .db
+            .insert_ai_provider(&crate::db::AiProviderRecord {
+                id: provider_id.clone(),
+                name: name.to_string(),
+                adapter_type: "openai_compatible".to_string(),
+                base_url: base_url.to_string(),
+                api_key_encrypted: encrypted,
+                api_key_hint: "••••-key".to_string(),
+                custom_headers_json: None,
+                enabled: true,
+                priority,
+                weight,
+                health_status: "unknown".to_string(),
+                last_latency_ms: None,
+                last_error: None,
+                consecutive_failures: 0,
+                cooldown_until: None,
+                last_checked_at: None,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            })
+            .unwrap();
+        state
+            .db
+            .upsert_ai_model(&crate::db::AiModelRecord {
+                id: model_id.clone(),
+                provider_id: provider_id.clone(),
+                remote_model_id: format!("{name}-model"),
+                display_name: format!("{name}-model"),
+                owned_by: None,
+                context_window: None,
+                supports_vision: false,
+                supports_tools: true,
+                enabled: true,
+                probe_status: "untested".to_string(),
+                last_probe_latency_ms: None,
+                last_probe_error: None,
+                last_checked_at: None,
+                created_at: now,
+            })
+            .unwrap();
+        state
+            .db
+            .insert_route_target("aegis-auto", &provider_id, &model_id, priority, weight)
+            .unwrap();
+        (provider_id, model_id)
+    }
+
+    #[tokio::test]
+    async fn auto_router_failover_skips_failing_provider_and_triggers_cooldown() {
+        let state = test_state();
+        let fail_url = spawn_mock(503).await;
+        let ok_url = spawn_mock(200).await;
+        let (fail_id, _) = insert_provider_with_model(&state, "Failing", &fail_url, 1, 100);
+        let _ = insert_provider_with_model(&state, "Healthy", &ok_url, 2, 100);
+        state
+            .db
+            .upsert_setting("circuit_breaker_threshold", "1", "test")
+            .unwrap();
+        state
+            .db
+            .upsert_setting("auto_routing_strategy", "failover", "test")
+            .unwrap();
+
+        let payload = serde_json::json!({
+            "model": "aegis-auto",
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        let result = super::route_chat_completions(&state, &payload)
+            .await
+            .expect("failover should succeed");
+        assert_eq!(result.provider_name, "Healthy");
+        let failed = state.db.get_ai_provider(&fail_id).unwrap().unwrap();
+        assert_eq!(failed.health_status, "cooldown");
+        assert!(failed.cooldown_until.is_some());
+        assert_eq!(failed.consecutive_failures, 1);
+    }
+
+    #[tokio::test]
+    async fn auto_router_weighted_distributes_and_falls_back_cleanly() {
+        let state = test_state();
+        let a_url = spawn_mock(200).await;
+        let b_url = spawn_mock(200).await;
+        let _ = insert_provider_with_model(&state, "Alpha", &a_url, 100, 50);
+        let _ = insert_provider_with_model(&state, "Beta", &b_url, 100, 50);
+
+        let targets = state.db.list_active_route_targets("aegis-auto").unwrap();
+        let mut first_alpha = 0;
+        let mut first_beta = 0;
+        for _ in 0..80 {
+            let ordered = crate::providers::order_route_targets("weighted", targets.clone());
+            if ordered[0].provider_name == "Alpha" {
+                first_alpha += 1;
+            } else {
+                first_beta += 1;
+            }
+        }
+        assert!(first_alpha > 10, "weighted routing should pick Alpha sometimes");
+        assert!(first_beta > 10, "weighted routing should pick Beta sometimes");
+
+        let fail_url = spawn_mock(503).await;
+        let ok_url = spawn_mock(200).await;
+        let state = test_state();
+        let _ = insert_provider_with_model(&state, "Alpha", &fail_url, 100, 100);
+        let _ = insert_provider_with_model(&state, "Beta", &ok_url, 100, 1);
+        state
+            .db
+            .upsert_setting("auto_routing_strategy", "weighted", "test")
+            .unwrap();
+        // Force Alpha to be attempted by making it the only high-weight target; fallback still works
+        // even if weighted shuffle picks the failing provider first.
+        let payload = serde_json::json!({
+            "model": "aegis-auto",
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        let mut saw_success = false;
+        for _ in 0..8 {
+            if let Ok(result) = super::route_chat_completions(&state, &payload).await {
+                assert_eq!(result.provider_name, "Beta");
+                saw_success = true;
+                break;
+            }
+        }
+        assert!(saw_success, "weighted router must fail over to the healthy provider");
     }
 }

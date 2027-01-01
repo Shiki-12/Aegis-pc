@@ -267,7 +267,89 @@ fn apply_admin_migrations(conn: &Connection) -> rusqlite::Result<()> {
     )?;
 
     prune_traffic_events_locked(conn)?;
+    apply_ai_gateway_migrations(conn)?;
     Ok(())
+}
+
+fn apply_ai_gateway_migrations(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS ai_providers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            adapter_type TEXT NOT NULL,
+            base_url TEXT NOT NULL,
+            api_key_encrypted TEXT NOT NULL,
+            api_key_hint TEXT NOT NULL,
+            custom_headers_json TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            priority INTEGER NOT NULL DEFAULT 100,
+            weight INTEGER NOT NULL DEFAULT 100,
+            health_status TEXT NOT NULL DEFAULT 'unknown',
+            last_latency_ms INTEGER,
+            last_error TEXT,
+            consecutive_failures INTEGER NOT NULL DEFAULT 0,
+            cooldown_until TEXT,
+            last_checked_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS ai_models (
+            id TEXT PRIMARY KEY,
+            provider_id TEXT NOT NULL REFERENCES ai_providers(id) ON DELETE CASCADE,
+            remote_model_id TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            owned_by TEXT,
+            context_window INTEGER,
+            supports_vision INTEGER NOT NULL DEFAULT 0,
+            supports_tools INTEGER NOT NULL DEFAULT 1,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            probe_status TEXT NOT NULL DEFAULT 'untested',
+            last_probe_latency_ms INTEGER,
+            last_probe_error TEXT,
+            last_checked_at TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE(provider_id, remote_model_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS ai_route_targets (
+            id TEXT PRIMARY KEY,
+            route_name TEXT NOT NULL DEFAULT 'aegis-auto',
+            provider_id TEXT NOT NULL REFERENCES ai_providers(id) ON DELETE CASCADE,
+            model_id TEXT NOT NULL REFERENCES ai_models(id) ON DELETE CASCADE,
+            priority INTEGER NOT NULL DEFAULT 100,
+            weight INTEGER NOT NULL DEFAULT 100,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            UNIQUE(route_name, model_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS client_attestations (
+            device_id TEXT PRIMARY KEY,
+            secret_encrypted TEXT NOT NULL,
+            app_version TEXT,
+            os_info TEXT,
+            revoked INTEGER NOT NULL DEFAULT 0,
+            revoked_reason TEXT,
+            first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            request_count INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_ai_models_provider
+            ON ai_models(provider_id);
+        CREATE INDEX IF NOT EXISTS idx_ai_route_targets_route
+            ON ai_route_targets(route_name, enabled);
+
+        INSERT OR IGNORE INTO system_settings (key, value, updated_at, updated_by)
+        VALUES
+            ('auto_routing_strategy', 'failover', datetime('now'), 'system'),
+            ('strict_client_signing', 'false', datetime('now'), 'system'),
+            ('circuit_breaker_threshold', '3', datetime('now'), 'system'),
+            ('circuit_breaker_cooldown_secs', '120', datetime('now'), 'system');
+        ",
+    )
 }
 
 fn prune_traffic_events_locked(conn: &Connection) -> rusqlite::Result<usize> {
@@ -1072,6 +1154,33 @@ impl Db {
             .flatten()
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(config.ai_anon_ip_daily_limit);
+        let auto_routing_strategy = self
+            .get_setting("auto_routing_strategy")
+            .ok()
+            .flatten()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| v == "weighted" || v == "failover")
+            .unwrap_or_else(|| "failover".to_string());
+        let strict_client_signing = self
+            .get_setting("strict_client_signing")
+            .ok()
+            .flatten()
+            .map(|v| v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let circuit_breaker_threshold = self
+            .get_setting("circuit_breaker_threshold")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(3);
+        let circuit_breaker_cooldown_secs = self
+            .get_setting("circuit_breaker_cooldown_secs")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(120);
 
         RuntimeControls {
             guest_ai_enabled,
@@ -1079,6 +1188,10 @@ impl Db {
             guest_daily_limit,
             verified_daily_limit,
             anon_ip_daily_limit,
+            auto_routing_strategy,
+            strict_client_signing,
+            circuit_breaker_threshold,
+            circuit_breaker_cooldown_secs,
         }
     }
 
@@ -1322,6 +1435,10 @@ pub struct RuntimeControls {
     pub guest_daily_limit: i64,
     pub verified_daily_limit: i64,
     pub anon_ip_daily_limit: u32,
+    pub auto_routing_strategy: String,
+    pub strict_client_signing: bool,
+    pub circuit_breaker_threshold: u32,
+    pub circuit_breaker_cooldown_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2000,4 +2117,784 @@ fn split_os_family(os_version: &str) -> (String, String) {
         "other"
     };
     (family.to_string(), raw.to_string())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProviderRecord {
+    pub id: String,
+    pub name: String,
+    pub adapter_type: String,
+    pub base_url: String,
+    #[serde(skip_serializing)]
+    pub api_key_encrypted: String,
+    pub api_key_hint: String,
+    pub custom_headers_json: Option<String>,
+    pub enabled: bool,
+    pub priority: i64,
+    pub weight: i64,
+    pub health_status: String,
+    pub last_latency_ms: Option<i64>,
+    pub last_error: Option<String>,
+    pub consecutive_failures: i64,
+    pub cooldown_until: Option<String>,
+    pub last_checked_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiModelRecord {
+    pub id: String,
+    pub provider_id: String,
+    pub remote_model_id: String,
+    pub display_name: String,
+    pub owned_by: Option<String>,
+    pub context_window: Option<i64>,
+    pub supports_vision: bool,
+    pub supports_tools: bool,
+    pub enabled: bool,
+    pub probe_status: String,
+    pub last_probe_latency_ms: Option<i64>,
+    pub last_probe_error: Option<String>,
+    pub last_checked_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AiRouteTarget {
+    pub id: String,
+    pub route_name: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub priority: i64,
+    pub weight: i64,
+    pub enabled: bool,
+    pub provider_name: String,
+    pub adapter_type: String,
+    pub base_url: String,
+    pub api_key_encrypted: String,
+    pub custom_headers_json: Option<String>,
+    pub remote_model_id: String,
+    pub display_name: String,
+    pub provider_priority: i64,
+    pub health_status: String,
+    pub cooldown_until: Option<String>,
+    pub consecutive_failures: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientAttestationRecord {
+    pub device_id: String,
+    #[serde(skip_serializing)]
+    pub secret_encrypted: String,
+    pub app_version: Option<String>,
+    pub os_info: Option<String>,
+    pub revoked: bool,
+    pub revoked_reason: Option<String>,
+    pub first_seen_at: String,
+    pub last_seen_at: String,
+    pub request_count: i64,
+}
+
+fn map_provider_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiProviderRecord> {
+    Ok(AiProviderRecord {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        adapter_type: row.get(2)?,
+        base_url: row.get(3)?,
+        api_key_encrypted: row.get(4)?,
+        api_key_hint: row.get(5)?,
+        custom_headers_json: row.get(6)?,
+        enabled: row.get::<_, i64>(7)? != 0,
+        priority: row.get(8)?,
+        weight: row.get(9)?,
+        health_status: row.get(10)?,
+        last_latency_ms: row.get(11)?,
+        last_error: row.get(12)?,
+        consecutive_failures: row.get(13)?,
+        cooldown_until: row.get(14)?,
+        last_checked_at: row.get(15)?,
+        created_at: row.get(16)?,
+        updated_at: row.get(17)?,
+    })
+}
+
+const PROVIDER_COLS: &str = "id, name, adapter_type, base_url, api_key_encrypted, api_key_hint, custom_headers_json, enabled, priority, weight, health_status, last_latency_ms, last_error, consecutive_failures, cooldown_until, last_checked_at, created_at, updated_at";
+
+fn map_model_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiModelRecord> {
+    Ok(AiModelRecord {
+        id: row.get(0)?,
+        provider_id: row.get(1)?,
+        remote_model_id: row.get(2)?,
+        display_name: row.get(3)?,
+        owned_by: row.get(4)?,
+        context_window: row.get(5)?,
+        supports_vision: row.get::<_, i64>(6)? != 0,
+        supports_tools: row.get::<_, i64>(7)? != 0,
+        enabled: row.get::<_, i64>(8)? != 0,
+        probe_status: row.get(9)?,
+        last_probe_latency_ms: row.get(10)?,
+        last_probe_error: row.get(11)?,
+        last_checked_at: row.get(12)?,
+        created_at: row.get(13)?,
+    })
+}
+
+const MODEL_COLS: &str = "id, provider_id, remote_model_id, display_name, owned_by, context_window, supports_vision, supports_tools, enabled, probe_status, last_probe_latency_ms, last_probe_error, last_checked_at, created_at";
+
+impl Db {
+    pub fn count_ai_providers(&self) -> Result<i64, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.query_row("SELECT COUNT(*) FROM ai_providers", [], |row| row.get(0))
+            .map_err(|e| format!("Count providers error: {e}"))
+    }
+
+    pub fn list_ai_providers(&self) -> Result<Vec<AiProviderRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {PROVIDER_COLS} FROM ai_providers ORDER BY priority ASC, name ASC"
+            ))
+            .map_err(|e| format!("Prepare providers error: {e}"))?;
+        let rows = stmt
+            .query_map([], map_provider_row)
+            .map_err(|e| format!("Read providers error: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn get_ai_provider(&self, id: &str) -> Result<Option<AiProviderRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.query_row(
+            &format!("SELECT {PROVIDER_COLS} FROM ai_providers WHERE id = ?1"),
+            params![id],
+            map_provider_row,
+        )
+        .optional()
+        .map_err(|e| format!("Get provider error: {e}"))
+    }
+
+    pub fn insert_ai_provider(&self, provider: &AiProviderRecord) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "INSERT INTO ai_providers (
+                id, name, adapter_type, base_url, api_key_encrypted, api_key_hint,
+                custom_headers_json, enabled, priority, weight, health_status,
+                last_latency_ms, last_error, consecutive_failures, cooldown_until,
+                last_checked_at, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            params![
+                provider.id,
+                provider.name,
+                provider.adapter_type,
+                provider.base_url,
+                provider.api_key_encrypted,
+                provider.api_key_hint,
+                provider.custom_headers_json,
+                if provider.enabled { 1 } else { 0 },
+                provider.priority,
+                provider.weight,
+                provider.health_status,
+                provider.last_latency_ms,
+                provider.last_error,
+                provider.consecutive_failures,
+                provider.cooldown_until,
+                provider.last_checked_at,
+                provider.created_at,
+                provider.updated_at
+            ],
+        )
+        .map_err(|e| format!("Insert provider error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn update_ai_provider(&self, provider: &AiProviderRecord) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let affected = conn
+            .execute(
+                "UPDATE ai_providers SET
+                    name = ?2, adapter_type = ?3, base_url = ?4, api_key_encrypted = ?5,
+                    api_key_hint = ?6, custom_headers_json = ?7, enabled = ?8, priority = ?9,
+                    weight = ?10, updated_at = ?11
+                 WHERE id = ?1",
+                params![
+                    provider.id,
+                    provider.name,
+                    provider.adapter_type,
+                    provider.base_url,
+                    provider.api_key_encrypted,
+                    provider.api_key_hint,
+                    provider.custom_headers_json,
+                    if provider.enabled { 1 } else { 0 },
+                    provider.priority,
+                    provider.weight,
+                    provider.updated_at
+                ],
+            )
+            .map_err(|e| format!("Update provider error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    pub fn delete_ai_provider(&self, id: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let affected = conn
+            .execute("DELETE FROM ai_providers WHERE id = ?1", params![id])
+            .map_err(|e| format!("Delete provider error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    pub fn update_provider_health(
+        &self,
+        id: &str,
+        health_status: &str,
+        last_latency_ms: Option<i64>,
+        last_error: Option<&str>,
+        consecutive_failures: i64,
+        cooldown_until: Option<&str>,
+    ) -> Result<(), String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "UPDATE ai_providers SET
+                health_status = ?2, last_latency_ms = ?3, last_error = ?4,
+                consecutive_failures = ?5, cooldown_until = ?6, last_checked_at = ?7, updated_at = ?7
+             WHERE id = ?1",
+            params![
+                id,
+                health_status,
+                last_latency_ms,
+                last_error,
+                consecutive_failures,
+                cooldown_until,
+                now
+            ],
+        )
+        .map_err(|e| format!("Update provider health error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn reset_provider_cooldown(&self, id: &str) -> Result<bool, String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let affected = conn
+            .execute(
+                "UPDATE ai_providers SET
+                    health_status = 'unknown', consecutive_failures = 0,
+                    cooldown_until = NULL, last_error = NULL, updated_at = ?2
+                 WHERE id = ?1",
+                params![id, now],
+            )
+            .map_err(|e| format!("Reset provider cooldown error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    pub fn record_provider_success(&self, id: &str, latency_ms: i64) -> Result<(), String> {
+        self.update_provider_health(id, "healthy", Some(latency_ms), None, 0, None)
+    }
+
+    pub fn record_provider_failure(
+        &self,
+        id: &str,
+        error: &str,
+        threshold: u32,
+        cooldown_secs: u64,
+    ) -> Result<(), String> {
+        let provider = self
+            .get_ai_provider(id)?
+            .ok_or_else(|| "Provider not found.".to_string())?;
+        let failures = provider.consecutive_failures + 1;
+        let (status, cooldown) = if failures >= threshold as i64 {
+            let until = (Utc::now() + Duration::seconds(cooldown_secs as i64)).to_rfc3339();
+            ("cooldown", Some(until))
+        } else {
+            ("degraded", None)
+        };
+        self.update_provider_health(
+            id,
+            status,
+            provider.last_latency_ms,
+            Some(error),
+            failures,
+            cooldown.as_deref(),
+        )
+    }
+
+    pub fn list_ai_models(
+        &self,
+        provider_id: &str,
+        search: &str,
+    ) -> Result<Vec<AiModelRecord>, String> {
+        let like = format!("%{}%", search.trim().to_ascii_lowercase());
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {MODEL_COLS} FROM ai_models
+                 WHERE provider_id = ?1
+                   AND (?2 = '%%' OR LOWER(remote_model_id) LIKE ?2 OR LOWER(display_name) LIKE ?2)
+                 ORDER BY display_name ASC"
+            ))
+            .map_err(|e| format!("Prepare models error: {e}"))?;
+        let rows = stmt
+            .query_map(params![provider_id, like], map_model_row)
+            .map_err(|e| format!("Read models error: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn get_ai_model(&self, id: &str) -> Result<Option<AiModelRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.query_row(
+            &format!("SELECT {MODEL_COLS} FROM ai_models WHERE id = ?1"),
+            params![id],
+            map_model_row,
+        )
+        .optional()
+        .map_err(|e| format!("Get model error: {e}"))
+    }
+
+    pub fn upsert_ai_model(&self, model: &AiModelRecord) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT id FROM ai_models WHERE provider_id = ?1 AND remote_model_id = ?2",
+                params![model.provider_id, model.remote_model_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Lookup model error: {e}"))?;
+        if let Some(id) = existing {
+            conn.execute(
+                "UPDATE ai_models SET
+                    display_name = ?2, owned_by = ?3, context_window = ?4,
+                    supports_vision = CASE WHEN supports_vision = 1 THEN 1 ELSE ?5 END,
+                    supports_tools = CASE WHEN supports_tools = 1 THEN 1 ELSE ?6 END
+                 WHERE id = ?1",
+                params![
+                    id,
+                    model.display_name,
+                    model.owned_by,
+                    model.context_window,
+                    if model.supports_vision { 1 } else { 0 },
+                    if model.supports_tools { 1 } else { 0 }
+                ],
+            )
+            .map_err(|e| format!("Update model error: {e}"))?;
+            Ok(false)
+        } else {
+            conn.execute(
+                "INSERT INTO ai_models (
+                    id, provider_id, remote_model_id, display_name, owned_by, context_window,
+                    supports_vision, supports_tools, enabled, probe_status, last_probe_latency_ms,
+                    last_probe_error, last_checked_at, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    model.id,
+                    model.provider_id,
+                    model.remote_model_id,
+                    model.display_name,
+                    model.owned_by,
+                    model.context_window,
+                    if model.supports_vision { 1 } else { 0 },
+                    if model.supports_tools { 1 } else { 0 },
+                    if model.enabled { 1 } else { 0 },
+                    model.probe_status,
+                    model.last_probe_latency_ms,
+                    model.last_probe_error,
+                    model.last_checked_at,
+                    model.created_at
+                ],
+            )
+            .map_err(|e| format!("Insert model error: {e}"))?;
+            Ok(true)
+        }
+    }
+
+    pub fn patch_ai_model(
+        &self,
+        id: &str,
+        enabled: Option<bool>,
+        supports_vision: Option<bool>,
+        supports_tools: Option<bool>,
+    ) -> Result<bool, String> {
+        let Some(mut model) = self.get_ai_model(id)? else {
+            return Ok(false);
+        };
+        if let Some(v) = enabled {
+            model.enabled = v;
+        }
+        if let Some(v) = supports_vision {
+            model.supports_vision = v;
+        }
+        if let Some(v) = supports_tools {
+            model.supports_tools = v;
+        }
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let affected = conn
+            .execute(
+                "UPDATE ai_models SET enabled = ?2, supports_vision = ?3, supports_tools = ?4 WHERE id = ?1",
+                params![
+                    id,
+                    if model.enabled { 1 } else { 0 },
+                    if model.supports_vision { 1 } else { 0 },
+                    if model.supports_tools { 1 } else { 0 }
+                ],
+            )
+            .map_err(|e| format!("Patch model error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    pub fn update_model_probe(
+        &self,
+        id: &str,
+        status: &str,
+        latency_ms: Option<i64>,
+        error: Option<&str>,
+    ) -> Result<(), String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "UPDATE ai_models SET probe_status = ?2, last_probe_latency_ms = ?3,
+                last_probe_error = ?4, last_checked_at = ?5 WHERE id = ?1",
+            params![id, status, latency_ms, error, now],
+        )
+        .map_err(|e| format!("Update model probe error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn model_counts_for_provider(&self, provider_id: &str) -> Result<(i64, i64), String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let total: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM ai_models WHERE provider_id = ?1",
+                params![provider_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Count models error: {e}"))?;
+        let enabled: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM ai_models WHERE provider_id = ?1 AND enabled = 1",
+                params![provider_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Count enabled models error: {e}"))?;
+        Ok((total, enabled))
+    }
+
+    pub fn insert_route_target(
+        &self,
+        route_name: &str,
+        provider_id: &str,
+        model_id: &str,
+        priority: i64,
+        weight: i64,
+    ) -> Result<(), String> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "INSERT OR IGNORE INTO ai_route_targets (
+                id, route_name, provider_id, model_id, priority, weight, enabled, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
+            params![id, route_name, provider_id, model_id, priority, weight, now],
+        )
+        .map_err(|e| format!("Insert route target error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn replace_route_targets(
+        &self,
+        route_name: &str,
+        targets: &[(String, String, i64, i64, bool)],
+    ) -> Result<(), String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|e| format!("Begin routing tx error: {e}"))?;
+        let result = (|| -> Result<(), String> {
+            conn.execute(
+                "DELETE FROM ai_route_targets WHERE route_name = ?1",
+                params![route_name],
+            )
+            .map_err(|e| format!("Clear route targets error: {e}"))?;
+            for (provider_id, model_id, priority, weight, enabled) in targets {
+                let id = Uuid::new_v4().to_string();
+                conn.execute(
+                    "INSERT INTO ai_route_targets (
+                        id, route_name, provider_id, model_id, priority, weight, enabled, created_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        id,
+                        route_name,
+                        provider_id,
+                        model_id,
+                        priority,
+                        weight,
+                        if *enabled { 1 } else { 0 },
+                        now
+                    ],
+                )
+                .map_err(|e| format!("Insert route target error: {e}"))?;
+            }
+            Ok(())
+        })();
+        if result.is_ok() {
+            conn.execute_batch("COMMIT;")
+                .map_err(|e| format!("Commit routing tx error: {e}"))?;
+        } else {
+            let _ = conn.execute_batch("ROLLBACK;");
+        }
+        result
+    }
+
+    pub fn list_route_targets(&self, route_name: &str) -> Result<Vec<AiRouteTarget>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.id, t.route_name, t.provider_id, t.model_id, t.priority, t.weight, t.enabled,
+                        p.name, p.adapter_type, p.base_url, p.api_key_encrypted, p.custom_headers_json,
+                        m.remote_model_id, m.display_name, p.priority, p.health_status, p.cooldown_until,
+                        p.consecutive_failures
+                 FROM ai_route_targets t
+                 JOIN ai_providers p ON p.id = t.provider_id
+                 JOIN ai_models m ON m.id = t.model_id
+                 WHERE t.route_name = ?1
+                 ORDER BY t.priority ASC, p.priority ASC",
+            )
+            .map_err(|e| format!("Prepare route targets error: {e}"))?;
+        let rows = stmt
+            .query_map(params![route_name], |row| {
+                Ok(AiRouteTarget {
+                    id: row.get(0)?,
+                    route_name: row.get(1)?,
+                    provider_id: row.get(2)?,
+                    model_id: row.get(3)?,
+                    priority: row.get(4)?,
+                    weight: row.get(5)?,
+                    enabled: row.get::<_, i64>(6)? != 0,
+                    provider_name: row.get(7)?,
+                    adapter_type: row.get(8)?,
+                    base_url: row.get(9)?,
+                    api_key_encrypted: row.get(10)?,
+                    custom_headers_json: row.get(11)?,
+                    remote_model_id: row.get(12)?,
+                    display_name: row.get(13)?,
+                    provider_priority: row.get(14)?,
+                    health_status: row.get(15)?,
+                    cooldown_until: row.get(16)?,
+                    consecutive_failures: row.get(17)?,
+                })
+            })
+            .map_err(|e| format!("Read route targets error: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn list_active_route_targets(&self, route_name: &str) -> Result<Vec<AiRouteTarget>, String> {
+        let now = Utc::now().to_rfc3339();
+        let all = self.list_route_targets(route_name)?;
+        let enabled: Vec<AiRouteTarget> = all
+            .into_iter()
+            .filter(|t| t.enabled)
+            .filter(|t| {
+                self.get_ai_provider(&t.provider_id)
+                    .ok()
+                    .flatten()
+                    .map(|p| p.enabled)
+                    .unwrap_or(false)
+                    && self
+                        .get_ai_model(&t.model_id)
+                        .ok()
+                        .flatten()
+                        .map(|m| m.enabled)
+                        .unwrap_or(false)
+            })
+            .collect();
+        let ready: Vec<AiRouteTarget> = enabled
+            .iter()
+            .filter(|t| match t.cooldown_until.as_deref() {
+                Some(until) if until > now.as_str() => false,
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        if !ready.is_empty() {
+            return Ok(ready);
+        }
+        // Graceful fallback: if every provider is cooling down, try the one whose cooldown ends soonest.
+        let mut cooling = enabled;
+        cooling.sort_by(|a, b| a.cooldown_until.cmp(&b.cooldown_until));
+        Ok(cooling)
+    }
+
+    pub fn get_client_attestation(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<ClientAttestationRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.query_row(
+            "SELECT device_id, secret_encrypted, app_version, os_info, revoked, revoked_reason,
+                    first_seen_at, last_seen_at, request_count
+             FROM client_attestations WHERE device_id = ?1",
+            params![device_id],
+            |row| {
+                Ok(ClientAttestationRecord {
+                    device_id: row.get(0)?,
+                    secret_encrypted: row.get(1)?,
+                    app_version: row.get(2)?,
+                    os_info: row.get(3)?,
+                    revoked: row.get::<_, i64>(4)? != 0,
+                    revoked_reason: row.get(5)?,
+                    first_seen_at: row.get(6)?,
+                    last_seen_at: row.get(7)?,
+                    request_count: row.get(8)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| format!("Get client attestation error: {e}"))
+    }
+
+    pub fn upsert_client_attestation(
+        &self,
+        device_id: &str,
+        secret_encrypted: &str,
+        app_version: Option<&str>,
+        os_info: Option<&str>,
+    ) -> Result<(), String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "INSERT INTO client_attestations (
+                device_id, secret_encrypted, app_version, os_info, revoked, revoked_reason,
+                first_seen_at, last_seen_at, request_count
+             ) VALUES (?1, ?2, ?3, ?4, 0, NULL, ?5, ?5, 0)
+             ON CONFLICT(device_id) DO UPDATE SET
+                secret_encrypted = excluded.secret_encrypted,
+                app_version = excluded.app_version,
+                os_info = excluded.os_info,
+                last_seen_at = excluded.last_seen_at",
+            params![device_id, secret_encrypted, app_version, os_info, now],
+        )
+        .map_err(|e| format!("Upsert client attestation error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn touch_client_attestation(&self, device_id: &str) -> Result<(), String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "UPDATE client_attestations
+             SET last_seen_at = ?2, request_count = request_count + 1
+             WHERE device_id = ?1",
+            params![device_id, now],
+        )
+        .map_err(|e| format!("Touch client attestation error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn set_client_revoked(
+        &self,
+        device_id: &str,
+        revoked: bool,
+        reason: Option<&str>,
+    ) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let affected = conn
+            .execute(
+                "UPDATE client_attestations SET revoked = ?2, revoked_reason = ?3 WHERE device_id = ?1",
+                params![device_id, if revoked { 1 } else { 0 }, reason],
+            )
+            .map_err(|e| format!("Revoke client error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    pub fn list_client_attestations(
+        &self,
+        search: &str,
+    ) -> Result<Vec<ClientAttestationRecord>, String> {
+        let like = format!("%{}%", search.trim().to_ascii_lowercase());
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT device_id, secret_encrypted, app_version, os_info, revoked, revoked_reason,
+                        first_seen_at, last_seen_at, request_count
+                 FROM client_attestations
+                 WHERE (?1 = '%%' OR LOWER(device_id) LIKE ?1 OR LOWER(COALESCE(app_version, '')) LIKE ?1)
+                 ORDER BY last_seen_at DESC",
+            )
+            .map_err(|e| format!("Prepare client devices error: {e}"))?;
+        let rows = stmt
+            .query_map(params![like], |row| {
+                Ok(ClientAttestationRecord {
+                    device_id: row.get(0)?,
+                    secret_encrypted: row.get(1)?,
+                    app_version: row.get(2)?,
+                    os_info: row.get(3)?,
+                    revoked: row.get::<_, i64>(4)? != 0,
+                    revoked_reason: row.get(5)?,
+                    first_seen_at: row.get(6)?,
+                    last_seen_at: row.get(7)?,
+                    request_count: row.get(8)?,
+                })
+            })
+            .map_err(|e| format!("Read client devices error: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn seed_default_xkiro_provider(
+        &self,
+        master_key: &[u8; 32],
+        base_url: &str,
+        api_key: &str,
+        model: &str,
+    ) -> Result<bool, String> {
+        if self.count_ai_providers()? > 0 {
+            return Ok(false);
+        }
+        let encrypted = crate::crypto::encrypt_secret(master_key, api_key)?;
+        let hint = crate::crypto::mask_secret(api_key);
+        let now = Utc::now().to_rfc3339();
+        let provider_id = Uuid::new_v4().to_string();
+        let model_id = Uuid::new_v4().to_string();
+        let normalized = crate::providers::normalize_openai_base_url(base_url);
+        self.insert_ai_provider(&AiProviderRecord {
+            id: provider_id.clone(),
+            name: "Default Xkiro".to_string(),
+            adapter_type: "openai_compatible".to_string(),
+            base_url: normalized,
+            api_key_encrypted: encrypted,
+            api_key_hint: hint,
+            custom_headers_json: None,
+            enabled: true,
+            priority: 100,
+            weight: 100,
+            health_status: "unknown".to_string(),
+            last_latency_ms: None,
+            last_error: None,
+            consecutive_failures: 0,
+            cooldown_until: None,
+            last_checked_at: None,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        })?;
+        self.upsert_ai_model(&AiModelRecord {
+            id: model_id.clone(),
+            provider_id: provider_id.clone(),
+            remote_model_id: model.to_string(),
+            display_name: model.to_string(),
+            owned_by: Some("xkiro".to_string()),
+            context_window: None,
+            supports_vision: true,
+            supports_tools: true,
+            enabled: true,
+            probe_status: "untested".to_string(),
+            last_probe_latency_ms: None,
+            last_probe_error: None,
+            last_checked_at: None,
+            created_at: now,
+        })?;
+        self.insert_route_target("aegis-auto", &provider_id, &model_id, 100, 100)?;
+        tracing::info!("Seeded default Xkiro provider into aegis-auto route pool.");
+        Ok(true)
+    }
 }

@@ -4,11 +4,14 @@
 mod account;
 mod admin;
 mod ai_gateway;
+mod attestation;
 mod auth;
 mod config;
 mod controls;
+mod crypto;
 mod db;
 mod mailer;
+mod providers;
 mod rate_limit;
 
 use axum::http::{header, HeaderName, Method};
@@ -37,6 +40,7 @@ pub struct AppState {
     pub http: Client,
     pub rate_limiter: IpRateLimiter,
     pub started_at: Instant,
+    pub attestation: attestation::AttestationStore,
 }
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
@@ -44,7 +48,8 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "ok": true,
         "service": "aegis-cloud",
         "version": env!("CARGO_PKG_VERSION"),
-        "aiGatewayReady": state.config.ai_gateway_ready(),
+        "aiGatewayReady": state.config.ai_gateway_ready()
+            || state.db.count_ai_providers().unwrap_or(0) > 0,
         "googleAuthReady": state.config.google_auth_ready(),
         "googleWebAuthReady": state.config.google_web_auth_ready(),
         "emailAuthReady": state.config.email_auth_ready(),
@@ -64,6 +69,8 @@ fn build_router(state: AppState) -> Router {
         .route("/v1/auth/forgot-password", post(auth::forgot_password))
         .route("/v1/auth/reset-password", post(auth::reset_password))
         .route("/v1/ai/quota", get(ai_gateway::get_ai_quota))
+        .route("/v1/client/challenge", post(attestation::issue_challenge))
+        .route("/v1/client/register", post(attestation::register_client))
         .route("/v1/account/me", get(account::get_me).delete(account::delete_me))
         .route("/v1/account/overview", get(account::get_overview))
         .route("/v1/account/devices", get(account::list_devices))
@@ -107,6 +114,38 @@ fn build_router(state: AppState) -> Router {
             get(admin::get_settings).patch(admin::patch_settings),
         )
         .route("/v1/admin/audit-logs", get(admin::audit_logs))
+        .route(
+            "/v1/admin/providers",
+            get(admin::list_providers).post(admin::create_provider),
+        )
+        .route(
+            "/v1/admin/providers/{id}",
+            patch(admin::patch_provider).delete(admin::delete_provider),
+        )
+        .route("/v1/admin/providers/{id}/test", post(admin::test_provider))
+        .route(
+            "/v1/admin/providers/{id}/reset-cooldown",
+            post(admin::reset_provider_cooldown),
+        )
+        .route(
+            "/v1/admin/providers/{id}/import-models",
+            post(admin::import_provider_models),
+        )
+        .route(
+            "/v1/admin/providers/{id}/models",
+            get(admin::list_provider_models),
+        )
+        .route("/v1/admin/models/{id}", patch(admin::patch_model))
+        .route("/v1/admin/models/{id}/probe", post(admin::probe_model))
+        .route(
+            "/v1/admin/routing",
+            get(admin::get_routing).put(admin::put_routing),
+        )
+        .route("/v1/admin/client-devices", get(admin::list_client_devices))
+        .route(
+            "/v1/admin/client-devices/{device_id}/revoke",
+            post(admin::revoke_client_device),
+        )
         .layer(DefaultBodyLimit::max(MAX_DEFAULT_BODY_BYTES))
         .layer(RequestBodyLimitLayer::new(MAX_DEFAULT_BODY_BYTES));
 
@@ -140,6 +179,13 @@ fn build_router(state: AppState) -> Router {
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
             HeaderName::from_static("x-aegis-device-id"),
+            HeaderName::from_static("x-aegis-timestamp"),
+            HeaderName::from_static("x-aegis-nonce"),
+            HeaderName::from_static("x-aegis-signature"),
+        ])
+        .expose_headers([
+            HeaderName::from_static("x-aegis-quota-remaining"),
+            HeaderName::from_static("x-aegis-routed-provider"),
         ]);
 
     Router::new()
@@ -186,6 +232,16 @@ async fn main() {
 
     let config = AppConfig::from_env();
     let db = Db::open(&config.database_path).expect("failed to initialize SQLite database");
+    if let Some(ref api_key) = config.xkiro_api_key {
+        if let Err(e) = db.seed_default_xkiro_provider(
+            &config.encryption_master_key,
+            &config.xkiro_base_url,
+            api_key,
+            &config.xkiro_model,
+        ) {
+            tracing::error!("Failed to seed default AI provider: {e}");
+        }
+    }
     let http = Client::builder()
         .timeout(Duration::from_secs(45))
         .build()
@@ -210,6 +266,7 @@ async fn main() {
         http,
         rate_limiter: IpRateLimiter::default(),
         started_at: Instant::now(),
+        attestation: attestation::AttestationStore::default(),
     };
     let app = build_router(state);
 
@@ -677,11 +734,14 @@ mod tests {
                 ai_anon_ip_daily_limit: 10,
                 auth_ip_per_minute_limit: 10,
                 admin_emails: Vec::new(),
+                encryption_master_key: crate::crypto::sha256_bytes(b"test-secret"),
+                client_app_secret: "test-client-secret".to_string(),
             },
             db: Db::open_in_memory().expect("db"),
             http: Client::new(),
             rate_limiter: IpRateLimiter::default(),
             started_at: Instant::now(),
+            attestation: crate::attestation::AttestationStore::default(),
         };
 
         let axum::Json(unset_val) = get_auth_config(State(make_state(None))).await;
@@ -732,11 +792,14 @@ mod tests {
                 ai_anon_ip_daily_limit: 10,
                 auth_ip_per_minute_limit: 10,
                 admin_emails: Vec::new(),
+                encryption_master_key: crate::crypto::sha256_bytes(b"test-secret"),
+                client_app_secret: "test-client-secret".to_string(),
             },
             db: Db::open_in_memory().expect("db"),
             http: Client::new(),
             rate_limiter: IpRateLimiter::default(),
             started_at: Instant::now(),
+            attestation: crate::attestation::AttestationStore::default(),
         };
 
         let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40000);
