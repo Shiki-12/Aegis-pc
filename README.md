@@ -50,6 +50,7 @@ Most Windows utilities fall into two extremes: intimidating raw consoles (*Event
 - **Not just a chatbot.** Diagnoses produce structured, plain-language **Action Plans** with checkboxes, risk levels, reversibility labels, and live *Before vs. After* telemetry verification.
 - **Not just Task Manager.** Groups multi-process apps with native `.exe` icons, translates ports and crash codes into plain English, and lets you safely inspect process origins and digital signatures.
 - **Zero login wall.** Every local monitoring, diagnostic, maintenance, Fleet LAN, and Remote Monitor feature works offline without creating an account.
+- **Guided Feature Tour.** First launch walks through Overview, System Monitor, Aegis AI, approval and rollback, and optional sign-in. Replay it anytime from the title-bar help button.
 - **Tiny idle footprint (`< 25 MB` RAM in tray).** Closing the window destroys the WebView2 surface completely while the native Rust daemon stays quietly resident in the System Tray.
 
 ---
@@ -63,8 +64,8 @@ Most Windows utilities fall into two extremes: intimidating raw consoles (*Event
 | **Enforceable HITL & Auto-Rollback** | Strict **10-State Machine** where zero Tier-2 mutations can execute without a single-use UUID **`approval_token`** bound to `(plan_id, selected_item_ids)`. Protected OS processes (`svchost.exe`, `lsass.exe`, `csrss.exe`, `explorer.exe`, etc.) are blocked in code. Includes permanent SQLite rollback history and Windows Restore Point creation. |
 | **Apple-Glass System Monitor** | Real-time **Performance**, grouped **Processes** (safe End Task & Restart), **Network** (Win32 TCP EStats per-app Mbps + port hints), **Startup & Services**, **Thermal & Power** (5-layer honest sensor engine), **Floating Pill Dynamic HUD**, and a Fastfetch-style **About Computer** spec view with 3-layer Unicode-safe Win32 detection. |
 | **Maintenance Suite (Offline-Ready)** | Safe **Junk & Cache Cleaner** (never touches cookies/passwords), **Crash & Error Timeline** (48h Event Viewer translator), **Universal Driver Health** (official WHQL + vendor links only), **App Updater & Repair** (`winget`), and **Power Plan Switcher** with rollback GUIDs. |
-| **Fleet Hub & Remote Monitor** | Monitor and manage **12+ PCs on one LAN** from a single `.exe` (`TCP 19430` / `UDP 19431` discovery, client-push, Join Code approval gate, watchlist flags, 12-PC preview) — plus an opt-in **Remote Phone Monitor** (QR code, 6-digit PIN, HttpOnly cookie, optional Cloudflare Tunnel). |
-| **Optional Account Sync & Tiered AI** | Sign in optionally via **Google OAuth (PKCE)** or **Email + Password (Argon2id) + 6-Digit Email OTP** (with Forgot Password & self-service Delete Account). Unlocks **`45 req/day`** managed AI (vs. **`5 req/day`** Guest), cross-PC preference sync, and connected device management — or bring your own OpenAI-compatible key (**BYOK**). |
+| **Fleet Hub & Remote Monitor** | Monitor and manage **12+ PCs on one LAN** from a single `.exe` (`TCP 19430` / `UDP 19431` discovery, client-push, **12-digit Join Code**, signed Fleet requests, watchlist flags, 12-PC preview). Remote control stays **off by default**. Optional **Remote Phone Monitor** uses a QR code, 6-digit PIN, HttpOnly cookie, and an optional Cloudflare Tunnel. |
+| **Optional Account Sync & Tiered AI** | Sign in optionally via **Google OAuth (PKCE)** or **Email + Password (Argon2id) + 6-Digit Email OTP** (with Forgot Password & self-service Delete Account). Signed-in accounts get the higher managed-AI daily quota; guests get the lower guest quota. Both limits are enforced by Aegis Cloud and can be changed by an admin. Also unlocks cross-PC preference sync and connected device management — or bring your own OpenAI-compatible key (**BYOK**). Managed cloud AI requires **AegisPC v1.2.0 or newer**. |
 
 ---
 
@@ -74,6 +75,8 @@ Most Windows utilities fall into two extremes: intimidating raw consoles (*Event
 - **Dual-Layer AST Sandbox:** `run_readonly_pwsh` blocks obfuscation (backticks, `-EncodedCommand`), file redirection, dynamic calls, mutating subcommands, and secret files (`.env`, `.ssh`, cookies, credentials, `account_session.json`, `ai_config.json`) before running inside a `15s` timeout sandbox with `CREATE_NO_WINDOW`.
 - **Credential & Path Protection:** Cloud JWTs are encrypted at rest with **Win32 DPAPI (`v2:dpapi:`)**. Output and logs pass through `sanitize_user_path()` (`C:\Users\<USER>\...`) and `redact_sensitive_tokens()` (`<REDACTED>`).
 - **Cloud Hardening (`aegis-cloud`):** Proxy-aware per-IP rate limiting, per-email hourly OTP cap (`5/hr`), 5-attempt OTP lockout, Argon2id password hashing, SHA-256 hashed OTP storage, automatic 24h OTP pruning, and strict loopback-only upstream binding behind Caddy TLS.
+- **Signed Client Gate:** `/v1/ai/*`, device registration, and desktop sync require HMAC attestation from AegisPC **v1.2.0+**. Older clients receive `426`. Provider API keys live only in the admin console, encrypted in SQLite. They are not loaded from `.env`.
+- **Release Builds Ignore `.env`:** The installed desktop app does not read a local `.env`. Debug builds may load `.env` for local overrides such as simulation mode, log level, cloud URL, and optional Google desktop credentials.
 - **Signed Auto-Updates:** In-app updates are verified cryptographically with **`minisign` (Ed25519)** from GitHub Releases (`latest.json`).
 
 ---
@@ -84,7 +87,7 @@ Download the latest release from **[GitHub Releases `v1.2.0`](https://github.com
 
 | Installer | Best For | Features |
 | :--- | :--- | :--- |
-| **`AegisPC_1.2.0_x64-setup.exe`** *(Recommended)* | Personal PCs & everyday users | Signed in-app auto-updates, Dark Aurora setup wizard, seamless upgrade preservation, and custom interactive uninstaller. |
+| **`AegisPC_1.2.0_x64-setup.exe`** *(Recommended)* | Personal PCs & everyday users | Per-machine install under Program Files, signed in-app auto-updates, Dark Aurora setup wizard, seamless upgrade preservation, and custom interactive uninstaller. |
 | **`AegisPC_1.2.0_x64_en-US.msi`** | Labs, studios & IT deployment | Standard Windows Installer package for scripted or managed rollouts. |
 
 ### System Requirements
@@ -115,16 +118,16 @@ aegis-pc/
 │   ├── generate-nsis-art.mjs         # Generates 24-bit BMP Dark Aurora installer artwork
 │   └── verify-i18n.mjs               # Strict EN/ID parity & zero-leak verifier
 ├── src/                              # React 19 + TypeScript + Tailwind v4 frontend
-│   ├── components/                   # Dashboard, System Monitor, Chat, Fleet, Account, Settings
+│   ├── components/                   # Dashboard, System Monitor, Chat, Fleet, Account, Settings, Feature Tour
 │   ├── i18n/                         # Type-safe American English (default) & Indonesian
 │   ├── pill/                         # Multi-window Floating Pill Dynamic HUD
 │   ├── services/                     # IPC bridges (aegisBridge.ts, agentBridge.ts)
-│   └── utils/                        # Multimodal image/video/document attachment helpers
+│   └── utils/                        # Attachment helpers, join-code checks, safe external URLs
 ├── src-tauri/                        # Native Windows Rust backend & NSIS hooks
 │   ├── nsis/                         # Dark Aurora BMPs & smart upgrade/uninstaller hooks
 │   └── src/                          # account, agent, autostart, daemon, db, fleet, monitor, remote, tools
 └── aegis-cloud/                      # Standalone lightweight cloud gateway (AWS t3.micro)
-    └── src/                          # main, config, db, auth, account, ai_gateway, mailer, rate_limit
+    └── src/                          # main, config, db, auth, account, ai_gateway, attestation, admin
 ```
 
 ---
@@ -142,6 +145,8 @@ aegis-pc/
 git clone https://github.com/Shiki-12/Aegis-pc.git
 cd Aegis-pc
 Copy-Item .env.example .env
+# Create gitignored .env.build.local with CLIENT_APP_SECRET before compiling.
+# Debug builds may also read .env for local overrides.
 npm install
 npm run tauri dev
 ```
@@ -162,6 +167,8 @@ $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
 npm run tauri build -- --bundles nsis,msi
 node scripts/build-release-manifest.mjs "AegisPC v1.2.0 release."
 ```
+
+Release builds do not load `.env`. Keep `CLIENT_APP_SECRET` in the gitignored `.env.build.local`, matching the cloud server, before compiling.
 
 ---
 
