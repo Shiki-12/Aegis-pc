@@ -695,7 +695,11 @@ pub fn control_windows_service_impl(service_name: &str, action: &str) -> Result<
 
     if is_protected_service(service_name) {
         return Err(format!(
-            "Ditolak: Layanan '{service_name}' termasuk layanan kritis sistem Windows."
+            "{}",
+            crate::i18n::tr_owned(
+                format!("Denied: Service '{service_name}' is a critical Windows system service."),
+                format!("Ditolak: Layanan '{service_name}' termasuk layanan kritis sistem Windows."),
+            )
         ));
     }
 

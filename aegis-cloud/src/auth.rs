@@ -1,8 +1,11 @@
 //! Authentication Engine: Google OAuth2 Broker + Email/Password (Argon2id) + 6-Digit Email OTP.
 //! Issues HS256 JWTs (30 days) ready for both desktop AegisPC and future web portals.
 
-use crate::config::AppConfig;
-use crate::db::{Db, QuotaStatus, UserRecord};
+use crate::controls::{
+    client_ip_string, record_auth_fail, record_otp_sent, reject_if_ip_blocked, reject_if_suspended,
+    runtime_controls,
+};
+use crate::db::{effective_daily_limit, Db, QuotaStatus, UserRecord};
 use crate::mailer::{send_password_reset_otp, send_verification_otp, MailerError};
 use crate::rate_limit::{extract_client_ip, short_ip_hash};
 use crate::AppState;
@@ -382,6 +385,9 @@ pub fn authenticate_request(headers: &HeaderMap, secret: &str) -> Result<Claims,
 
 fn enforce_auth_rate_limit(state: &AppState, peer: SocketAddr, headers: &HeaderMap, tag: &str) -> Option<Response> {
     let client_ip = extract_client_ip(peer, headers);
+    if let Some(resp) = reject_if_ip_blocked(state, client_ip) {
+        return Some(resp);
+    }
     if let Err(retry_after) = state
         .rate_limiter
         .check_and_hit_auth(client_ip, state.config.auth_ip_per_minute_limit)
@@ -428,8 +434,11 @@ fn upsert_optional_device(
     }
 }
 
-fn build_auth_success_response(db: &Db, config: &AppConfig, user: &UserRecord) -> Response {
-    let jwt = match issue_jwt(&user.id, &user.email, &user.plan_tier, &config.jwt_secret) {
+fn build_auth_success_response(state: &AppState, user: &UserRecord) -> Response {
+    if let Some(resp) = reject_if_suspended(user) {
+        return resp;
+    }
+    let jwt = match issue_jwt(&user.id, &user.email, &user.plan_tier, &state.config.jwt_secret) {
         Ok(t) => t,
         Err(e) => {
             return (
@@ -440,14 +449,17 @@ fn build_auth_success_response(db: &Db, config: &AppConfig, user: &UserRecord) -
         }
     };
 
+    let runtime = runtime_controls(state);
+    let daily_limit = effective_daily_limit(user, runtime.verified_daily_limit);
     let subject_key = format!("user:{}", user.id);
-    let quota = db
-        .compute_quota(&subject_key, config.free_daily_ai_limit)
+    let quota = state
+        .db
+        .compute_quota(&subject_key, daily_limit)
         .unwrap_or(QuotaStatus {
             tier: "verified".to_string(),
-            daily_limit: config.free_daily_ai_limit,
+            daily_limit,
             used_today: 0,
-            remaining_today: config.free_daily_ai_limit,
+            remaining_today: daily_limit,
         });
 
     (
@@ -549,15 +561,19 @@ pub fn validate_google_tokeninfo(
 
 /// `GET /v1/auth/config` — Public safe metadata (never leaks secrets).
 pub async fn get_auth_config(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let runtime = runtime_controls(&state);
     Json(json!({
         "googleAuthReady": state.config.google_auth_ready(),
         "googleClientId": state.config.google_client_id,
         "googleWebClientId": state.config.google_web_client_id,
         "emailAuthReady": state.config.email_auth_ready(),
-        "managedAiReady": state.config.ai_gateway_ready(),
-        "defaultModel": state.config.xkiro_model,
-        "guestDailyLimit": state.config.anon_daily_ai_limit,
-        "verifiedDailyLimit": state.config.free_daily_ai_limit,
+        "managedAiReady": crate::controls::ai_gateway_ready(&state),
+        "aiGatewayEnabled": runtime.ai_gateway_enabled,
+        "defaultModel": runtime.active_ai_model,
+        "guestDailyLimit": runtime.guest_daily_limit,
+        "verifiedDailyLimit": runtime.verified_daily_limit,
+        "guestAiEnabled": runtime.guest_ai_enabled,
+        "anonIpDailyLimit": runtime.anon_ip_daily_limit,
     }))
 }
 
@@ -707,6 +723,11 @@ pub async fn register_email(
                     .into_response(),
             };
         }
+        record_otp_sent(
+            &state,
+            None,
+            Some(&client_ip_string(peer, &headers)),
+        );
     }
 
     (
@@ -820,7 +841,7 @@ pub async fn verify_email_otp(
         payload.app_version.as_deref(),
     );
 
-    build_auth_success_response(&state.db, &state.config, &verified_user)
+    build_auth_success_response(&state, &verified_user)
 }
 
 /// `POST /v1/auth/resend-otp` — Resends 6-digit OTP enforcing cooldown.
@@ -914,6 +935,13 @@ pub async fn resend_otp(
                 )
                     .into_response();
             }
+            if res.is_ok() {
+                record_otp_sent(
+                    &state,
+                    Some(&user.id),
+                    Some(&client_ip_string(peer, &headers)),
+                );
+            }
         }
     }
 
@@ -945,6 +973,7 @@ pub async fn login_email(
     }
 
     let Some(user) = state.db.get_user_by_email_lower(&email).ok().flatten() else {
+        record_auth_fail(&state, Some(&client_ip_string(peer, &headers)));
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "ok": false, "errorCode": "INVALID_CREDENTIALS", "error": "Invalid email or password." })),
@@ -965,11 +994,16 @@ pub async fn login_email(
     };
 
     if !verify_password_argon2(&payload.password, pw_hash) {
+        record_auth_fail(&state, Some(&client_ip_string(peer, &headers)));
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "ok": false, "errorCode": "INVALID_CREDENTIALS", "error": "Invalid email or password." })),
         )
             .into_response();
+    }
+
+    if let Some(resp) = reject_if_suspended(&user) {
+        return resp;
     }
 
     if !user.email_verified {
@@ -993,7 +1027,16 @@ pub async fn login_email(
                 )
                 .is_ok()
             {
-                let _ = send_verification_otp(&state.http, &state.config, &email, &user.name, &code).await;
+                if send_verification_otp(&state.http, &state.config, &email, &user.name, &code)
+                    .await
+                    .is_ok()
+                {
+                    record_otp_sent(
+                        &state,
+                        Some(&user.id),
+                        Some(&client_ip_string(peer, &headers)),
+                    );
+                }
             }
         }
         return (
@@ -1019,7 +1062,7 @@ pub async fn login_email(
         payload.app_version.as_deref(),
     );
 
-    build_auth_success_response(&state.db, &state.config, &user)
+    build_auth_success_response(&state, &user)
 }
 
 /// `POST /v1/auth/forgot-password` — Always returns generic 200 OK to prevent email enumeration.
@@ -1035,7 +1078,7 @@ pub async fn forgot_password(
 
     let email = normalize_email(&payload.email);
     if is_valid_email(&email) && state.config.email_auth_ready() {
-        if let Ok(Some(_user)) = state.db.get_user_by_email_lower(&email) {
+        if let Ok(Some(user)) = state.db.get_user_by_email_lower(&email) {
             let remaining = otp_cooldown_remaining(
                 &state.db,
                 &email,
@@ -1068,7 +1111,16 @@ pub async fn forgot_password(
                     )
                     .is_ok()
                 {
-                    let _ = send_password_reset_otp(&state.http, &state.config, &email, &code).await;
+                    if send_password_reset_otp(&state.http, &state.config, &email, &code)
+                        .await
+                        .is_ok()
+                    {
+                        record_otp_sent(
+                            &state,
+                            Some(&user.id),
+                            Some(&client_ip_string(peer, &headers)),
+                        );
+                    }
                 }
             }
         }
@@ -1337,7 +1389,7 @@ pub async fn exchange_google_code(
         payload.app_version.as_deref(),
     );
 
-    build_auth_success_response(&state.db, &state.config, &user)
+    build_auth_success_response(&state, &user)
 }
 
 /// `POST /v1/auth/google/web-signin` — Verifies a Google Identity Services `id_token`
@@ -1450,5 +1502,5 @@ pub async fn google_web_signin(
         }
     };
 
-    build_auth_success_response(&state.db, &state.config, &user)
+    build_auth_success_response(&state, &user)
 }

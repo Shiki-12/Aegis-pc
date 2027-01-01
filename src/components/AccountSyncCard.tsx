@@ -4,7 +4,6 @@ import {
   ChevronUp,
   Cloud,
   Download,
-  LogIn,
   LogOut,
   RefreshCw,
   ShieldCheck,
@@ -12,6 +11,7 @@ import {
   User,
 } from "lucide-react";
 import { useI18n } from "../i18n/I18nContext";
+import { GoogleLogoIcon } from "./GoogleLogoIcon";
 import { aegisBridge } from "../services/aegisBridge";
 import type { AccountStatus } from "../types/agent";
 
@@ -127,7 +127,7 @@ export function AccountSyncCard({
               onClick={onSignInGoogle}
               className="inline-flex items-center gap-1.5 rounded-full bg-[#141416] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50"
             >
-              <LogIn className="h-3.5 w-3.5" />
+              <GoogleLogoIcon size={16} />
               {t.nav.signInGoogle}
             </button>
           ) : (

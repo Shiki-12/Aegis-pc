@@ -11,6 +11,7 @@ import type {
   AgentState,
   AiConnectionTestResult,
   AiProviderConfigView,
+  FetchModelsResult,
   ChatAttachmentInput,
   ChatEventPayload,
   ChatMessage,
@@ -37,10 +38,10 @@ export const agentBridge = {
       return {
         mode: "managed",
         baseUrl: "https://api.xkiro.com/v1/chat/completions",
-        model: "qwen/qwen3.8-max:free",
+        model: "aegis-auto",
         hasApiKey: true,
-        apiKeyMasked: "Managed Cloud",
-        source: "env_direct",
+        apiKeyMasked: "Aegis Auto",
+        source: "aegis_cloud",
         cloudUrl: null,
         timeoutSecs: 45,
         maxToolIterations: 6,
@@ -63,11 +64,11 @@ export const agentBridge = {
         hasApiKey: mode === "managed" || Boolean(apiKeyOpt && apiKeyOpt.trim()),
         apiKeyMasked:
           mode === "managed"
-            ? "Managed Cloud"
+            ? "Aegis Auto"
             : apiKeyOpt && apiKeyOpt.trim().length > 6
               ? "sk-****demo"
               : "",
-        source: mode === "custom" ? "user_config" : "env_direct",
+        source: mode === "custom" ? "user_config" : "aegis_cloud",
         cloudUrl: null,
         timeoutSecs: 45,
         maxToolIterations: 6,
@@ -86,11 +87,28 @@ export const agentBridge = {
       return {
         ok: true,
         latencyMs: 120,
-        modelUsed: "qwen/qwen3.8-max:free",
+        modelUsed: "aegis-auto",
         message: "Preview Mode: Mock connection check succeeded.",
       };
     }
     return await invoke<AiConnectionTestResult>("test_ai_connection");
+  },
+
+  async fetchCustomAiModels(
+    baseUrl?: string,
+    apiKeyOpt?: string | null,
+  ): Promise<FetchModelsResult> {
+    if (!isTauri()) {
+      return {
+        ok: true,
+        models: ["gpt-4o-mini"],
+        message: "Preview Mode: Mock model list.",
+      };
+    }
+    return await invoke<FetchModelsResult>("fetch_custom_ai_models", {
+      baseUrl: baseUrl ?? null,
+      apiKeyOpt: apiKeyOpt ?? null,
+    });
   },
 
   async getAgentSessionState(): Promise<AgentSessionSnapshot> {
@@ -270,6 +288,7 @@ export const agentBridge = {
     message: string,
     attachContext?: string,
     attachments?: ChatAttachmentInput[],
+    retryLast = false,
   ): Promise<ChatMessage> {
     if (!isTauri()) {
       return {
@@ -289,6 +308,7 @@ export const agentBridge = {
       message,
       attachContext: attachContext ?? null,
       attachments: attachments && attachments.length > 0 ? attachments : null,
+      retryLast,
     });
   },
 

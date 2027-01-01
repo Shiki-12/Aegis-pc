@@ -4,6 +4,8 @@
 //! - Refresh token encrypted with Windows DPAPI when available.
 //! - Privacy-safe sync payload: NEVER includes API keys, Fleet/Remote tokens, or personal files.
 
+pub mod client_attestation;
+
 use crate::db::DbState;
 use crate::i18n::{tr, tr_owned};
 use crate::preferences::{load_preferences, resolve_cloud_url, save_preferences, AppPreferences};
@@ -525,8 +527,9 @@ fn legacy_xor_unprotect(body: &str) -> Result<String, String> {
 
 /// Encrypts sensitive tokens bound to the current Windows user via native Win32 DPAPI.
 /// Output format: `v2:dpapi:<base64url>`.
-/// On Linux this fails closed until a Secret Service keyring backend is integrated.
-fn protect_secret(plain: &str) -> Result<String, String> {
+/// On Linux, encrypts through the Secret Service keyring backend (`v2:keyring:...`)
+/// and fails closed when no keyring is available.
+pub(crate) fn protect_secret(plain: &str) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
         if let Ok(cipher) = dpapi_protect_bytes(plain.as_bytes()) {
@@ -553,7 +556,7 @@ fn protect_secret(plain: &str) -> Result<String, String> {
     }
 }
 
-fn unprotect_secret_result(encoded: &str) -> Result<String, String> {
+pub(crate) fn unprotect_secret_result(encoded: &str) -> Result<String, String> {
     if encoded.starts_with(crate::platform::secret_service::KEYRING_PREFIX) {
         #[cfg(target_os = "linux")]
         {
@@ -594,7 +597,7 @@ fn unprotect_secret_result(encoded: &str) -> Result<String, String> {
     Err("Unrecognized secret encoding format.".to_string())
 }
 
-fn unprotect_secret(encoded: &str) -> Option<String> {
+pub(crate) fn unprotect_secret(encoded: &str) -> Option<String> {
     unprotect_secret_result(encoded).ok()
 }
 
@@ -1085,7 +1088,8 @@ pub async fn sign_in_with_google(app: tauri::AppHandle) -> Result<AccountStatus,
     // Broker exchange via Aegis Cloud (no Google client secret stored in desktop binary!)
     if let Some(cloud_url) = cloud_endpoint {
         let prefs = load_preferences();
-        let dev_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".to_string());
+        let dev_name = crate::platform::client_device_name();
+        let os_label = crate::platform::client_os_label();
         let ex_resp = http
             .post(format!("{cloud_url}/v1/auth/google/exchange"))
             .json(&serde_json::json!({
@@ -1094,7 +1098,7 @@ pub async fn sign_in_with_google(app: tauri::AppHandle) -> Result<AccountStatus,
                 "redirectUri": redirect_uri,
                 "deviceId": prefs.device_id,
                 "deviceName": dev_name,
-                "osVersion": "Windows",
+                "osVersion": os_label,
                 "appVersion": env!("CARGO_PKG_VERSION"),
             }))
             .send()
@@ -1392,7 +1396,8 @@ pub async fn verify_email_otp(
     let cloud_url = require_cloud_url()?;
     let http = build_http_client()?;
     let prefs = load_preferences();
-    let dev_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".to_string());
+    let dev_name = crate::platform::client_device_name();
+    let os_label = crate::platform::client_os_label();
     let resp = http
         .post(format!("{cloud_url}/v1/auth/verify-email"))
         .json(&serde_json::json!({
@@ -1400,7 +1405,7 @@ pub async fn verify_email_otp(
             "code": code.trim(),
             "deviceId": prefs.device_id,
             "deviceName": dev_name,
-            "osVersion": "Windows",
+            "osVersion": os_label,
             "appVersion": env!("CARGO_PKG_VERSION"),
         }))
         .send()
@@ -1459,7 +1464,8 @@ pub async fn sign_in_with_email(
     let cloud_url = require_cloud_url()?;
     let http = build_http_client()?;
     let prefs = load_preferences();
-    let dev_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".to_string());
+    let dev_name = crate::platform::client_device_name();
+    let os_label = crate::platform::client_os_label();
     let resp = http
         .post(format!("{cloud_url}/v1/auth/login"))
         .json(&serde_json::json!({
@@ -1467,7 +1473,7 @@ pub async fn sign_in_with_email(
             "password": password,
             "deviceId": prefs.device_id,
             "deviceName": dev_name,
-            "osVersion": "Windows",
+            "osVersion": os_label,
             "appVersion": env!("CARGO_PKG_VERSION"),
         }))
         .send()
@@ -1553,16 +1559,49 @@ pub async fn get_ai_quota_status() -> Result<Option<CloudQuotaInfo>, String> {
         .timeout(Duration::from_secs(8))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
-    let mut req = http.get(format!("{cloud_url}/v1/ai/quota"));
-    if let Some(jwt) = load_cloud_jwt() {
-        req = req.bearer_auth(jwt);
-    } else {
-        let device_id = load_preferences().device_id;
-        req = req.header("X-Aegis-Device-Id", device_id);
+    let prefs = load_preferences();
+    if client_attestation::ensure_attested_device(
+        &cloud_url,
+        &prefs.device_id,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .await
+    .is_err()
+    {
+        return Ok(None);
     }
-    let Ok(resp) = req.send().await else {
+    let send_quota = |http: &reqwest::Client| {
+        let mut req = http.get(format!("{cloud_url}/v1/ai/quota"));
+        if let Some(jwt) = load_cloud_jwt() {
+            req = req.bearer_auth(jwt);
+        }
+        match client_attestation::sign_cloud_request("GET", "/v1/ai/quota", &[]) {
+            Ok(headers) => client_attestation::apply_signed_headers(req, &headers),
+            Err(_) => req.header("X-Aegis-Device-Id", prefs.device_id.clone()),
+        }
+    };
+    let Ok(mut resp) = send_quota(&http).send().await else {
         return Ok(None);
     };
+    if resp.status() == reqwest::StatusCode::FORBIDDEN {
+        let body = resp.text().await.unwrap_or_default();
+        if client_attestation::is_invalid_client_signature(403, &body)
+            && client_attestation::force_reattest_device(
+                &cloud_url,
+                &prefs.device_id,
+                env!("CARGO_PKG_VERSION"),
+            )
+            .await
+            .is_ok()
+        {
+            let Ok(retried) = send_quota(&http).send().await else {
+                return Ok(None);
+            };
+            resp = retried;
+        } else {
+            return Ok(None);
+        }
+    }
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
         if load_cloud_jwt().is_some() {
             delete_session();
@@ -1890,10 +1929,10 @@ pub async fn import_local_profile_json(json_content: String) -> Result<String, S
 mod tests {
     use super::{
         apply_imported_sync_bundle, build_safe_sync_bundle, compute_pkce_challenge,
-        protect_secret, SyncRollbackSummary,
+        SyncRollbackSummary,
     };
     #[cfg(target_os = "windows")]
-    use super::unprotect_secret;
+    use super::{protect_secret, unprotect_secret};
     use crate::preferences::AppPreferences;
 
     #[test]

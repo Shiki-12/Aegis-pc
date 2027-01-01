@@ -59,12 +59,37 @@ double-click it). The AppImage bundles the desktop entry and icons but cannot re
 files, so the privileged helper/polkit/D-Bus policy is not installed inside it. To use helper-backed
 actions with the AppImage, install the helper separately with `sudo ./packaging/linux/install-helper.sh`.
 
+## Compile-time client attestation secret (v1.1.0+)
+
+Aegis Cloud AI endpoints require signed client attestation. At compile time, `src-tauri/build.rs`
+reads `AEGIS_CLIENT_APP_SECRET` (or `CLIENT_APP_SECRET=` from a repository-root `.env.build.local`,
+which is gitignored) and obfuscates it into the binary. This value must match the server's
+`CLIENT_APP_SECRET` or approved `/v1/ai/*` requests will fail signature verification.
+
+```bash
+# Either export the real shared secret in your build environment:
+export AEGIS_CLIENT_APP_SECRET='<matching-production-client-app-secret>'
+
+# Or create the ignored local build file once:
+printf 'CLIENT_APP_SECRET=%s\n' '<matching-production-client-app-secret>' > .env.build.local
+```
+
+Rules:
+- Never commit `.env.build.local` or paste the production secret into CI logs, docs, or packages.
+- Production `.rpm`/`.deb`/`.AppImage` builds must use the real production secret via the environment
+  or `.env.build.local`; otherwise Linux cannot authenticate with production Aegis Cloud AI.
+- For compile/test checks only (no release artifact), CI falls back to an explicit non-production
+  placeholder (`ci-placeholder-not-for-release`) when the repository secret is not configured.
+  A binary built with that placeholder cannot use production Aegis Cloud AI until rebuilt.
+- Add the repository secret `AEGIS_CLIENT_APP_SECRET` in GitHub Actions for CI/release builds.
+
 ## Local `.env` and packaged builds
 
 Linux packages (`.rpm`, `.deb`, `.AppImage`) do not embed `.env`, because it can contain private API
 keys. For local cloud/OAuth/AI testing, launch the app from the repository root where `.env` lives
 (`dotenvy` loads cwd/parent `.env`), or export the needed variables in the launcher environment.
-Do not copy `.env` into packages or commit it.
+Do not copy `.env` into packages or commit it. Note that `CLIENT_APP_SECRET` for client attestation
+is a compile-time build input, not a runtime `.env` value.
 
 ## Uninstalling AegisPC
 

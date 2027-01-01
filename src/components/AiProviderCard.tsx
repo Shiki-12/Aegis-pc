@@ -54,6 +54,8 @@ export function AiProviderCard() {
   const [testing, setTesting] = useState(false);
   const [saveNote, setSaveNote] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<AiConnectionTestResult | null>(null);
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
 
   useEffect(() => {
     void agentBridge
@@ -61,8 +63,8 @@ export function AiProviderCard() {
       .then((cfg) => {
         setConfig(cfg);
         setCustomEnabled(cfg.mode === "custom");
-        setBaseUrl(cfg.baseUrl);
-        setModel(cfg.model);
+        setBaseUrl(cfg.storedBaseUrl || (cfg.mode === "custom" ? cfg.baseUrl : "https://api.openai.com/v1"));
+        setModel(cfg.storedModel || (cfg.mode === "custom" ? cfg.model : "gpt-4o-mini"));
       })
       .catch(() => {});
   }, []);
@@ -106,13 +108,30 @@ export function AiProviderCard() {
     }
   };
 
+  const handleFetchModels = async () => {
+    setFetchingModels(true);
+    setSaveNote(null);
+    try {
+      const res = await agentBridge.fetchCustomAiModels(
+        baseUrl,
+        apiKeyInput.trim() ? apiKeyInput.trim() : null,
+      );
+      setFetchedModels(res.models);
+      setSaveNote(res.ok ? t.aiProvider.modelsFetched : res.message || t.aiProvider.modelsFetchFailed);
+    } catch (err) {
+      setSaveNote(err instanceof Error ? err.message : t.aiProvider.modelsFetchFailed);
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
   const sourceBadge =
     config?.source === "aegis_cloud"
-      ? t.aiProvider.sourceCloud
+      ? t.aiProvider.managedActiveSub
       : config?.source === "env_direct"
         ? t.aiProvider.sourceEnv
         : config?.source === "user_config"
-          ? t.aiProvider.sourceUser
+          ? `${t.aiProvider.sourceUser}${config?.model ? ` · ${config.model}` : ""}`
           : t.aiProvider.sourceNone;
 
   return (
@@ -216,16 +235,32 @@ export function AiProviderCard() {
             </label>
 
             <label className="space-y-1">
-              <span className="aegis-text-secondary text-[11px] font-semibold">
-                {t.aiProvider.modelLabel}
+              <span className="aegis-text-secondary flex items-center justify-between gap-2 text-[11px] font-semibold">
+                <span>{t.aiProvider.modelLabel}</span>
+                <button
+                  type="button"
+                  disabled={fetchingModels}
+                  onClick={() => void handleFetchModels()}
+                  className="aegis-subtle-surface aegis-text-secondary rounded-full px-2 py-0.5 text-[10px] font-semibold transition hover:opacity-85 disabled:opacity-50"
+                >
+                  {fetchingModels ? t.aiProvider.fetchingModels : t.aiProvider.fetchModelsBtn}
+                </button>
               </span>
               <input
                 type="text"
+                list="aegis-byok-models"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
-                placeholder="qwen/qwen3.8-max:free"
+                placeholder="gpt-4o-mini"
                 className="aegis-subtle-surface aegis-text-primary w-full rounded-xl px-3 py-2 font-mono text-xs outline-none focus:ring-2 focus:ring-zinc-500/30"
               />
+              {fetchedModels.length > 0 && (
+                <datalist id="aegis-byok-models">
+                  {fetchedModels.map((id) => (
+                    <option key={id} value={id} />
+                  ))}
+                </datalist>
+              )}
             </label>
 
             <label className="space-y-1">

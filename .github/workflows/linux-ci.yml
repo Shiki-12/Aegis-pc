@@ -34,10 +34,19 @@ jobs:
     name: Linux build & tests
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      AEGIS_CLIENT_APP_SECRET: ${{ secrets.AEGIS_CLIENT_APP_SECRET }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Prepare compile-time client secret for CI checks
+        run: |
+          if [ -z "${AEGIS_CLIENT_APP_SECRET:-}" ]; then
+            echo "AEGIS_CLIENT_APP_SECRET is not configured; using a non-production placeholder for CI compile/test only."
+            echo "AEGIS_CLIENT_APP_SECRET=ci-placeholder-not-for-release" >> "$GITHUB_ENV"
+          fi
 
       - name: Install Tauri Linux dependencies
         run: |

@@ -67,6 +67,45 @@ pub fn is_linux() -> bool {
     cfg!(target_os = "linux")
 }
 
+/// Human-readable OS label sent to Aegis Cloud for auth/device metadata and client attestation.
+/// Windows keeps the historical `"Windows"` value; Linux reports its distro name for admin visibility.
+pub fn client_os_label() -> String {
+    if cfg!(target_os = "windows") {
+        return "Windows".to_string();
+    }
+    if cfg!(target_os = "linux") {
+        let distro = read_linux_distro();
+        let trimmed = distro.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("linux") {
+            return "Linux".to_string();
+        }
+        return format!("Linux ({trimmed})");
+    }
+    std::env::consts::OS.to_string()
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_hostname() -> Option<String> {
+    let from_proc = std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
+    let from_env = std::env::var("HOSTNAME").ok();
+    [from_proc, from_env]
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .find(|s| !s.is_empty())
+}
+
+/// Device name sent to Aegis Cloud auth endpoints. Preserves the Windows behavior exactly.
+pub fn client_device_name() -> String {
+    if cfg!(target_os = "windows") {
+        return std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".to_string());
+    }
+    if cfg!(target_os = "linux") {
+        return read_linux_hostname().unwrap_or_else(|| "Linux PC".to_string());
+    }
+    "PC".to_string()
+}
+
 /// Reads the effective UID without pulling in an extra native dependency.
 /// On Linux `/proc/self/status` exposes real, effective, saved, and filesystem UIDs.
 #[cfg(target_os = "linux")]
@@ -265,7 +304,21 @@ pub fn collect_platform_info() -> PlatformInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_os_release_pretty;
+    use super::{client_device_name, client_os_label, parse_os_release_pretty};
+
+    #[test]
+    fn client_metadata_reports_the_current_platform() {
+        let label = client_os_label();
+        let device = client_device_name();
+        assert!(!label.trim().is_empty());
+        assert!(!device.trim().is_empty());
+        if cfg!(target_os = "windows") {
+            assert_eq!(label, "Windows");
+        } else if cfg!(target_os = "linux") {
+            assert!(label.starts_with("Linux"));
+            assert!(!device.contains("Windows"));
+        }
+    }
 
     #[test]
     fn parses_quoted_and_unquoted_os_release_values() {

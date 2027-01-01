@@ -1398,6 +1398,7 @@ mod tests {
         assert_eq!(src1, "aegis_cloud");
         assert_eq!(cfg1.mode, AiConnectionMode::Managed);
         assert_eq!(cfg1.base_url, "https://cloud.aegispc.app/v1/ai/chat/completions");
+        assert_eq!(cfg1.model, "aegis-auto");
 
         // 2. Fallback to .env direct when cloud URL is empty
         let (cfg2, src2) = resolve_ai_config_pure(

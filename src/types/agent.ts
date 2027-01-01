@@ -207,6 +207,14 @@ export interface AiProviderConfigView {
   cloudUrl?: string | null;
   timeoutSecs: number;
   maxToolIterations: number;
+  storedBaseUrl?: string | null;
+  storedModel?: string | null;
+}
+
+export interface FetchModelsResult {
+  ok: boolean;
+  models: string[];
+  message: string;
 }
 
 export interface AiConnectionTestResult {

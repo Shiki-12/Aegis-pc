@@ -13,8 +13,8 @@ use crate::agent::attachments::{
     sanitize_attachment_for_db, ChatAttachmentInput, ChatAttachmentMeta,
 };
 use crate::agent::client::{
-    parse_llm_turn, resolve_ai_config, send_chat_completion, strip_thinking_blocks, LlmTurnOutput,
-    RawLlmPlanItem,
+    format_friendly_ai_error, parse_llm_turn, resolve_ai_config, send_chat_completion,
+    strip_thinking_blocks, LlmTurnOutput, RawLlmPlanItem,
 };
 use crate::agent::tool_registry::{
     build_chat_tool_schemas, execute_approved_tier2_tool, execute_tier1_tool,
@@ -110,14 +110,21 @@ pub struct ChatRuntimeState {
 }
 
 impl ChatRuntimeState {
-    fn begin_session_run(&self, session_id: &str) -> Arc<AtomicBool> {
+    fn try_begin_session_run(&self, session_id: &str) -> Result<Arc<AtomicBool>, String> {
         let flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut map) = self.cancel_flags.lock() {
-            if let Some(prev) = map.insert(session_id.to_string(), Arc::clone(&flag)) {
-                prev.store(true, Ordering::SeqCst);
-            }
+        let mut map = self
+            .cancel_flags
+            .lock()
+            .map_err(|e| format!("Chat session lock error: {e}"))?;
+        if map.contains_key(session_id) {
+            return Err(tr(
+                "A reply is already being generated for this conversation. Please wait or tap Stop.",
+                "Balasan untuk percakapan ini masih dibuat. Tunggu sebentar atau klik Stop.",
+            )
+            .to_string());
         }
-        flag
+        map.insert(session_id.to_string(), Arc::clone(&flag));
+        Ok(flag)
     }
 
     fn cancel_session_run(&self, session_id: &str) {
@@ -552,7 +559,9 @@ pub async fn send_chat_message(
     message: String,
     attach_context: Option<String>,
     attachments: Option<Vec<ChatAttachmentInput>>,
+    retry_last: Option<bool>,
 ) -> Result<ChatMessageDto, String> {
+    let retry_last = retry_last.unwrap_or(false);
     let user_text = message.trim();
     let live_attachments: Vec<ChatAttachmentInput> = attachments
         .unwrap_or_default()
@@ -563,7 +572,7 @@ pub async fn send_chat_message(
         return Err("Message cannot be empty.".to_string());
     }
 
-    let cancel_flag = chat_runtime.begin_session_run(&session_id);
+    let cancel_flag = chat_runtime.try_begin_session_run(&session_id)?;
     let db_cloned = db.inner().clone();
 
     let db_attachments: Vec<ChatAttachmentMeta> = live_attachments
@@ -582,11 +591,19 @@ pub async fn send_chat_message(
         let d = db_cloned.clone();
         tokio::task::spawn_blocking(move || d.get_chat_messages(&sid))
             .await
-            .map_err(|e| format!("History load error: {e}"))??
+            .map_err(|e| format!("History load error: {e}"))
+            .and_then(|inner| inner)
+    };
+    let existing_rows = match existing_rows {
+        Ok(rows) => rows,
+        Err(err) => {
+            chat_runtime.finish_session_run(&session_id);
+            return Err(err);
+        }
     };
 
     // Auto-title empty session from first user message or first attachment name
-    if existing_rows.is_empty() {
+    if !retry_last && existing_rows.is_empty() {
         let sid = session_id.clone();
         let seed_title = if !user_text.is_empty() {
             user_text.to_string()
@@ -601,18 +618,30 @@ pub async fn send_chat_message(
         let _ = tokio::task::spawn_blocking(move || d.rename_chat_session(&sid, &auto_title)).await;
     }
 
-    // Persist clean user message with lightweight attachment metadata
+    // Persist clean user message with lightweight attachment metadata.
+    // Retry reuses the already-saved last user turn so the transcript does not duplicate.
+    let history_for_llm = if retry_last && existing_rows.last().map(|r| r.role.as_str()) == Some("user")
     {
+        let mut rows = existing_rows;
+        rows.pop();
+        rows
+    } else {
         let sid = session_id.clone();
         let msg_txt = user_text.to_string();
         let att_json = attachments_json_opt.clone();
         let d = db_cloned.clone();
-        tokio::task::spawn_blocking(move || {
+        let insert_res = tokio::task::spawn_blocking(move || {
             d.insert_chat_message(&sid, "user", &msg_txt, None, None, None, att_json.as_deref())
         })
         .await
-        .map_err(|e| format!("Save user message error: {e}"))??;
-    }
+        .map_err(|e| format!("Save user message error: {e}"))
+        .and_then(|inner| inner);
+        if let Err(err) = insert_res {
+            chat_runtime.finish_session_run(&session_id);
+            return Err(err);
+        }
+        existing_rows
+    };
 
     emit_chat(
         &app,
@@ -677,8 +706,8 @@ pub async fn send_chat_message(
         "content": system_prompt,
     })];
 
-    let skip_count = existing_rows.len().saturating_sub(MAX_HISTORY_MESSAGES);
-    for hist in existing_rows.into_iter().skip(skip_count) {
+    let skip_count = history_for_llm.len().saturating_sub(MAX_HISTORY_MESSAGES);
+    for hist in history_for_llm.into_iter().skip(skip_count) {
         if hist.role == "user" || hist.role == "assistant" {
             let mut content = sanitize_user_path(&hist.content);
             if let Some(att_json) = hist.attachments_json.as_deref() {
@@ -783,13 +812,14 @@ pub async fn send_chat_message(
                     match send_chat_completion(&cfg, source, &llm_messages, Some(&tool_schemas)).await {
                         Ok(retry_v) => retry_v,
                         Err(retry_err) => {
+                            let friendly = format_friendly_ai_error(None, &retry_err);
                             chat_runtime.finish_session_run(&session_id);
                             emit_chat(
                                 &app,
                                 ChatEventPayload {
                                     session_id: session_id.clone(),
                                     kind: "error".to_string(),
-                                    detail: Some(retry_err.clone()),
+                                    detail: Some(friendly.clone()),
                                     tool_name: None,
                                     args_json: None,
                                     output_summary: None,
@@ -799,17 +829,18 @@ pub async fn send_chat_message(
                                     message: None,
                                 },
                             );
-                            return Err(retry_err);
+                            return Err(friendly);
                         }
                     }
                 } else {
+                    let friendly = format_friendly_ai_error(None, &err);
                     chat_runtime.finish_session_run(&session_id);
                     emit_chat(
                         &app,
                         ChatEventPayload {
                             session_id: session_id.clone(),
                             kind: "error".to_string(),
-                            detail: Some(err.clone()),
+                            detail: Some(friendly.clone()),
                             tool_name: None,
                             args_json: None,
                             output_summary: None,
@@ -819,7 +850,7 @@ pub async fn send_chat_message(
                             message: None,
                         },
                     );
-                    return Err(err);
+                    return Err(friendly);
                 }
             }
         };
@@ -1512,6 +1543,17 @@ mod tests {
         assert!(blocked2.is_empty());
         assert_eq!(card2.plan.items.len(), 1);
         assert_eq!(card2.plan.items[0].tool_args["processName"], "agy.exe.old");
+    }
+
+    #[test]
+    fn single_flight_rejects_overlapping_session_generation() {
+        let runtime = super::ChatRuntimeState::default();
+        let first = runtime.try_begin_session_run("sess-1").expect("first run starts");
+        let second = runtime.try_begin_session_run("sess-1");
+        assert!(second.is_err());
+        runtime.finish_session_run("sess-1");
+        assert!(runtime.try_begin_session_run("sess-1").is_ok());
+        first.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     #[test]

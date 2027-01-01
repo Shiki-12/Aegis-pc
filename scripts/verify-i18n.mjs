@@ -131,6 +131,54 @@ const INDONESIAN_PATTERNS = [
   "keluar dari",
   "tinjau",
   "cek pembaruan",
+  // Field-test leaks that previously slipped past the original list
+  "pembacaan",
+  "presisi",
+  "terpakai",
+  "tersedia",
+  "urutkan",
+  "paling",
+  "berat",
+  "penyedot",
+  "terkenceng",
+  "aplikasi",
+  "aktif",
+  "nonaktif",
+  "daftar",
+  "pencarian",
+  "kapasitas",
+  "kecepatan",
+  "jaringan",
+  "daya",
+  "baterai",
+  "kipas",
+  "penyimpanan",
+  "memori",
+  "layanan",
+  "berjalan",
+  "berhenti",
+  "terhenti",
+  "selesai",
+  "menunggu",
+  "kosong",
+  "ada",
+  "lanjut",
+  "muat",
+  "ulang",
+  "salin",
+  "tersalin",
+  "pilih",
+  "semuanya",
+  "tertinggi",
+  "terendah",
+  "terbaru",
+  "lama",
+  "hari",
+  "jam",
+  "lalu",
+  "saja",
+  "buka",
+  "simulasi",
 ];
 
 const BRITISH_PATTERNS = [
@@ -337,6 +385,22 @@ function extractScannableText(line, ext) {
         parts.push(txt);
       }
     }
+    // Mixed JSX lines: strip tags + `{expr}` so leftover visible text is still scanned
+    // (covers `Sumber: {gpu.source}`, `Windows Services ({n} aktif / {total})`, etc.)
+    const mixedJsx = line
+      .replace(/\{[^{}]*\}/g, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&[a-zA-Z]+;/g, " ")
+      .trim();
+    if (
+      mixedJsx &&
+      /[A-Za-z]/.test(mixedJsx) &&
+      !/^(import|export|const|let|var|return|type|interface|function|class|if|else|for|while|switch|case|default|try|catch|finally|async|await|void|throw)\b/.test(
+        mixedJsx,
+      )
+    ) {
+      parts.push(mixedJsx);
+    }
     // Pure prose line inside JSX (starts with letters/numbers, no code operators/imports/types)
     const trimmed = line.trim();
     if (
@@ -344,8 +408,8 @@ function extractScannableText(line, ext) {
       !/^(import|export|const|let|var|return|type|interface|function|class|if|else|for|while|switch|case|default|try|catch|finally|async|await|void|throw)\b/.test(trimmed) &&
       !/^[<>{}()[\];.,:?&|=+\-*/!@]/.test(trimmed) &&
       !/^[a-zA-Z0-9_]+\s*[:=(]/.test(trimmed) &&
-      !/[{}();`]/.test(trimmed) &&
-      /\s/.test(trimmed)
+      !/[{};`]/.test(trimmed) &&
+      /[A-Za-z]/.test(trimmed)
     ) {
       parts.push(trimmed);
     }
@@ -369,9 +433,11 @@ function scanFile(filePath, patterns, label, options = {}) {
   // Narrow, documented allowlist ONLY for Windows OS Indonesian locale parser tokens
   const osLocaleAllowlist = [
     path.join("src-tauri", "src", "autostart.rs") + ":72",
+    path.join("src-tauri", "src", "autostart.rs") + ":78",
     path.join("src-tauri", "src", "tools", "tier1_readonly.rs") + ":928",
     path.join("src-tauri", "src", "tools", "tier1_readonly.rs") + ":932",
     path.join("src-tauri", "src", "tools", "tier1_readonly.rs") + ":1098",
+    path.join("src-tauri", "src", "tools", "tier1_readonly.rs") + ":1936",
   ];
   for (let i = 0; i < lines.length; i++) {
     if (osLocaleAllowlist.includes(`${filePath}:${i + 1}`)) continue;

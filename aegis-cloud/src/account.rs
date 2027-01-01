@@ -1,6 +1,8 @@
 //! Authenticated Account Profile, Device Management & Cloud Sync endpoints.
 
 use crate::auth::authenticate_request;
+use crate::controls::{reject_if_suspended, runtime_controls};
+use crate::db::effective_daily_limit;
 use crate::AppState;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -63,6 +65,13 @@ pub fn contains_forbidden_secret_key(value: &Value) -> Option<String> {
     }
 }
 
+fn reject_suspended_claims(state: &AppState, user_id: &str) -> Option<axum::response::Response> {
+    match state.db.get_user_by_id(user_id) {
+        Ok(Some(user)) => reject_if_suspended(&user),
+        _ => None,
+    }
+}
+
 /// `GET /v1/account/me` & `GET /v1/account/overview`
 pub async fn get_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let claims = match authenticate_request(&headers, &state.config.jwt_secret) {
@@ -88,15 +97,21 @@ pub async fn get_me(State(state): State<AppState>, headers: HeaderMap) -> Respon
         }
     };
 
+    if let Some(resp) = reject_if_suspended(&user) {
+        return resp;
+    }
+
+    let runtime = runtime_controls(&state);
+    let daily_limit = effective_daily_limit(&user, runtime.verified_daily_limit);
     let subject_key = format!("user:{}", user.id);
     let quota = state
         .db
-        .compute_quota(&subject_key, state.config.free_daily_ai_limit)
+        .compute_quota(&subject_key, daily_limit)
         .unwrap_or(crate::db::QuotaStatus {
             tier: "verified".to_string(),
-            daily_limit: state.config.free_daily_ai_limit,
+            daily_limit,
             used_today: 0,
-            remaining_today: state.config.free_daily_ai_limit,
+            remaining_today: daily_limit,
         });
     let devices = state.db.list_devices(&user.id).unwrap_or_default();
     let device_count = devices.len();
@@ -117,7 +132,9 @@ pub async fn get_me(State(state): State<AppState>, headers: HeaderMap) -> Respon
                 "authProvider": user.auth_provider,
                 "createdAt": user.created_at,
                 "lastLoginAt": user.last_login_at,
+                "isAdmin": state.config.is_admin_email(&user.email),
             },
+            "isAdmin": state.config.is_admin_email(&user.email),
             "quota": quota,
             "syncRevision": sync_revision,
             "deviceCount": device_count,
@@ -142,6 +159,9 @@ pub async fn list_devices(State(state): State<AppState>, headers: HeaderMap) -> 
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    if let Some(resp) = reject_suspended_claims(&state, &claims.sub) {
+        return resp;
+    }
 
     match state.db.list_devices(&claims.sub) {
         Ok(devices) => (
@@ -166,6 +186,9 @@ pub async fn get_sync(State(state): State<AppState>, headers: HeaderMap) -> Resp
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    if let Some(resp) = reject_suspended_claims(&state, &claims.sub) {
+        return resp;
+    }
 
     match state.db.get_sync_profile(&claims.sub) {
         Ok(Some(profile)) => (StatusCode::OK, Json(profile)).into_response(),
@@ -197,6 +220,9 @@ pub async fn put_sync(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    if let Some(resp) = reject_suspended_claims(&state, &claims.sub) {
+        return resp;
+    }
 
     let estimated_size = serde_json::to_vec(&payload.preferences)
         .map(|v| v.len())
@@ -256,6 +282,9 @@ pub async fn delete_me(State(state): State<AppState>, headers: HeaderMap) -> Res
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    if let Some(resp) = reject_suspended_claims(&state, &claims.sub) {
+        return resp;
+    }
 
     match state.db.delete_user_by_id(&claims.sub) {
         Ok(true) => (
@@ -286,6 +315,9 @@ pub async fn delete_device(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    if let Some(resp) = reject_suspended_claims(&state, &claims.sub) {
+        return resp;
+    }
 
     match state.db.delete_device(&claims.sub, device_id.trim()) {
         Ok(true) => (

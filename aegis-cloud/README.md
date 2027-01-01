@@ -3,7 +3,7 @@
 Ultra-lightweight Rust backend (`axum` + `tokio` + `rusqlite` bundled WAL) designed to run in **~15–25 MB RAM** on an **AWS EC2 `t3.micro` (1 GB RAM, Ubuntu)**.
 
 Provides:
-1. **Managed AI Gateway** (`POST /v1/ai/chat/completions`) — proxies requests to upstream Xkiro/OpenAI-compatible providers using server-side `.env` secrets, forces the configured model, and enforces daily quotas (`FREE_DAILY_AI_LIMIT` / `ANON_DAILY_AI_LIMIT`).
+1. **Managed AI Gateway** (`POST /v1/ai/chat/completions`) — routes requests only to the providers, models and route targets enabled in SQLite (managed via `/v1/admin/*`), and enforces daily quotas (`FREE_DAILY_AI_LIMIT` / `ANON_DAILY_AI_LIMIT`). `XKIRO_API_KEY` only seeds the first provider on an empty database; it is never used as a fallback. Every `/v1/ai/*` request must be signed by AegisPC v1.1.0+.
 2. **Google OAuth2 Broker & Account DB** (`GET /v1/auth/config`, `POST /v1/auth/google/exchange`) — exchanges PKCE codes using server-side `GOOGLE_CLIENT_ID` & `GOOGLE_CLIENT_SECRET`, validates loopback redirect URIs, and issues 30-day `HS256` JWTs.
 3. **Cloud Profile & History Sync** (`GET /v1/account/me`, `GET/PUT /v1/account/sync`, `DELETE /v1/account/devices/{device_id}`) — syncs sanitized preferences & up to 50 rollback summaries per user while rejecting sensitive keys (`apiKey`, `secret`, `password`, tokens).
 
@@ -81,4 +81,4 @@ sudo systemctl reload caddy
 | `GET /v1/account/sync` | Bearer JWT | Download preferences & history |
 | `PUT /v1/account/sync` | Bearer JWT | Upload sanitized sync profile (max 512 KB) |
 | `DELETE /v1/account/devices/{device_id}` | Bearer JWT | Remove linked device |
-| `POST /v1/ai/chat/completions` | Bearer JWT or `X-Aegis-Device-Id` | Managed AI proxy with daily quota enforcement |
+| `POST /v1/ai/chat/completions` | Signed AegisPC client (`X-Aegis-*` headers), plus Bearer JWT when signed in | Managed AI proxy with daily quota enforcement |
