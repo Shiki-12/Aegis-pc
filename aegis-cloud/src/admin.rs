@@ -923,6 +923,8 @@ pub async fn get_settings(State(state): State<AppState>, _admin: AdminActor) -> 
             "guestDailyLimit": runtime.guest_daily_limit,
             "verifiedDailyLimit": runtime.verified_daily_limit,
             "anonIpDailyLimit": runtime.anon_ip_daily_limit,
+            "strictClientSigning": runtime.strict_client_signing,
+            "autoRoutingStrategy": runtime.auto_routing_strategy,
         })),
     )
         .into_response()
@@ -941,6 +943,10 @@ pub struct SettingsPatchBody {
     pub verified_daily_limit: Option<i64>,
     #[serde(default)]
     pub anon_ip_daily_limit: Option<u32>,
+    #[serde(default)]
+    pub strict_client_signing: Option<bool>,
+    #[serde(default)]
+    pub auto_routing_strategy: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -1016,6 +1022,37 @@ pub async fn patch_settings(
                 .into_response();
         }
     }
+    if let Some(strict) = body.strict_client_signing {
+        if let Err(e) = state.db.upsert_setting(
+            "strict_client_signing",
+            if strict { "true" } else { "false" },
+            &admin.email,
+        ) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e })),
+            )
+                .into_response();
+        }
+    }
+    if let Some(strategy) = body
+        .auto_routing_strategy
+        .as_deref()
+        .map(str::trim)
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| s == "failover" || s == "weighted")
+    {
+        if let Err(e) = state
+            .db
+            .upsert_setting("auto_routing_strategy", &strategy, &admin.email)
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e })),
+            )
+                .into_response();
+        }
+    }
 
     audit(
         &state,
@@ -1030,6 +1067,8 @@ pub async fn patch_settings(
             "guestDailyLimit": body.guest_daily_limit,
             "verifiedDailyLimit": body.verified_daily_limit,
             "anonIpDailyLimit": body.anon_ip_daily_limit,
+            "strictClientSigning": body.strict_client_signing,
+            "autoRoutingStrategy": body.auto_routing_strategy,
         }),
     );
 
@@ -1090,6 +1129,700 @@ pub async fn audit_logs(
     }
 }
 
+fn provider_public_json(state: &AppState, provider: &crate::db::AiProviderRecord) -> Value {
+    let (model_count, enabled_model_count) = state
+        .db
+        .model_counts_for_provider(&provider.id)
+        .unwrap_or((0, 0));
+    json!({
+        "id": provider.id,
+        "name": provider.name,
+        "adapterType": provider.adapter_type,
+        "baseUrl": provider.base_url,
+        "apiKeyHint": provider.api_key_hint,
+        "customHeaders": provider.custom_headers_json.as_ref().and_then(|s| serde_json::from_str::<Value>(s).ok()),
+        "enabled": provider.enabled,
+        "priority": provider.priority,
+        "weight": provider.weight,
+        "healthStatus": provider.health_status,
+        "lastLatencyMs": provider.last_latency_ms,
+        "lastError": provider.last_error,
+        "consecutiveFailures": provider.consecutive_failures,
+        "cooldownUntil": provider.cooldown_until,
+        "lastCheckedAt": provider.last_checked_at,
+        "createdAt": provider.created_at,
+        "updatedAt": provider.updated_at,
+        "modelCount": model_count,
+        "enabledModelCount": enabled_model_count,
+    })
+}
+
+fn valid_adapter(raw: &str) -> Option<String> {
+    match raw.trim() {
+        "openai_compatible" | "gemini" | "anthropic" => Some(raw.trim().to_string()),
+        _ => None,
+    }
+}
+
+/// `GET /v1/admin/providers`
+pub async fn list_providers(State(state): State<AppState>, _admin: AdminActor) -> Response {
+    match state.db.list_ai_providers() {
+        Ok(providers) => (
+            StatusCode::OK,
+            Json(json!({
+                "providers": providers.iter().map(|p| provider_public_json(&state, p)).collect::<Vec<_>>()
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCreateBody {
+    pub name: String,
+    pub adapter_type: String,
+    pub base_url: String,
+    pub api_key: String,
+    #[serde(default)]
+    pub custom_headers: Option<Value>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub priority: Option<i64>,
+    #[serde(default)]
+    pub weight: Option<i64>,
+}
+
+/// `POST /v1/admin/providers`
+pub async fn create_provider(
+    State(state): State<AppState>,
+    admin: AdminActor,
+    Json(body): Json<ProviderCreateBody>,
+) -> Response {
+    let Some(adapter) = valid_adapter(&body.adapter_type) else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ADAPTER",
+            "adapterType must be openai_compatible, gemini, or anthropic.",
+        );
+    };
+    if body.name.trim().is_empty() || body.base_url.trim().is_empty() || body.api_key.trim().is_empty()
+    {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_PROVIDER",
+            "name, baseUrl, and apiKey are required.",
+        );
+    }
+    let encrypted = match crate::crypto::encrypt_secret(
+        &state.config.encryption_master_key,
+        body.api_key.trim(),
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e })),
+            )
+                .into_response()
+        }
+    };
+    let now = chrono::Utc::now().to_rfc3339();
+    let base_url = if adapter == "openai_compatible" {
+        crate::providers::normalize_openai_base_url(&body.base_url)
+    } else {
+        body.base_url.trim().trim_end_matches('/').to_string()
+    };
+    let provider = crate::db::AiProviderRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: body.name.trim().to_string(),
+        adapter_type: adapter,
+        base_url,
+        api_key_encrypted: encrypted,
+        api_key_hint: crate::crypto::mask_secret(body.api_key.trim()),
+        custom_headers_json: body.custom_headers.as_ref().map(|v| v.to_string()),
+        enabled: body.enabled.unwrap_or(true),
+        priority: body.priority.unwrap_or(100),
+        weight: body.weight.unwrap_or(100),
+        health_status: "unknown".to_string(),
+        last_latency_ms: None,
+        last_error: None,
+        consecutive_failures: 0,
+        cooldown_until: None,
+        last_checked_at: None,
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    match state.db.insert_ai_provider(&provider) {
+        Ok(()) => {
+            audit(
+                &state,
+                &admin,
+                "create_provider",
+                "provider",
+                Some(&provider.id),
+                None,
+                json!({ "name": provider.name, "adapterType": provider.adapter_type }),
+            );
+            (StatusCode::OK, Json(provider_public_json(&state, &provider))).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderPatchBody {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub adapter_type: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub custom_headers: Option<Value>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub priority: Option<i64>,
+    #[serde(default)]
+    pub weight: Option<i64>,
+}
+
+/// `PATCH /v1/admin/providers/{id}`
+pub async fn patch_provider(
+    State(state): State<AppState>,
+    admin: AdminActor,
+    Path(id): Path<String>,
+    Json(body): Json<ProviderPatchBody>,
+) -> Response {
+    let Some(mut provider) = state.db.get_ai_provider(&id).ok().flatten() else {
+        return json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Provider not found.");
+    };
+    if let Some(name) = body.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        provider.name = name.to_string();
+    }
+    if let Some(adapter) = body.adapter_type.as_deref() {
+        let Some(adapter) = valid_adapter(adapter) else {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ADAPTER",
+                "adapterType must be openai_compatible, gemini, or anthropic.",
+            );
+        };
+        provider.adapter_type = adapter;
+    }
+    if let Some(url) = body.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        provider.base_url = if provider.adapter_type == "openai_compatible" {
+            crate::providers::normalize_openai_base_url(url)
+        } else {
+            url.trim_end_matches('/').to_string()
+        };
+    }
+    if let Some(key) = body.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        match crate::crypto::encrypt_secret(&state.config.encryption_master_key, key) {
+            Ok(enc) => {
+                provider.api_key_encrypted = enc;
+                provider.api_key_hint = crate::crypto::mask_secret(key);
+            }
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "ok": false, "error": e })),
+                )
+                    .into_response()
+            }
+        }
+    }
+    if let Some(headers) = body.custom_headers {
+        provider.custom_headers_json = Some(headers.to_string());
+    }
+    if let Some(enabled) = body.enabled {
+        provider.enabled = enabled;
+    }
+    if let Some(priority) = body.priority {
+        provider.priority = priority;
+    }
+    if let Some(weight) = body.weight {
+        provider.weight = weight;
+    }
+    provider.updated_at = chrono::Utc::now().to_rfc3339();
+    match state.db.update_ai_provider(&provider) {
+        Ok(true) => {
+            audit(
+                &state,
+                &admin,
+                "patch_provider",
+                "provider",
+                Some(&id),
+                None,
+                json!({ "name": provider.name, "enabled": provider.enabled }),
+            );
+            (StatusCode::OK, Json(provider_public_json(&state, &provider))).into_response()
+        }
+        Ok(false) => json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Provider not found."),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// `DELETE /v1/admin/providers/{id}`
+pub async fn delete_provider(
+    State(state): State<AppState>,
+    admin: AdminActor,
+    Path(id): Path<String>,
+) -> Response {
+    match state.db.delete_ai_provider(&id) {
+        Ok(true) => {
+            audit(
+                &state,
+                &admin,
+                "delete_provider",
+                "provider",
+                Some(&id),
+                None,
+                json!({ "deleted": true }),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+        }
+        Ok(false) => json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Provider not found."),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /v1/admin/providers/{id}/test`
+pub async fn test_provider(
+    State(state): State<AppState>,
+    admin: AdminActor,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(provider) = state.db.get_ai_provider(&id).ok().flatten() else {
+        return json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Provider not found.");
+    };
+    match crate::providers::test_provider_connection(&state, &provider).await {
+        Ok((ok, latency, error)) => {
+            audit(
+                &state,
+                &admin,
+                "test_provider",
+                "provider",
+                Some(&id),
+                None,
+                json!({ "ok": ok, "latencyMs": latency }),
+            );
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": ok, "latencyMs": latency, "error": error })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /v1/admin/providers/{id}/reset-cooldown`
+pub async fn reset_provider_cooldown(
+    State(state): State<AppState>,
+    admin: AdminActor,
+    Path(id): Path<String>,
+) -> Response {
+    match state.db.reset_provider_cooldown(&id) {
+        Ok(true) => {
+            audit(
+                &state,
+                &admin,
+                "reset_provider_cooldown",
+                "provider",
+                Some(&id),
+                None,
+                json!({ "reset": true }),
+            );
+            (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+        }
+        Ok(false) => json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Provider not found."),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /v1/admin/providers/{id}/import-models`
+pub async fn import_provider_models(
+    State(state): State<AppState>,
+    admin: AdminActor,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(provider) = state.db.get_ai_provider(&id).ok().flatten() else {
+        return json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Provider not found.");
+    };
+    match crate::providers::collect_models_from_provider(&state, &provider).await {
+        Ok((imported, updated, total)) => {
+            audit(
+                &state,
+                &admin,
+                "import_models",
+                "provider",
+                Some(&id),
+                None,
+                json!({ "imported": imported, "updated": updated, "total": total }),
+            );
+            (
+                StatusCode::OK,
+                Json(json!({ "imported": imported, "updated": updated, "total": total })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ModelSearchQuery {
+    #[serde(default)]
+    pub search: String,
+}
+
+/// `GET /v1/admin/providers/{id}/models`
+pub async fn list_provider_models(
+    State(state): State<AppState>,
+    _admin: AdminActor,
+    Path(id): Path<String>,
+    Query(query): Query<ModelSearchQuery>,
+) -> Response {
+    if state.db.get_ai_provider(&id).ok().flatten().is_none() {
+        return json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Provider not found.");
+    }
+    match state.db.list_ai_models(&id, &query.search) {
+        Ok(models) => (StatusCode::OK, Json(json!({ "models": models }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPatchBody {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub supports_vision: Option<bool>,
+    #[serde(default)]
+    pub supports_tools: Option<bool>,
+}
+
+/// `PATCH /v1/admin/models/{id}`
+pub async fn patch_model(
+    State(state): State<AppState>,
+    admin: AdminActor,
+    Path(id): Path<String>,
+    Json(body): Json<ModelPatchBody>,
+) -> Response {
+    match state
+        .db
+        .patch_ai_model(&id, body.enabled, body.supports_vision, body.supports_tools)
+    {
+        Ok(true) => {
+            audit(
+                &state,
+                &admin,
+                "patch_model",
+                "model",
+                Some(&id),
+                None,
+                json!({
+                    "enabled": body.enabled,
+                    "supportsVision": body.supports_vision,
+                    "supportsTools": body.supports_tools,
+                }),
+            );
+            let model = state.db.get_ai_model(&id).ok().flatten();
+            (StatusCode::OK, Json(json!({ "ok": true, "model": model }))).into_response()
+        }
+        Ok(false) => json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Model not found."),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /v1/admin/models/{id}/probe`
+pub async fn probe_model(
+    State(state): State<AppState>,
+    admin: AdminActor,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(model) = state.db.get_ai_model(&id).ok().flatten() else {
+        return json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Model not found.");
+    };
+    match crate::providers::probe_model(&state, &model).await {
+        Ok((ok, latency, error)) => {
+            audit(
+                &state,
+                &admin,
+                "probe_model",
+                "model",
+                Some(&id),
+                None,
+                json!({ "ok": ok, "latencyMs": latency }),
+            );
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": ok, "latencyMs": latency, "error": error })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /v1/admin/routing`
+pub async fn get_routing(State(state): State<AppState>, _admin: AdminActor) -> Response {
+    let runtime = runtime_controls(&state);
+    let targets = state.db.list_route_targets("aegis-auto").unwrap_or_default();
+    let targets_json: Vec<Value> = targets
+        .into_iter()
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "providerId": t.provider_id,
+                "modelId": t.model_id,
+                "providerName": t.provider_name,
+                "adapterType": t.adapter_type,
+                "remoteModelId": t.remote_model_id,
+                "displayName": t.display_name,
+                "priority": t.priority,
+                "weight": t.weight,
+                "enabled": t.enabled,
+                "healthStatus": t.health_status,
+                "cooldownUntil": t.cooldown_until,
+            })
+        })
+        .collect();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "strategy": runtime.auto_routing_strategy,
+            "circuitBreakerThreshold": runtime.circuit_breaker_threshold,
+            "circuitBreakerCooldownSecs": runtime.circuit_breaker_cooldown_secs,
+            "targets": targets_json,
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutingPutBody {
+    pub strategy: String,
+    #[serde(default)]
+    pub circuit_breaker_threshold: Option<u32>,
+    #[serde(default)]
+    pub circuit_breaker_cooldown_secs: Option<u64>,
+    #[serde(default)]
+    pub targets: Vec<RoutingTargetBody>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutingTargetBody {
+    pub provider_id: String,
+    pub model_id: String,
+    #[serde(default = "default_route_priority")]
+    pub priority: i64,
+    #[serde(default = "default_route_priority")]
+    pub weight: i64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_route_priority() -> i64 {
+    100
+}
+fn default_true() -> bool {
+    true
+}
+
+/// `PUT /v1/admin/routing`
+pub async fn put_routing(
+    State(state): State<AppState>,
+    admin: AdminActor,
+    Json(body): Json<RoutingPutBody>,
+) -> Response {
+    let strategy = body.strategy.trim().to_ascii_lowercase();
+    if strategy != "failover" && strategy != "weighted" {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_STRATEGY",
+            "strategy must be failover or weighted.",
+        );
+    }
+    let _ = state
+        .db
+        .upsert_setting("auto_routing_strategy", &strategy, &admin.email);
+    if let Some(threshold) = body.circuit_breaker_threshold.filter(|&n| n > 0) {
+        let _ = state.db.upsert_setting(
+            "circuit_breaker_threshold",
+            &threshold.to_string(),
+            &admin.email,
+        );
+    }
+    if let Some(secs) = body.circuit_breaker_cooldown_secs.filter(|&n| n > 0) {
+        let _ = state.db.upsert_setting(
+            "circuit_breaker_cooldown_secs",
+            &secs.to_string(),
+            &admin.email,
+        );
+    }
+    let mapped: Vec<(String, String, i64, i64, bool)> = body
+        .targets
+        .iter()
+        .map(|t| {
+            (
+                t.provider_id.clone(),
+                t.model_id.clone(),
+                t.priority,
+                t.weight,
+                t.enabled,
+            )
+        })
+        .collect();
+    match state.db.replace_route_targets("aegis-auto", &mapped) {
+        Ok(()) => {
+            audit(
+                &state,
+                &admin,
+                "put_routing",
+                "routing",
+                Some("aegis-auto"),
+                None,
+                json!({ "strategy": strategy, "targetCount": mapped.len() }),
+            );
+            get_routing(State(state), admin).await
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ClientDeviceQuery {
+    #[serde(default)]
+    pub search: String,
+}
+
+/// `GET /v1/admin/client-devices`
+pub async fn list_client_devices(
+    State(state): State<AppState>,
+    _admin: AdminActor,
+    Query(query): Query<ClientDeviceQuery>,
+) -> Response {
+    let runtime = runtime_controls(&state);
+    match state.db.list_client_attestations(&query.search) {
+        Ok(devices) => (
+            StatusCode::OK,
+            Json(json!({
+                "strictClientSigning": runtime.strict_client_signing,
+                "devices": devices,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevokeClientBody {
+    pub revoked: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// `POST /v1/admin/client-devices/{device_id}/revoke`
+pub async fn revoke_client_device(
+    State(state): State<AppState>,
+    admin: AdminActor,
+    Path(device_id): Path<String>,
+    Json(body): Json<RevokeClientBody>,
+) -> Response {
+    match state
+        .db
+        .set_client_revoked(&device_id, body.revoked, body.reason.as_deref())
+    {
+        Ok(true) => {
+            audit(
+                &state,
+                &admin,
+                if body.revoked {
+                    "revoke_client"
+                } else {
+                    "unrevoke_client"
+                },
+                "client_device",
+                Some(&device_id),
+                body.reason.as_deref(),
+                json!({ "revoked": body.revoked }),
+            );
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "revoked": body.revoked })),
+            )
+                .into_response()
+        }
+        Ok(false) => json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Device not found."),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1131,6 +1864,8 @@ mod tests {
             ai_anon_ip_daily_limit: 10,
             auth_ip_per_minute_limit: 10,
             admin_emails,
+            encryption_master_key: crate::crypto::sha256_bytes(b"unit-test-secret-key-32bytes-min"),
+            client_app_secret: "test-client-secret".to_string(),
         }
     }
 
@@ -1141,6 +1876,7 @@ mod tests {
             http: Client::new(),
             rate_limiter: IpRateLimiter::default(),
             started_at: Instant::now(),
+            attestation: crate::attestation::AttestationStore::default(),
         }
     }
 
@@ -1309,6 +2045,8 @@ mod tests {
                 guest_daily_limit: Some(2),
                 verified_daily_limit: Some(9),
                 anon_ip_daily_limit: Some(4),
+                strict_client_signing: None,
+                auto_routing_strategy: None,
                 reason: Some("maintenance".to_string()),
             }),
         )

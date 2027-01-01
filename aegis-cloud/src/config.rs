@@ -39,6 +39,8 @@ pub struct AppConfig {
     pub auth_ip_per_minute_limit: u32,
     /// Lowercased, trimmed admin emails. Empty list is fail-closed.
     pub admin_emails: Vec<String>,
+    pub encryption_master_key: [u8; 32],
+    pub client_app_secret: String,
 }
 
 fn non_empty_env(key: &str) -> Option<String> {
@@ -111,6 +113,16 @@ impl AppConfig {
             .unwrap_or(DEFAULT_AUTH_IP_PER_MINUTE_LIMIT);
 
         let admin_emails = parse_admin_emails(non_empty_env("ADMIN_EMAILS"));
+        let encryption_master_key = crate::crypto::derive_master_key(
+            non_empty_env("ENCRYPTION_MASTER_KEY").as_deref(),
+            &jwt_secret,
+        );
+        let client_app_secret = non_empty_env("CLIENT_APP_SECRET").unwrap_or_else(|| {
+            tracing::warn!(
+                "CLIENT_APP_SECRET is missing — falling back to JWT_SECRET for local/dev only."
+            );
+            jwt_secret.clone()
+        });
 
         Self {
             bind_addr,
@@ -133,6 +145,8 @@ impl AppConfig {
             ai_anon_ip_daily_limit,
             auth_ip_per_minute_limit,
             admin_emails,
+            encryption_master_key,
+            client_app_secret,
         }
     }
 
@@ -201,6 +215,8 @@ mod tests {
             ai_anon_ip_daily_limit: 10,
             auth_ip_per_minute_limit: 10,
             admin_emails: emails,
+            encryption_master_key: crate::crypto::sha256_bytes(b"test-secret"),
+            client_app_secret: "test-client-secret".to_string(),
         }
     }
 
