@@ -263,9 +263,17 @@ struct GoogleTokenResponse {
 struct GoogleUserInfo {
     sub: String,
     email: Option<String>,
+    // oauth2/v2 uses `verified_email`; OpenID Connect / oauth2/v3 uses `email_verified`.
+    #[serde(default, alias = "email_verified")]
     verified_email: Option<bool>,
     name: Option<String>,
     picture: Option<String>,
+}
+
+impl GoogleUserInfo {
+    fn email_is_verified(&self) -> bool {
+        self.verified_email == Some(true)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1573,8 +1581,8 @@ pub async fn exchange_google_code(
         }
     };
 
-    let email = normalize_email(&info.email.unwrap_or_default());
-    if info.verified_email != Some(true) || !is_valid_email(&email) || info.sub.trim().is_empty() {
+    let email = normalize_email(info.email.as_deref().unwrap_or(""));
+    if !info.email_is_verified() || !is_valid_email(&email) || info.sub.trim().is_empty() {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({
@@ -1797,8 +1805,8 @@ pub async fn google_oauth_callback(
         Ok(u) => u,
         Err(_) => return fail("userinfo_invalid"),
     };
-    let email = normalize_email(&info.email.unwrap_or_default());
-    if info.verified_email != Some(true) || !is_valid_email(&email) || info.sub.trim().is_empty() {
+    let email = normalize_email(info.email.as_deref().unwrap_or(""));
+    if !info.email_is_verified() || !is_valid_email(&email) || info.sub.trim().is_empty() {
         return fail("email_unverified");
     }
     let name = info.name.unwrap_or_else(|| "AegisPC User".to_string());
@@ -1947,6 +1955,22 @@ mod mobile_oauth_tests {
             crate::attestation::normalize_client_platform(Some("WINDOWS")),
             "windows"
         );
+        let v3: GoogleUserInfo = serde_json::from_value(serde_json::json!({
+            "sub": "google-sub",
+            "email": "user@example.com",
+            "email_verified": true,
+            "name": "User"
+        }))
+        .expect("v3 userinfo");
+        assert!(v3.email_is_verified());
+        let v2: GoogleUserInfo = serde_json::from_value(serde_json::json!({
+            "sub": "google-sub",
+            "email": "user@example.com",
+            "verified_email": true
+        }))
+        .expect("v2 userinfo");
+        assert!(v2.email_is_verified());
+
         let link = mobile_callback_redirect("exchange-code-1", "client-state-9");
         assert!(link.starts_with("aegispc://auth/callback?"));
         assert!(link.contains("code=exchange-code-1"));
