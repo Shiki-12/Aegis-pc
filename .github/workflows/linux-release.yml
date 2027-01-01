@@ -1,0 +1,95 @@
+name: Linux Signed Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: Release notes for latest.json
+        required: false
+        default: AegisPC Linux release.
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  signed-linux-release:
+    name: Signed Linux AppImage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      AEGIS_CLIENT_APP_SECRET: ${{ secrets.AEGIS_CLIENT_APP_SECRET }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require production attestation and updater signing secrets
+        run: |
+          missing=0
+          if [ -z "${AEGIS_CLIENT_APP_SECRET:-}" ]; then
+            echo "AEGIS_CLIENT_APP_SECRET is required for signed Linux release artifacts."
+            missing=1
+          fi
+          if [ "${AEGIS_CLIENT_APP_SECRET:-}" = "ci-placeholder-not-for-release" ]; then
+            echo "Refusing to build a release with the CI placeholder attestation secret."
+            missing=1
+          fi
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY is required for signed Linux updater artifacts."
+            echo "Configure the repository secret; this workflow does not invent signing keys."
+            missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build privileged helper
+        working-directory: src-tauri
+        run: cargo build --release --bin aegispc-helper --features linux-helper
+
+      - name: Build signed Linux bundles
+        run: npm run tauri build -- --config src-tauri/tauri.linux.conf.json
+
+      - name: Generate linux-x86_64 latest.json
+        run: node scripts/build-linux-release-manifest.mjs "${{ github.event.inputs.notes || 'AegisPC Linux release.' }}"
+
+      - name: Upload signed Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: aegispc-linux-signed
+          path: |
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/appimage/*.AppImage.sig
+            src-tauri/target/release/bundle/appimage/latest.json
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/rpm/*.rpm
+          if-no-files-found: error

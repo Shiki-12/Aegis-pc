@@ -68,6 +68,9 @@ jobs:
         working-directory: src-tauri
         run: cargo build --release --bin aegispc-helper --features linux-helper
 
+      - name: Cloud crate tests
+        run: cargo test --manifest-path aegis-cloud/Cargo.toml
+
       - name: Validate Linux packaging metadata
         run: |
           xmllint --noout packaging/linux/com.aegispc.helper.policy
@@ -75,3 +78,73 @@ jobs:
           appstreamcli validate --no-net packaging/linux/com.aegispc.app.metainfo.xml
           desktop-file-validate packaging/linux/aegis-pc.desktop
           bash -n packaging/linux/install-helper.sh packaging/linux/uninstall-helper.sh
+          git diff --check
+
+  package-and-validate-deb:
+    name: Ubuntu DEB package validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      AEGIS_CLIENT_APP_SECRET: ${{ secrets.AEGIS_CLIENT_APP_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare compile-time client secret for CI checks
+        run: |
+          if [ -z "${AEGIS_CLIENT_APP_SECRET:-}" ]; then
+            echo "AEGIS_CLIENT_APP_SECRET is not configured; using a non-production placeholder for CI compile/test only."
+            echo "AEGIS_CLIENT_APP_SECRET=ci-placeholder-not-for-release" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            dpkg-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build release privileged helper
+        working-directory: src-tauri
+        run: cargo build --release --bin aegispc-helper --features linux-helper
+
+      - name: Build unsigned DEB bundle
+        run: npm run tauri build -- --bundles deb --config src-tauri/tauri.linux.conf.json --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Statically validate and install the DEB
+        run: |
+          deb="$(ls src-tauri/target/release/bundle/deb/AegisPC_*_amd64.deb | head -n 1)"
+          test -n "$deb"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb" | tee /tmp/aegis-deb-contents.txt
+          grep -E '(^|[./])usr/bin/aegis-pc$' /tmp/aegis-deb-contents.txt
+          grep -E '(^|[./])usr/libexec/aegispc-helper$' /tmp/aegis-deb-contents.txt
+          grep -E '(^|[./])usr/share/polkit-1/actions/com.aegispc.helper.policy$' /tmp/aegis-deb-contents.txt
+          if grep -E '\.env(\.build\.local)?$' /tmp/aegis-deb-contents.txt; then
+            echo "DEB must not contain runtime or build env files."
+            exit 1
+          fi
+          sudo apt-get install -y "$deb"
+          test -x /usr/bin/aegis-pc
+          test -x /usr/libexec/aegispc-helper
+          test -f /usr/share/polkit-1/actions/com.aegispc.helper.policy
+          test -f /usr/share/dbus-1/system-services/com.aegispc.Helper1.service
+          test -f /usr/share/applications/AegisPC.desktop

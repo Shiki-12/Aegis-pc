@@ -96,3 +96,10 @@ jobs:
       - name: Cargo unit tests
         run: cargo test --lib
         working-directory: src-tauri
+
+      - name: Privileged helper tests
+        run: cargo test --bin aegispc-helper --features linux-helper
+        working-directory: src-tauri
+
+      - name: Cloud crate tests
+        run: cargo test --manifest-path aegis-cloud/Cargo.toml
