@@ -646,6 +646,20 @@ pub fn open_process_location_impl(pid: u32) -> Result<String, String> {
     Ok(sanitize_user_path(&path_str))
 }
 
+pub fn process_name_matches(actual: &str, requested: &str) -> bool {
+    let actual_n = actual.trim().to_ascii_lowercase();
+    let requested_n = requested.trim().to_ascii_lowercase();
+    if actual_n.is_empty() || requested_n.is_empty() {
+        return false;
+    }
+    if actual_n == requested_n {
+        return true;
+    }
+    let actual_base = actual_n.trim_end_matches(".exe");
+    let requested_base = requested_n.trim_end_matches(".exe");
+    actual_base == requested_base
+}
+
 pub fn terminate_process_safe_impl(pid: u32, name: &str) -> Result<String, String> {
     if is_core_system_pid(pid) {
         return Err(if cfg!(target_os = "windows") {
@@ -681,6 +695,11 @@ pub fn terminate_process_safe_impl(pid: u32, name: &str) -> Result<String, Strin
         return Err(format!(
             "Denied by Protected Denylist: '{actual_name}' is a critical {} process.",
             protected_os_label()
+        ));
+    }
+    if !process_name_matches(&actual_name, name) {
+        return Err(format!(
+            "PID/name mismatch: PID {pid} is '{actual_name}', not '{name}'."
         ));
     }
 
@@ -755,6 +774,9 @@ pub fn terminate_app_group_impl(process_name: &str, pids: Vec<u32>) -> Result<St
             if is_protected_process(&actual) {
                 continue;
             }
+            if !process_name_matches(&actual, process_name) {
+                continue;
+            }
             if proc_info.kill() {
                 closed += 1;
             }
@@ -786,7 +808,7 @@ pub fn restart_process_safe_impl(pid: u32, name: &str) -> Result<String, String>
             .args(["/F", "/IM", "explorer.exe"])
             .output();
         std::thread::sleep(std::time::Duration::from_millis(450));
-        std::process::Command::new("explorer.exe")
+        crate::monitor::hidden_command("explorer.exe")
             .spawn()
             .map_err(|e| format!("Failed to relaunch Windows Explorer: {e}"))?;
         return Ok(crate::i18n::tr(
@@ -848,6 +870,12 @@ pub fn restart_process_safe_impl(pid: u32, name: &str) -> Result<String, String>
     };
 
     let actual_name = resolve_process_name(proc_info);
+    if !process_name_matches(&actual_name, name) {
+        return Err(crate::i18n::tr_owned(
+            format!("PID/name mismatch: PID {pid} is '{actual_name}', not '{name}'."),
+            format!("PID/nama tidak cocok: PID {pid} adalah '{actual_name}', bukan '{name}'."),
+        ));
+    }
     if !can_restart_process_name(&actual_name) {
         return Err(crate::i18n::tr_owned(
             format!("'{actual_name}' cannot be restarted safely."),
@@ -883,7 +911,7 @@ pub fn restart_process_safe_impl(pid: u32, name: &str) -> Result<String, String>
     }
 
     std::thread::sleep(std::time::Duration::from_millis(400));
-    std::process::Command::new(&exe_path)
+    crate::monitor::hidden_command(&exe_path.to_string_lossy())
         .spawn()
         .map_err(|e| format!("Failed to relaunch '{actual_name}': {e}"))?;
 
@@ -1155,6 +1183,10 @@ mod tests {
         assert!(!super::can_restart_process_name("aegis-pc.exe"));
         assert!(!super::can_restart_process_name("aegis-pc"));
         assert!(!super::can_restart_process_name("gnome-shell"));
+        assert!(super::process_name_matches("chrome.exe", "Chrome.exe"));
+        assert!(super::process_name_matches("notepad.exe", "notepad"));
+        assert!(!super::process_name_matches("lsass.exe", "notepad.exe"));
+        assert!(!super::process_name_matches("chrome.exe", ""));
     }
 
     #[test]

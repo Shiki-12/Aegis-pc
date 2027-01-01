@@ -2,8 +2,6 @@ import { useState } from "react";
 import {
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Copy,
   Loader2,
   Lock,
@@ -34,7 +32,6 @@ export function InlineActionPlanCard({
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
     card.plan.items.filter((i) => i.selected).map((i) => i.id),
   );
-  const [showTech, setShowTech] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const handleCopyScript = (itemId: string, script: string) => {
@@ -134,7 +131,6 @@ export function InlineActionPlanCard({
       <div className="mt-3 space-y-2">
         {card.plan.items.map((item) => {
           const checked = isLocked ? selectedIds.includes(item.id) : item.selected;
-          const techOpen = Boolean(showTech[item.id]);
           const isPwshCmd = item.toolName === "run_pwsh_command";
           const pwshScript =
             isPwshCmd && typeof (item.toolArgs as { script?: unknown })?.script === "string"
@@ -204,23 +200,10 @@ export function InlineActionPlanCard({
                     <span className="aegis-text-muted text-[10.5px] font-medium">
                       {item.estimatedImpact}
                     </span>
-                    {!isPwshCmd && (
-                      <button
-                        type="button"
-                        onClick={() => setShowTech((p) => ({ ...p, [item.id]: !p[item.id] }))}
-                        className="aegis-text-secondary inline-flex items-center gap-1 text-[10.5px] font-semibold hover:opacity-80"
-                      >
-                        <Terminal className="h-3 w-3" />
-                        {t.chat.techDetails}
-                        {techOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-                      </button>
-                    )}
                   </div>
-                  {!isPwshCmd && techOpen && (
-                    <pre className="mt-2 overflow-x-auto rounded-lg bg-[#141416] p-2 font-mono text-[10px] text-emerald-300">
-                      {item.toolName} {JSON.stringify(item.toolArgs)}
-                    </pre>
-                  )}
+                  <pre className="mt-2 overflow-x-auto rounded-lg bg-[#141416] p-2 font-mono text-[10px] text-emerald-300">
+                    {t.chat.commandArgsLabel}: {item.toolName} {JSON.stringify(item.toolArgs, null, 2)}
+                  </pre>
                 </div>
               </div>
             </div>

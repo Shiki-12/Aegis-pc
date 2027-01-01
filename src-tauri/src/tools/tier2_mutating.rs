@@ -95,15 +95,31 @@ pub struct CleanCacheResult {
     pub target_summaries: Vec<CleanTargetSummary>,
 }
 
-fn clean_dir_contents_safe(dir: &Path, _is_root: bool) -> (u64, u64, u64) {
+fn is_reparse_or_symlink(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn clean_dir_contents_safe(dir: &Path, is_root: bool) -> (u64, u64, u64) {
     if !dir.exists() {
         return (0, 0, 0);
     }
-    // Never follow a symlinked root cache directory outside its whitelisted location.
-    if let Ok(root_meta) = std::fs::symlink_metadata(dir) {
-        if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
-            return (0, 0, 1);
-        }
+    // Elevated cleanup must never follow a redirected root junction / symlink.
+    if is_reparse_or_symlink(dir) {
+        return (0, 0, 1);
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return (0, 0, 1);
@@ -115,31 +131,44 @@ fn clean_dir_contents_safe(dir: &Path, _is_root: bool) -> (u64, u64, u64) {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        // Use file_type() (lstat semantics) so symlinks are never followed into arbitrary paths.
-        let Ok(file_type) = entry.file_type() else {
-            skipped = skipped.saturating_add(1);
-            continue;
-        };
-        if file_type.is_symlink() {
+        if is_reparse_or_symlink(&path) {
             skipped = skipped.saturating_add(1);
             continue;
         }
-        if file_type.is_file() {
-            let len = std::fs::symlink_metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            skipped = skipped.saturating_add(1);
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            skipped = skipped.saturating_add(1);
+            continue;
+        }
+        if meta.is_file() {
+            let len = meta.len();
             if std::fs::remove_file(&path).is_ok() {
                 freed_bytes = freed_bytes.saturating_add(len);
                 deleted = deleted.saturating_add(1);
             } else {
                 skipped = skipped.saturating_add(1);
             }
-        } else if file_type.is_dir() {
+        } else if meta.is_dir() {
             let (b, d, s) = clean_dir_contents_safe(&path, false);
             freed_bytes = freed_bytes.saturating_add(b);
             deleted = deleted.saturating_add(d);
             skipped = skipped.saturating_add(s);
-            // `path` is always a child of `dir`, never the whitelisted root itself.
-            if s == 0 {
-                let _ = std::fs::remove_dir(&path);
+            // Preserve upstream Windows behavior; on Linux remove emptied child
+            // directories (never the whitelisted root passed with is_root = true).
+            #[cfg(target_os = "windows")]
+            {
+                if !is_root {
+                    let _ = std::fs::remove_dir(&path);
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                if s == 0 {
+                    let _ = std::fs::remove_dir(&path);
+                }
             }
         }
     }
@@ -858,11 +887,13 @@ pub fn execute_rollback_session_impl(db: &DbState, session_id: &str) -> Result<S
                 ),
             )
         }
-        _ => tr(
-            "Snapshot marked as restored.",
-            "Snapshot ditandai sudah dipulihkan.",
-        )
-        .to_string(),
+        _ => {
+            return Err(tr(
+                "Automatic restore is not available for this session. No system changes were reverted.",
+                "Pemulihan otomatis tidak tersedia untuk sesi ini. Tidak ada perubahan sistem yang dikembalikan.",
+            )
+            .to_string());
+        }
     };
 
     db.mark_session_rolled_back(session_id)?;
@@ -1120,9 +1151,9 @@ mod tests {
             .expect("insert malformed power session");
         assert!(super::execute_rollback_session_impl(&db, &bad_power.id).is_err());
 
-        let ok = db
+        let unsupported = db
             .insert_rollback_session(crate::db::NewRollbackSession {
-                trigger_title: "Generic Snapshot".to_string(),
+                trigger_title: "Unsupported Snapshot".to_string(),
                 category: "other".to_string(),
                 summary_before_after: "a -> b".to_string(),
                 saved_ram_mb: 0.0,
@@ -1132,11 +1163,33 @@ mod tests {
                 restore_point_name: None,
                 can_rollback: true,
             })
-            .expect("insert rollbackable session");
-        assert!(super::execute_rollback_session_impl(&db, &ok.id).is_ok());
-        assert!(
-            super::execute_rollback_session_impl(&db, &ok.id).is_err(),
-            "repeating rollback must fail"
-        );
+            .expect("insert unsupported session");
+        // v1.2 must never claim success for a category it did not restore.
+        assert!(super::execute_rollback_session_impl(&db, &unsupported.id).is_err());
+
+        let rolled = db
+            .insert_rollback_session(crate::db::NewRollbackSession {
+                trigger_title: "Already Rolled Back".to_string(),
+                category: "other".to_string(),
+                summary_before_after: "a -> b".to_string(),
+                saved_ram_mb: 0.0,
+                saved_disk_mb: 0.0,
+                actions_count: 1,
+                snapshot_payload_json: "{}".to_string(),
+                restore_point_name: None,
+                can_rollback: true,
+            })
+            .expect("insert rolled-back session");
+        db.mark_session_rolled_back(&rolled.id).expect("mark rolled back");
+        let err = super::execute_rollback_session_impl(&db, &rolled.id)
+            .expect_err("repeating rollback must fail");
+        assert!(err.contains("already been rolled back"));
+    }
+
+    #[test]
+    fn cleanup_refuses_reparse_or_missing_roots_safely() {
+        let missing = std::path::Path::new(r"C:\Windows\Temp\aegis-missing-cleanup-root-xyz");
+        let (bytes, deleted, skipped) = super::clean_dir_contents_safe(missing, true);
+        assert_eq!((bytes, deleted, skipped), (0, 0, 0));
     }
 }

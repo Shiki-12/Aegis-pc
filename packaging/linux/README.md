@@ -59,12 +59,18 @@ double-click it). The AppImage bundles the desktop entry and icons but cannot re
 files, so the privileged helper/polkit/D-Bus policy is not installed inside it. To use helper-backed
 actions with the AppImage, install the helper separately with `sudo ./packaging/linux/install-helper.sh`.
 
-## Compile-time client attestation secret (v1.1.0+)
+## Compile-time client attestation secret (v1.1.0+, strict v1.2.0 handshake)
 
 Aegis Cloud AI endpoints require signed client attestation. At compile time, `src-tauri/build.rs`
 reads `AEGIS_CLIENT_APP_SECRET` (or `CLIENT_APP_SECRET=` from a repository-root `.env.build.local`,
 which is gitignored) and obfuscates it into the binary. This value must match the server's
 `CLIENT_APP_SECRET` or approved `/v1/ai/*` requests will fail signature verification.
+
+AegisPC v1.2.0 enforces a strict signed handshake: registration `proof` and every signed
+auth/sync/AI request bind `APP_VERSION` (`env!("CARGO_PKG_VERSION")`) and send
+`X-Aegis-App-Version`. Linux packages must be rebuilt from the matching `1.2.0` source and secret;
+older binaries or binaries built with a placeholder secret receive `UPGRADE_REQUIRED` or
+`CLIENT_ATTESTATION_REQUIRED` from the production cloud.
 
 ```bash
 # Either export the real shared secret in your build environment:
@@ -83,13 +89,23 @@ Rules:
   A binary built with that placeholder cannot use production Aegis Cloud AI until rebuilt.
 - Add the repository secret `AEGIS_CLIENT_APP_SECRET` in GitHub Actions for CI/release builds.
 
-## Local `.env` and packaged builds
+## Local `.env` and packaged builds (v1.2.0)
 
 Linux packages (`.rpm`, `.deb`, `.AppImage`) do not embed `.env`, because it can contain private API
-keys. For local cloud/OAuth/AI testing, launch the app from the repository root where `.env` lives
-(`dotenvy` loads cwd/parent `.env`), or export the needed variables in the launcher environment.
-Do not copy `.env` into packages or commit it. Note that `CLIENT_APP_SECRET` for client attestation
-is a compile-time build input, not a runtime `.env` value.
+keys. Starting with v1.2.0, release builds never load `.env` from the working directory: `dotenvy`
+runs only in debug builds (`npm run tauri dev` from the repository root). Packaged builds use the
+Aegis Cloud URL from preferences, in-app Settings for account/AI configuration, and the Secret
+Service keyring for stored keys. The old `XKIRO_*` environment provider fallback was removed, so
+`Aegis Auto` and BYOK custom providers configured in Settings are the only desktop AI paths.
+
+Do not copy `.env` into packages or commit it. `CLIENT_APP_SECRET` for client attestation is a
+compile-time build input (`AEGIS_CLIENT_APP_SECRET` / `.env.build.local`), not a runtime `.env`
+value.
+
+For local self-hosted `aegis-cloud` development, keep `ALLOW_PRIVATE_PROVIDER_URLS=false` in
+production (SSRF guard blocks private provider endpoints) and set server-side `CLIENT_APP_SECRET`
+plus `ENCRYPTION_MASTER_KEY` (32-byte hex/base64) in the cloud service environment. The desktop
+client only embeds the matching `CLIENT_APP_SECRET` at compile time.
 
 ## Uninstalling AegisPC
 

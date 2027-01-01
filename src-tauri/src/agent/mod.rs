@@ -42,6 +42,7 @@ use uuid::Uuid;
 pub const EVENT_AGENT_STATE: &str = "aegis://agent-state";
 pub const EVENT_AGENT_TRACE: &str = "aegis://agent-trace";
 const MAX_TRACE_EVENTS: usize = 120;
+const APPROVAL_TOKEN_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -68,10 +69,8 @@ pub struct AgentEngine {
 
 impl Default for AgentEngine {
     fn default() -> Self {
-        let endpoint = std::env::var("XKIRO_BASE_URL")
-            .unwrap_or_else(|_| DEFAULT_AI_ENDPOINT.to_string());
-        let model =
-            std::env::var("XKIRO_MODEL").unwrap_or_else(|_| DEFAULT_AI_MODEL.to_string());
+        let endpoint = DEFAULT_AI_ENDPOINT.to_string();
+        let model = DEFAULT_AI_MODEL.to_string();
 
         Self {
             state: AgentState::Monitoring,
@@ -160,6 +159,7 @@ struct IssuedApproval {
     token: String,
     plan_id: String,
     allowed_item_ids: HashSet<String>,
+    expires_at: Instant,
 }
 
 impl ApprovalTokenStore {
@@ -172,6 +172,7 @@ impl ApprovalTokenStore {
             token: token.clone(),
             plan_id: plan_id.to_string(),
             allowed_item_ids: selected_item_ids.iter().cloned().collect(),
+            expires_at: Instant::now() + APPROVAL_TOKEN_TTL,
         });
         Ok(token)
     }
@@ -188,6 +189,9 @@ impl ApprovalTokenStore {
         let Some(ref active) = self.active_token else {
             return Err("HITL SECURITY BLOCK: No active approval_token exists.".to_string());
         };
+        if Instant::now() > active.expires_at {
+            return Err("HITL SECURITY BLOCK: Invalid or expired approval_token.".to_string());
+        }
         if !constant_time_eq::constant_time_eq(active.token.as_bytes(), provided_token.as_bytes()) {
             return Err("HITL SECURITY BLOCK: Invalid or expired approval_token.".to_string());
         }
@@ -204,6 +208,13 @@ impl ApprovalTokenStore {
 
     pub fn revoke(&mut self) {
         self.active_token = None;
+    }
+
+    #[cfg(test)]
+    pub fn force_expire_for_test(&mut self) {
+        if let Some(active) = self.active_token.as_mut() {
+            active.expires_at = Instant::now() - Duration::from_secs(1);
+        }
     }
 }
 
@@ -392,7 +403,7 @@ Act like a calm, sharp Senior Windows Systems Engineer who translates real evide
 - **Deep read-only PowerShell (`run_readonly_pwsh`):** Guarded by Rust static validator + native PowerShell AST parser. Always pipe through `Select-Object -First 20` and `ConvertTo-Json -Depth 3 -Compress` for compact output:
   - *Process Forensics:* `Get-CimInstance Win32_Process -Filter \"Name='...'\" | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress` & `Get-AuthenticodeSignature '<path>' | Select-Object Status,SignerCertificate`
   - *Port / Socket:* `Get-NetTCPConnection -State Listen,Established | Select-Object -First 25 LocalPort,RemoteAddress,RemotePort,OwningProcess | ConvertTo-Json -Compress`
-  - *Crash Logs:* `Get-WinEvent -FilterHashtable @{{LogName='Application';Level=1,2;StartTime=(Get-Date).AddHours(-48)}} -MaxEvents 15 | Select-Object TimeCreated,Id,ProviderName,Message | ConvertTo-Json -Compress`
+  - *Crash Logs:* `Get-WinEvent -FilterHashtable @{{LogName='Application';Level=1,2}} -MaxEvents 15 | Select-Object TimeCreated,Id,ProviderName,Message | ConvertTo-Json -Compress`
   - *Installed / Outdated Apps:* `winget upgrade --include-unknown`{fleet_note}
 
 ### Rules
@@ -565,8 +576,8 @@ pub async fn start_agent_audit(
     let (cfg, source) = resolve_ai_config();
     if source == "unconfigured" {
         let msg = tr(
-            "Offline / AI Analysis Paused — AI backend not configured. Configure Aegis Cloud URL, add XKIRO_API_KEY in .env, or enable Custom Provider in Settings.",
-            "Offline / Analisis AI Dijeda — Backend AI belum diatur. Atur URL Aegis Cloud, isi XKIRO_API_KEY di .env, atau aktifkan Custom Provider di Pengaturan.",
+            "Offline / AI Analysis Paused — AI backend not configured. Configure the Aegis Cloud URL, or enable Custom Provider in Settings.",
+            "Offline / Analisis AI Dijeda — Backend AI belum diatur. Atur URL Aegis Cloud, atau aktifkan Custom Provider di Pengaturan.",
         )
         .to_string();
         if let Ok(mut guard) = store.inner.lock() {
@@ -926,6 +937,7 @@ pub async fn approve_and_execute_plan(
         if p.id != plan_id {
             return Err("Target plan_id does not match active Action Plan.".to_string());
         }
+        db.inner().claim_action_plan_for_execution(&plan_id)?;
         let tok = guard.token_store.issue(&plan_id, &selected_item_ids)?;
         guard.state = AgentState::Snapshotting;
         (tok, p, guard.is_simulation, guard.sim_meta.clone())
@@ -1287,6 +1299,12 @@ mod tests {
         // After revoke (reused token), MUST fail
         store.revoke();
         assert!(store.verify_and_authorize(&token, "plan-1", "item-1").is_err());
+
+        let token2 = store
+            .issue("plan-1", &["item-1".to_string()])
+            .expect("reissue");
+        store.force_expire_for_test();
+        assert!(store.verify_and_authorize(&token2, "plan-1", "item-1").is_err());
     }
 
     #[test]
@@ -1400,16 +1418,16 @@ mod tests {
         assert_eq!(cfg1.base_url, "https://cloud.aegispc.app/v1/ai/chat/completions");
         assert_eq!(cfg1.model, "aegis-auto");
 
-        // 2. Fallback to .env direct when cloud URL is empty
+        // 2. Environment provider keys are ignored when the cloud URL is empty.
         let (cfg2, src2) = resolve_ai_config_pure(
             None,
             None,
-            Some("https://api.xkiro.com/v1/chat/completions".to_string()),
+            Some("https://api.example.com/v1/chat/completions".to_string()),
             Some("sk-env-key".to_string()),
-            Some("qwen/qwen3.8-max:free".to_string()),
+            Some("some-model".to_string()),
         );
-        assert_eq!(src2, "env_direct");
-        assert_eq!(cfg2.api_key, "sk-env-key");
+        assert_eq!(src2, "unconfigured");
+        assert!(cfg2.api_key.is_empty());
 
         // 3. Custom BYOK overrides both when explicitly enabled with a key
         let custom = AiProviderConfig {

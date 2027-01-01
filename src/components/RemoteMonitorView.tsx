@@ -77,7 +77,7 @@ export function RemoteMonitorView({
     status.tunnelState === "STARTING" || status.tunnelState === "CONNECTED",
   );
   const [qrMode, setQrMode] = useState<"local" | "public">("local");
-  const [qrSvg, setQrSvg] = useState<string>("");
+  const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -104,12 +104,11 @@ export function RemoteMonitorView({
   useEffect(() => {
     let cancelled = false;
     if (!status.running || !activeQrUrl) {
-      setQrSvg("");
+      setQrDataUrl("");
       return;
     }
 
-    QRCode.toString(activeQrUrl, {
-      type: "svg",
+    QRCode.toDataURL(activeQrUrl, {
       margin: 1,
       width: 220,
       color: {
@@ -117,11 +116,11 @@ export function RemoteMonitorView({
         light: "#FFFFFF",
       },
     })
-      .then((svg) => {
-        if (!cancelled) setQrSvg(svg);
+      .then((dataUrl) => {
+        if (!cancelled) setQrDataUrl(dataUrl);
       })
       .catch(() => {
-        if (!cancelled) setQrSvg("");
+        if (!cancelled) setQrDataUrl("");
       });
 
     return () => {
@@ -572,12 +571,14 @@ export function RemoteMonitorView({
             )}
           </div>
 
-          {status.running && qrSvg ? (
-            <div
-              className="flex h-[228px] w-[228px] items-center justify-center rounded-[20px] border border-zinc-200 bg-white p-2 shadow-sm"
-              dangerouslySetInnerHTML={{ __html: qrSvg }}
-              aria-label={t.remote.qrAria}
-            />
+          {status.running && qrDataUrl ? (
+            <div className="flex h-[228px] w-[228px] items-center justify-center rounded-[20px] border border-zinc-200 bg-white p-2 shadow-sm">
+              <img
+                src={qrDataUrl}
+                alt={t.remote.qrAria}
+                className="h-[212px] w-[212px]"
+              />
+            </div>
           ) : (
             <div className="aegis-subtle-surface flex h-[228px] w-[228px] flex-col items-center justify-center gap-2 rounded-[20px] p-5">
               <Smartphone className="aegis-text-muted h-9 w-9 opacity-60" />

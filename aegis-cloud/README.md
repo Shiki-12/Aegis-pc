@@ -3,7 +3,7 @@
 Ultra-lightweight Rust backend (`axum` + `tokio` + `rusqlite` bundled WAL) designed to run in **~15–25 MB RAM** on an **AWS EC2 `t3.micro` (1 GB RAM, Ubuntu)**.
 
 Provides:
-1. **Managed AI Gateway** (`POST /v1/ai/chat/completions`) — routes requests only to the providers, models and route targets enabled in SQLite (managed via `/v1/admin/*`), and enforces daily quotas (`FREE_DAILY_AI_LIMIT` / `ANON_DAILY_AI_LIMIT`). `XKIRO_API_KEY` only seeds the first provider on an empty database; it is never used as a fallback. Every `/v1/ai/*` request must be signed by AegisPC v1.1.0+.
+1. **Managed AI Gateway** (`POST /v1/ai/chat/completions`) — routes requests only to the providers, models and route targets enabled in SQLite (managed via `/v1/admin/*`), and enforces daily quotas (`FREE_DAILY_AI_LIMIT` / `ANON_DAILY_AI_LIMIT`). Providers and API keys are configured only in the admin console. Every `/v1/ai/*` request must be signed by AegisPC v1.2.0+.
 2. **Google OAuth2 Broker & Account DB** (`GET /v1/auth/config`, `POST /v1/auth/google/exchange`) — exchanges PKCE codes using server-side `GOOGLE_CLIENT_ID` & `GOOGLE_CLIENT_SECRET`, validates loopback redirect URIs, and issues 30-day `HS256` JWTs.
 3. **Cloud Profile & History Sync** (`GET /v1/account/me`, `GET/PUT /v1/account/sync`, `DELETE /v1/account/devices/{device_id}`) — syncs sanitized preferences & up to 50 rollback summaries per user while rejecting sensitive keys (`apiKey`, `secret`, `password`, tokens).
 
@@ -46,7 +46,7 @@ Generate a strong `JWT_SECRET`:
 ```bash
 openssl rand -hex 32
 ```
-Fill in `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `XKIRO_API_KEY`. Never commit `.env` or `data/`.
+Fill in `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `JWT_SECRET`, `ENCRYPTION_MASTER_KEY`, and `CLIENT_APP_SECRET`. AI provider keys are added later in the admin console. Never commit `.env` or `data/`.
 
 ### 5. Install & Start systemd Service
 ```bash

@@ -3,12 +3,16 @@
 //! UDP LAN discovery scanner, strict denylist enforcement, and dual admin notices
 //! (native Windows Toast + `aegis://fleet-admin-notice` event).
 
+use super::crypto::{
+    derive_session_key, join_key_hex, parse_x25519_public_hex, EphemeralX25519, FLEET_PROTOCOL_V2,
+};
 use super::{
     collect_local_ipv4_broadcasts, collect_local_subnet_24_bases, ensure_can_connect_client,
-    show_windows_native_toast, sign_fleet_payload, validate_remote_terminate, ClientRuntime,
-    DiscoveredFleetServer, FleetActionResult, FleetAdminNotice, FleetCommand, FleetNetworkAppLite,
-    FleetProcessLite, FleetRole, FleetState, DEFAULT_FLEET_HTTP_PORT, DEFAULT_FLEET_UDP_PORT,
-    EVENT_FLEET_ADMIN_NOTICE, FLEET_BEACON_MAGIC, FLEET_DISCOVER_MAGIC, MAX_ADMIN_NOTICES,
+    normalize_join_code, sanitize_display_name, show_windows_native_toast, sign_fleet_payload,
+    validate_remote_terminate, verify_fleet_signature, ClientRuntime, DiscoveredFleetServer,
+    FleetActionResult, FleetAdminNotice, FleetCommand, FleetNetworkAppLite, FleetProcessLite,
+    FleetRole, FleetState, DEFAULT_FLEET_HTTP_PORT, DEFAULT_FLEET_UDP_PORT, EVENT_FLEET_ADMIN_NOTICE,
+    FLEET_BEACON_MAGIC, FLEET_DISCOVER_MAGIC, JOIN_CODE_DIGITS, MAX_ADMIN_NOTICES,
 };
 use crate::i18n::{tr, tr_owned};
 use crate::monitor::hardware::get_hardware_profile_cached;
@@ -41,13 +45,22 @@ struct BeaconPacket {
     node_count: usize,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FleetInfoResp {
+    protocol: Option<String>,
+    magic: Option<String>,
+    salt: Option<String>,
+    server_name: Option<String>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RegisterPayload {
-    join_code: String,
     client_id: String,
     display_name: String,
     hardware: crate::monitor::hardware::HardwareProfile,
+    client_public_key: String,
 }
 
 #[derive(Deserialize)]
@@ -57,8 +70,8 @@ struct RegisterResp {
     #[serde(default)]
     pending_approval: bool,
     request_id: Option<String>,
-    client_token: Option<String>,
     server_name: Option<String>,
+    server_public_key: Option<String>,
     error: Option<String>,
 }
 
@@ -66,7 +79,6 @@ struct RegisterResp {
 #[serde(rename_all = "camelCase")]
 struct RegisterStatusResp {
     status: String,
-    client_token: Option<String>,
     server_name: Option<String>,
 }
 
@@ -76,6 +88,57 @@ struct HeartbeatResp {
     ok: bool,
     server_name: Option<String>,
     pending_commands: Option<Vec<FleetCommand>>,
+}
+
+fn header_value(headers: &reqwest::header::HeaderMap, name: &str) -> String {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+async fn read_signed_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    signing_key: &str,
+) -> Result<T, String> {
+    let headers = resp.headers().clone();
+    let status = resp.status();
+    let body = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Invalid Fleet response body: {e}"))?;
+    let ts = header_value(&headers, "x-fleet-ts");
+    let sig = header_value(&headers, "x-fleet-sig");
+    if !verify_fleet_signature(
+        signing_key,
+        &ts,
+        &sig,
+        &body,
+        chrono::Utc::now().timestamp(),
+    ) {
+        return Err(tr(
+            "Fleet Server response signature was missing or invalid.",
+            "Tanda tangan respons Fleet Server hilang atau tidak valid.",
+        )
+        .to_string());
+    }
+    if !status.is_success() {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) {
+            if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(err.to_string());
+            }
+        }
+        return Err(format!("HTTP {status}"));
+    }
+    serde_json::from_slice(&body).map_err(|e| format!("Invalid signed Fleet JSON: {e}"))
+}
+
+fn signed_headers(signing_key: &str, body: &[u8]) -> (String, String) {
+    let ts = chrono::Utc::now().timestamp();
+    let sig = sign_fleet_payload(signing_key, ts, body);
+    (ts.to_string(), sig)
 }
 
 async fn probe_http_subnets(
@@ -584,24 +647,83 @@ pub async fn connect_client_impl(
         .await
         .map_err(|e| format!("Hardware probe error: {e}"))?;
     let client_id = format!("node-{}", &Uuid::new_v4().simple().to_string()[..12]);
-    let name = display_name
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| hw.computer_name.clone());
+    let name = sanitize_display_name(
+        &display_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| hw.computer_name.clone()),
+    );
+    let join_digits = normalize_join_code(&join_code);
+    if join_digits.len() != JOIN_CODE_DIGITS {
+        return Err(tr(
+            "Join Code must be 12 digits.",
+            "Join Code harus 12 digit.",
+        )
+        .to_string());
+    }
 
     let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
+    let info_resp = http
+        .get(format!("{server_url}/fleet/info"))
+        .send()
+        .await
+        .map_err(|e| {
+            tr_owned(
+                format!("Could not reach Fleet Server at {server_url}: {e}"),
+                format!("Tidak dapat terhubung ke Fleet Server di {server_url}: {e}"),
+            )
+        })?;
+    let info: FleetInfoResp = info_resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid Fleet info response: {e}"))?;
+    let protocol_ok = info.protocol.as_deref() == Some(FLEET_PROTOCOL_V2)
+        || info.magic.as_deref() == Some(FLEET_BEACON_MAGIC);
+    if !protocol_ok {
+        return Err(tr(
+            "Fleet Server is not using protocol V2. Update both PCs.",
+            "Fleet Server belum memakai protokol V2. Perbarui kedua PC.",
+        )
+        .to_string());
+    }
+    let salt = info.salt.filter(|s| !s.is_empty()).ok_or_else(|| {
+        tr(
+            "Fleet Server did not provide a join salt.",
+            "Fleet Server tidak memberikan salt Join Code.",
+        )
+        .to_string()
+    })?;
+
+    let join_digits_clone = join_digits.clone();
+    let salt_clone = salt.clone();
+    let join_key = tokio::task::spawn_blocking(move || join_key_hex(&join_digits_clone, &salt_clone))
+        .await
+        .map_err(|e| format!("Join key task error: {e}"))??;
+
+    let client_eph = EphemeralX25519::generate()?;
+    let client_pub = client_eph.public_bytes;
+    let client_pub_hex = client_eph.public_hex();
+
+    let register_body = serde_json::to_vec(&RegisterPayload {
+        client_id: client_id.clone(),
+        display_name: name.clone(),
+        hardware: hw,
+        client_public_key: client_pub_hex,
+    })
+    .map_err(|e| format!("Register payload error: {e}"))?;
+    let (reg_ts, reg_sig) = signed_headers(&join_key, &register_body);
+
     let resp = http
         .post(format!("{server_url}/fleet/register"))
-        .json(&RegisterPayload {
-            join_code,
-            client_id: client_id.clone(),
-            display_name: name.clone(),
-            hardware: hw,
-        })
+        .header("Content-Type", "application/json")
+        .header("X-Fleet-Ts", reg_ts)
+        .header("X-Fleet-Sig", reg_sig)
+        .header("X-Fleet-Proto", FLEET_PROTOCOL_V2)
+        .body(register_body)
         .send()
         .await
         .map_err(|e| {
@@ -611,19 +733,63 @@ pub async fn connect_client_impl(
             )
         })?;
 
-    let parsed: RegisterResp = resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid register response: {e}"))?;
+    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(tr(
+            "Too many invalid Join Code attempts. Wait 60 seconds and try again.",
+            "Terlalu banyak percobaan Join Code. Tunggu 60 detik lalu coba lagi.",
+        )
+        .to_string());
+    }
+
+    let parsed: RegisterResp = if resp.status().is_success()
+        || resp.headers().get("x-fleet-sig").is_some()
+    {
+        read_signed_json(resp, &join_key).await?
+    } else {
+        let status = resp.status();
+        let body = resp.bytes().await.unwrap_or_default();
+        if let Ok(v) = serde_json::from_slice::<RegisterResp>(&body) {
+            v
+        } else {
+            return Err(format!("HTTP {status}"));
+        }
+    };
     if !parsed.ok {
         return Err(parsed
             .error
             .unwrap_or_else(|| tr("Registration rejected by server.", "Registrasi ditolak server.").to_string()));
     }
-    let server_name = parsed.server_name.unwrap_or_else(|| "Fleet Server".to_string());
+    let server_pub_hex = parsed.server_public_key.ok_or_else(|| {
+        tr(
+            "Fleet Server omitted its handshake public key.",
+            "Fleet Server tidak mengirim kunci publik handshake.",
+        )
+        .to_string()
+    })?;
+    let server_pub = parse_x25519_public_hex(&server_pub_hex)?;
+    let shared = client_eph.agree(&server_pub)?;
+    let join_key_bytes = {
+        let decoded = hex::decode(&join_key).map_err(|_| "Invalid join key.".to_string())?;
+        if decoded.len() != 32 {
+            return Err("Invalid join key length.".to_string());
+        }
+        let mut arr = [0u8; 32];
+        arr.copy_from_slice(&decoded);
+        arr
+    };
+    let initial_token = derive_session_key(
+        &join_key_bytes,
+        &shared,
+        &client_pub,
+        &server_pub,
+        &client_id,
+    );
+    let server_name = parsed
+        .server_name
+        .or(info.server_name)
+        .unwrap_or_else(|| "Fleet Server".to_string());
     let needs_approval = parsed.pending_approval;
     let request_id = parsed.request_id;
-    let initial_token = parsed.client_token.unwrap_or_default();
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     {
@@ -646,7 +812,7 @@ pub async fn connect_client_impl(
 
     // Spawn approval-polling (if required) followed by 3-second outbound heartbeat loop
     tauri::async_runtime::spawn(async move {
-        let mut token = initial_token;
+        let token = initial_token;
         if needs_approval {
             let Some(req_id) = request_id else {
                 if let Ok(mut guard) = fleet.inner.lock() {
@@ -663,34 +829,38 @@ pub async fn connect_client_impl(
                 if stop_flag.load(Ordering::Relaxed) {
                     return;
                 }
+                let status_body =
+                    serde_json::to_vec(&serde_json::json!({ "requestId": req_id })).unwrap_or_default();
+                let (st_ts, st_sig) = signed_headers(&token, &status_body);
                 let Ok(resp) = http
-                    .get(format!("{server_url}/fleet/register-status?requestId={req_id}"))
+                    .post(format!("{server_url}/fleet/register-status"))
+                    .header("Content-Type", "application/json")
+                    .header("X-Fleet-Ts", st_ts)
+                    .header("X-Fleet-Sig", st_sig)
+                    .body(status_body)
                     .send()
                     .await
                 else {
                     continue;
                 };
-                let Ok(st) = resp.json::<RegisterStatusResp>().await else {
+                let Ok(st) = read_signed_json::<RegisterStatusResp>(resp, &token).await else {
                     continue;
                 };
                 match st.status.as_str() {
                     "APPROVED" => {
-                        if let Some(tok) = st.client_token {
-                            token = tok.clone();
-                            if let Ok(mut guard) = fleet.inner.lock() {
-                                if let Some(ref mut cli) = guard.client {
-                                    cli.client_token = tok;
-                                    cli.waiting_approval = false;
-                                    cli.connected = true;
-                                    cli.last_error = None;
-                                    if let Some(sn) = st.server_name {
-                                        cli.server_name = sn;
-                                    }
+                        if let Ok(mut guard) = fleet.inner.lock() {
+                            if let Some(ref mut cli) = guard.client {
+                                cli.client_token = token.clone();
+                                cli.waiting_approval = false;
+                                cli.connected = true;
+                                cli.last_error = None;
+                                if let Some(sn) = st.server_name {
+                                    cli.server_name = sn;
                                 }
                             }
-                            approved = true;
-                            break;
                         }
+                        approved = true;
+                        break;
                     }
                     "REJECTED" | "EXPIRED" => {
                         let msg = if st.status == "REJECTED" {
@@ -864,7 +1034,6 @@ pub async fn connect_client_impl(
             let send_res = http
                 .post(format!("{server_url}/fleet/heartbeat"))
                 .header("Content-Type", "application/json")
-                .header("X-Fleet-Token", &token)
                 .header("X-Fleet-Ts", ts.to_string())
                 .header("X-Fleet-Sig", sig)
                 .body(raw_body)
@@ -873,7 +1042,7 @@ pub async fn connect_client_impl(
 
             match send_res {
                 Ok(resp) if resp.status().is_success() => {
-                    if let Ok(hb) = resp.json::<HeartbeatResp>().await {
+                    if let Ok(hb) = read_signed_json::<HeartbeatResp>(resp, &token).await {
                         if hb.ok {
                             if let Ok(mut guard) = fleet.inner.lock() {
                                 if let Some(ref mut cli) = guard.client {
@@ -951,7 +1120,6 @@ pub async fn disconnect_client_impl(fleet: FleetState) {
             let _ = client
                 .post(format!("{url}/fleet/disconnect"))
                 .header("Content-Type", "application/json")
-                .header("X-Fleet-Token", token)
                 .header("X-Fleet-Ts", ts.to_string())
                 .header("X-Fleet-Sig", sig)
                 .body(raw_body)

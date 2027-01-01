@@ -8,12 +8,14 @@
 use crate::daemon::TelemetryState;
 use crate::monitor::processes::run_safe_ram_trim_impl;
 use crate::monitor::{hidden_command, MonitorState};
+use crate::net_guard::{self, AttemptLimiter};
 use crate::privilege::collect_privilege_status;
 use crate::tools::denylist::is_protected_process;
 use crate::window_shell::ensure_main_window;
 use axum::{
-    extract::{Query, State},
+    extract::{ConnectInfo, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
+    middleware,
     response::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Response,
@@ -24,10 +26,10 @@ use axum::{
 use chrono::Local;
 use futures_util::stream::Stream;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::io::{BufRead, BufReader};
-use std::net::{IpAddr, Ipv4Addr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::process::{Child, Stdio};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -142,6 +144,7 @@ struct RemoteSharedContext {
     pending_plan_title: Mutex<Option<String>>,
     app_handle: AppHandle,
     active_flag: Arc<AtomicBool>,
+    pin_attempts: Mutex<HashMap<String, AttemptLimiter>>,
 }
 
 struct RemoteInner {
@@ -178,7 +181,7 @@ impl Default for RemoteMonitorState {
                 cloudflared_child: None,
                 shared: None,
             }),
-            allow_remote_control: Arc::new(AtomicBool::new(true)),
+            allow_remote_control: Arc::new(AtomicBool::new(false)),
             recent_actions: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_REMOTE_LOGS))),
             agent_state_label: Arc::new(Mutex::new("MONITORING".to_string())),
             pending_plan_title: Arc::new(Mutex::new(None)),
@@ -421,17 +424,21 @@ fn build_clear_cookie() -> HeaderValue {
 }
 
 pub fn is_valid_token(expected: &str, provided: Option<&str>) -> bool {
-    !expected.is_empty() && provided == Some(expected)
+    match provided {
+        Some(got) if !expected.is_empty() => net_guard::constant_time_str_eq(expected, got),
+        _ => false,
+    }
 }
 
 /// Strips spaces/non-digits from user PIN input (`"9 7 5 8 2 7"` -> `"975827"`) before comparing.
+/// Extra digits are kept so a longer guess cannot be truncated into a valid 6-digit PIN.
 pub fn sanitize_pin(raw: &str) -> String {
-    raw.chars().filter(|c| c.is_ascii_digit()).take(6).collect()
+    raw.chars().filter(|c| c.is_ascii_digit()).take(12).collect()
 }
 
 pub fn is_valid_pin(expected: &str, provided: &str) -> bool {
     let clean = sanitize_pin(provided);
-    !expected.is_empty() && clean.len() == 6 && clean == expected
+    net_guard::constant_time_digit_eq(expected, &clean, 6)
 }
 
 /// Validates whether a remote `terminate-app` request is permitted.
@@ -521,8 +528,7 @@ fn detect_lan_and_tailscale_ips() -> (Option<String>, Option<String>) {
 }
 
 fn is_tailscale_ipv4(ip: Ipv4Addr) -> bool {
-    let oct = ip.octets();
-    oct[0] == 100 && (64..=127).contains(&oct[1])
+    net_guard::is_tailscale_ipv4(ip)
 }
 
 fn is_cloudflared_installed() -> bool {
@@ -548,15 +554,16 @@ fn is_cloudflared_installed() -> bool {
 }
 
 fn pick_available_port(preferred: u16) -> Result<u16, String> {
-    if TcpListener::bind(("0.0.0.0", preferred)).is_ok() {
+    // Probe on loopback so the availability check does not briefly expose a WAN listener.
+    if TcpListener::bind(("127.0.0.1", preferred)).is_ok() {
         return Ok(preferred);
     }
     for port in (preferred + 1)..=(preferred + 30) {
-        if TcpListener::bind(("0.0.0.0", port)).is_ok() {
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
             return Ok(port);
         }
     }
-    TcpListener::bind(("0.0.0.0", 0))
+    TcpListener::bind(("127.0.0.1", 0))
         .and_then(|l| l.local_addr())
         .map(|a| a.port())
         .map_err(|e| format!("Unable to open local HTTP port: {e}"))
@@ -797,10 +804,43 @@ async fn logo_handler() -> Response {
 
 async fn auth_handler(
     State(shared): State<Arc<RemoteSharedContext>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Json(req): Json<AuthRequest>,
 ) -> Response {
+    if !net_guard::allow_remote_peer(peer.ip()) {
+        return net_guard::forbidden_peer_response();
+    }
+
+    let peer_key = peer.ip().to_string();
+    {
+        let Ok(mut attempts) = shared.pin_attempts.lock() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": "Auth lock error" })),
+            )
+                .into_response();
+        };
+        let limiter = attempts.entry(peer_key.clone()).or_insert_with(AttemptLimiter::default);
+        if limiter.is_locked() {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": "Too many incorrect PIN attempts. Wait 60 seconds and try again."
+                })),
+            )
+                .into_response();
+        }
+    }
+
     let expected_pin = shared.pin.lock().map(|g| g.clone()).unwrap_or_default();
     if is_valid_pin(&expected_pin, &req.pin) {
+        if let Ok(mut attempts) = shared.pin_attempts.lock() {
+            attempts
+                .entry(peer_key)
+                .or_insert_with(AttemptLimiter::default)
+                .record_success();
+        }
         let token = shared.token.lock().map(|g| g.clone()).unwrap_or_default();
         let rc_enabled = shared.allow_remote_control.load(Ordering::SeqCst);
         let mut resp = (
@@ -816,6 +856,28 @@ async fn auth_handler(
             resp.headers_mut().append(header::SET_COOKIE, cookie);
         }
         return resp;
+    }
+
+    let locked = shared
+        .pin_attempts
+        .lock()
+        .ok()
+        .map(|mut attempts| {
+            attempts
+                .entry(peer_key)
+                .or_insert_with(AttemptLimiter::default)
+                .record_failure()
+        })
+        .unwrap_or(false);
+    if locked {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Too many incorrect PIN attempts. Wait 60 seconds and try again."
+            })),
+        )
+            .into_response();
     }
 
     (
@@ -1387,6 +1449,17 @@ pub async fn start_remote_monitor(
                     }
                 }
             }
+        } else if let Ok(mut guard) = state.inner.lock() {
+            if let Some(mut child) = guard.cloudflared_child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            if let Ok(mut pub_url) = guard.public_url.lock() {
+                *pub_url = None;
+            }
+            if let Ok(mut ts) = guard.tunnel_state.lock() {
+                *ts = "OFF".to_string();
+            }
         }
         return Ok(state.current_status());
     }
@@ -1418,6 +1491,7 @@ pub async fn start_remote_monitor(
         pending_plan_title: Mutex::new(pending_title),
         app_handle: app,
         active_flag,
+        pin_attempts: Mutex::new(HashMap::new()),
     });
 
     let router = Router::new()
@@ -1434,19 +1508,24 @@ pub async fn start_remote_monitor(
         .route("/api/action/lock-pc", post(action_lock_pc))
         .route("/api/action/trigger-audit", post(action_trigger_audit))
         .route("/api/action/power-profile", post(action_power_profile))
+        .layer(middleware::from_fn(net_guard::remote_lan_middleware))
         .with_state(Arc::clone(&shared));
 
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+    let bind_ip = net_guard::lan_service_bind_ipv4();
+    let listener = tokio::net::TcpListener::bind((bind_ip, port))
         .await
         .map_err(|e| format!("Failed to bind server on port {port}: {e}"))?;
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     tauri::async_runtime::spawn(async move {
-        let _ = axum::serve(listener, router)
-            .with_graceful_shutdown(async move {
-                let _ = shutdown_rx.await;
-            })
-            .await;
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = shutdown_rx.await;
+        })
+        .await;
     });
 
     let mut cf_child = None;
@@ -1507,6 +1586,9 @@ pub fn regenerate_remote_pin(state: TauriState<'_, RemoteMonitorState>) -> Remot
             if let Ok(mut t) = shared.token.lock() {
                 *t = Uuid::new_v4().simple().to_string();
             }
+            if let Ok(mut attempts) = shared.pin_attempts.lock() {
+                attempts.clear();
+            }
         }
     }
     state.current_status()
@@ -1545,6 +1627,7 @@ mod tests {
         assert!(is_valid_pin("482910", " 482-910 "));
         assert!(!is_valid_pin("482910", "48291"));
         assert!(!is_valid_pin("482910", "111111"));
+        assert!(!is_valid_pin("482910", "4829101"));
 
         assert!(is_valid_token("abc123", Some("abc123")));
         assert!(!is_valid_token("abc123", Some("wrong")));
@@ -1611,5 +1694,24 @@ mod tests {
             Some("https://aegis-swift-fox.trycloudflare.com".to_string())
         );
         assert_eq!(parse_trycloudflare_url("no tunnel url here"), None);
+    }
+
+    #[test]
+    fn pin_lockout_engages_after_repeated_failures() {
+        let mut limiter = crate::net_guard::AttemptLimiter::default();
+        let t0 = std::time::Instant::now();
+        for _ in 0..4 {
+            assert!(!limiter.record_failure_at(t0));
+        }
+        assert!(limiter.record_failure_at(t0));
+        assert!(limiter.is_locked_at(t0 + std::time::Duration::from_secs(5)));
+        assert!(!is_valid_pin("975827", "000000"));
+        assert!(is_valid_pin("975827", "975827"));
+    }
+
+    #[test]
+    fn remote_control_defaults_to_disabled() {
+        let state = super::RemoteMonitorState::default();
+        assert!(!state.allow_remote_control.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

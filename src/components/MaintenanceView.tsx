@@ -15,7 +15,7 @@ import {
   Wrench,
   Zap,
 } from "lucide-react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openSafeExternalUrl } from "../utils/safeExternalUrl";
 import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import type {
@@ -292,11 +292,7 @@ export function MaintenanceView({
   };
 
   const openExternal = (url: string) => {
-    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-      void openUrl(url);
-    } else {
-      window.open(url, "_blank", "noopener,noreferrer");
-    }
+    void openSafeExternalUrl(url);
   };
 
   const totalSelectedMb = cacheItems

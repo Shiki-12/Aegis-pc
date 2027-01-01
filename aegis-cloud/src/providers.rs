@@ -2,6 +2,7 @@
 
 use crate::crypto::decrypt_secret;
 use crate::db::{AiModelRecord, AiProviderRecord, AiRouteTarget};
+use crate::ssrf::{read_body_capped, read_json_capped, validate_provider_url, MAX_CHAT_RESPONSE_BYTES, MAX_MODELS_RESPONSE_BYTES, MAX_SMALL_RESPONSE_BYTES};
 use crate::AppState;
 use chrono::Utc;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -133,9 +134,10 @@ async fn collect_openai_models(
     provider: &AiProviderRecord,
     api_key: &str,
 ) -> Result<Vec<CollectedModel>, String> {
+    guard_url(state, &provider.base_url)?;
     let url = join_url(&normalize_openai_base_url(&provider.base_url), "models");
     let req = apply_custom_headers(
-        state.http.get(&url).bearer_auth(api_key),
+        state.provider_http.get(&url).bearer_auth(api_key),
         provider.custom_headers_json.as_deref(),
     );
     let resp = req
@@ -145,8 +147,7 @@ async fn collect_openai_models(
     if !resp.status().is_success() {
         return Err(read_http_error(resp, api_key).await);
     }
-    let body: Value = resp
-        .json()
+    let body: Value = read_json_capped(resp, MAX_MODELS_RESPONSE_BYTES)
         .await
         .map_err(|e| format!("Provider models JSON error: {e}"))?;
     let items = body
@@ -194,19 +195,23 @@ async fn collect_gemini_models(
     provider: &AiProviderRecord,
     api_key: &str,
 ) -> Result<Vec<CollectedModel>, String> {
+    guard_url(state, &provider.base_url)?;
     let mut out = Vec::new();
     let mut page_token: Option<String> = None;
     loop {
+        // The API key travels in a header, never in the URL, so it cannot leak through logs.
         let mut url = format!(
-            "{}?key={}&pageSize=100",
-            join_url(provider.base_url.trim_end_matches('/'), "models"),
-            urlencoding_lite(api_key)
+            "{}?pageSize=100",
+            join_url(provider.base_url.trim_end_matches('/'), "models")
         );
         if let Some(token) = page_token.as_deref() {
             url.push_str("&pageToken=");
             url.push_str(&urlencoding_lite(token));
         }
-        let req = apply_custom_headers(state.http.get(&url), provider.custom_headers_json.as_deref());
+        let req = apply_custom_headers(
+            state.provider_http.get(&url).header("x-goog-api-key", api_key),
+            provider.custom_headers_json.as_deref(),
+        );
         let resp = req
             .send()
             .await
@@ -214,8 +219,7 @@ async fn collect_gemini_models(
         if !resp.status().is_success() {
             return Err(read_http_error(resp, api_key).await);
         }
-        let body: Value = resp
-            .json()
+        let body: Value = read_json_capped(resp, MAX_MODELS_RESPONSE_BYTES)
             .await
             .map_err(|e| format!("Gemini models JSON error: {e}"))?;
         if let Some(models) = body.get("models").and_then(|v| v.as_array()) {
@@ -266,6 +270,7 @@ async fn collect_anthropic_models(
     provider: &AiProviderRecord,
     api_key: &str,
 ) -> Result<Vec<CollectedModel>, String> {
+    guard_url(state, &provider.base_url)?;
     let mut out = Vec::new();
     let mut after_id: Option<String> = None;
     loop {
@@ -277,7 +282,7 @@ async fn collect_anthropic_models(
         }
         let req = apply_custom_headers(
             state
-                .http
+                .provider_http
                 .get(&url)
                 .header("x-api-key", api_key)
                 .header("anthropic-version", "2023-06-01"),
@@ -290,8 +295,7 @@ async fn collect_anthropic_models(
         if !resp.status().is_success() {
             return Err(read_http_error(resp, api_key).await);
         }
-        let body: Value = resp
-            .json()
+        let body: Value = read_json_capped(resp, MAX_MODELS_RESPONSE_BYTES)
             .await
             .map_err(|e| format!("Anthropic models JSON error: {e}"))?;
         if let Some(models) = body.get("data").and_then(|v| v.as_array()) {
@@ -404,9 +408,28 @@ pub fn provider_error_message(
 
 async fn read_http_error(resp: reqwest::Response, api_key: &str) -> String {
     let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap_or_default();
+    let text = read_body_capped(resp, MAX_SMALL_RESPONSE_BYTES)
+        .await
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
     let body = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));
     describe_http_error(status, &body, api_key)
+}
+
+fn guard_url(state: &AppState, base_url: &str) -> Result<(), String> {
+    validate_provider_url(base_url, state.config.allow_private_provider_urls)
+        .map(|_| ())
+        .map_err(|e| format!("Provider URL rejected: {e}"))
+}
+
+async fn parse_provider_json(resp: reqwest::Response, max_bytes: usize) -> Value {
+    match read_body_capped(resp, max_bytes).await {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }))
+        }
+        Err(e) => json!({ "raw": e }),
+    }
 }
 
 fn sanitize_http_error(err: reqwest::Error) -> String {
@@ -437,20 +460,25 @@ pub async fn test_provider_connection(
     provider: &AiProviderRecord,
 ) -> Result<(bool, i64, Option<String>), String> {
     let api_key = decrypt_provider_key(state, &provider.api_key_encrypted)?;
+    guard_url(state, &provider.base_url)?;
     let started = Instant::now();
     let result = match provider.adapter_type.as_str() {
         "gemini" => {
             let url = format!(
-                "{}?key={}&pageSize=1",
-                join_url(provider.base_url.trim_end_matches('/'), "models"),
-                urlencoding_lite(&api_key)
+                "{}?pageSize=1",
+                join_url(provider.base_url.trim_end_matches('/'), "models")
             );
-            state.http.get(url).send().await
+            state
+                .provider_http
+                .get(url)
+                .header("x-goog-api-key", &api_key)
+                .send()
+                .await
         }
         "anthropic" => {
             let url = join_url(provider.base_url.trim_end_matches('/'), "v1/models");
             state
-                .http
+                .provider_http
                 .get(url)
                 .header("x-api-key", &api_key)
                 .header("anthropic-version", "2023-06-01")
@@ -460,7 +488,7 @@ pub async fn test_provider_connection(
         _ => {
             let url = join_url(&normalize_openai_base_url(&provider.base_url), "models");
             apply_custom_headers(
-                state.http.get(url).bearer_auth(&api_key),
+                state.provider_http.get(url).bearer_auth(&api_key),
                 provider.custom_headers_json.as_deref(),
             )
             .send()
@@ -570,6 +598,7 @@ pub async fn dispatch_chat(
     openai_payload: &Value,
 ) -> Result<(u16, Value), String> {
     let api_key = decrypt_provider_key(state, &target.api_key_encrypted)?;
+    guard_url(state, &target.base_url)?;
     match target.adapter_type.as_str() {
         "gemini" => dispatch_gemini(state, target, &api_key, openai_payload).await,
         "anthropic" => dispatch_anthropic(state, target, &api_key, openai_payload).await,
@@ -596,7 +625,7 @@ async fn dispatch_openai(
     );
     let req = apply_custom_headers(
         state
-            .http
+            .provider_http
             .post(url)
             .bearer_auth(api_key)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -608,8 +637,7 @@ async fn dispatch_openai(
         .await
         .map_err(sanitize_http_error)?;
     let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap_or_default();
-    let parsed = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));
+    let parsed = parse_provider_json(resp, MAX_CHAT_RESPONSE_BYTES).await;
     Ok((status, parsed))
 }
 
@@ -620,25 +648,21 @@ async fn dispatch_gemini(
     openai_payload: &Value,
 ) -> Result<(u16, Value), String> {
     let gemini_body = openai_to_gemini(openai_payload);
-    let url = format!(
-        "{}?key={}",
-        join_url(
-            target.base_url.trim_end_matches('/'),
-            &format!("models/{}:generateContent", target.remote_model_id)
-        ),
-        urlencoding_lite(api_key)
+    let url = join_url(
+        target.base_url.trim_end_matches('/'),
+        &format!("models/{}:generateContent", target.remote_model_id),
     );
     let resp = state
-        .http
+        .provider_http
         .post(url)
+        .header("x-goog-api-key", api_key)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .json(&gemini_body)
         .send()
         .await
         .map_err(sanitize_http_error)?;
     let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap_or_default();
-    let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));
+    let parsed: Value = parse_provider_json(resp, MAX_CHAT_RESPONSE_BYTES).await;
     if (200..300).contains(&status) {
         Ok((status, gemini_to_openai(&parsed, &target.remote_model_id)))
     } else {
@@ -655,7 +679,7 @@ async fn dispatch_anthropic(
     let body = openai_to_anthropic(openai_payload, &target.remote_model_id);
     let url = join_url(target.base_url.trim_end_matches('/'), "v1/messages");
     let resp = state
-        .http
+        .provider_http
         .post(url)
         .header("x-api-key", api_key)
         .header("anthropic-version", "2023-06-01")
@@ -665,8 +689,7 @@ async fn dispatch_anthropic(
         .await
         .map_err(sanitize_http_error)?;
     let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap_or_default();
-    let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));
+    let parsed: Value = parse_provider_json(resp, MAX_CHAT_RESPONSE_BYTES).await;
     if (200..300).contains(&status) {
         Ok((status, anthropic_to_openai(&parsed, &target.remote_model_id)))
     } else {

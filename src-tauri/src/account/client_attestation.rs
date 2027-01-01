@@ -39,6 +39,8 @@ struct ChallengeResponse {
     challenge_id: String,
     salt: String,
     difficulty: u32,
+    #[serde(default)]
+    server_time: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -105,15 +107,33 @@ pub fn canonical_signing_payload(
     timestamp: &str,
     nonce: &str,
     body_sha256_hex: &str,
+    app_version: &str,
 ) -> String {
     format!(
-        "{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}",
         method.to_ascii_uppercase(),
         path,
         timestamp,
         nonce,
-        body_sha256_hex
+        body_sha256_hex,
+        app_version.trim()
     )
+}
+
+fn clock_offset() -> &'static Mutex<i64> {
+    static OFFSET: OnceLock<Mutex<i64>> = OnceLock::new();
+    OFFSET.get_or_init(|| Mutex::new(0))
+}
+
+fn signing_timestamp() -> String {
+    let offset = clock_offset().lock().map(|g| *g).unwrap_or(0);
+    (chrono::Utc::now().timestamp() + offset).to_string()
+}
+
+fn remember_server_time(server_time: i64) {
+    if let Ok(mut guard) = clock_offset().lock() {
+        *guard = server_time - chrono::Utc::now().timestamp();
+    }
 }
 
 pub fn sign_hmac_sha256(key: &[u8], message: &str) -> String {
@@ -218,7 +238,7 @@ pub fn sign_cloud_request(method: &str, path: &str, body_bytes: &[u8]) -> Result
         )
         .to_string()
     })?;
-    let timestamp = chrono::Utc::now().timestamp().to_string();
+    let timestamp = signing_timestamp();
     let nonce = Uuid::new_v4().to_string();
     let client_secret = deobfuscate_client_app_secret();
     let key = hmac_signing_key(&client_secret, &device_secret);
@@ -228,6 +248,7 @@ pub fn sign_cloud_request(method: &str, path: &str, body_bytes: &[u8]) -> Result
         &timestamp,
         &nonce,
         &sha256_hex(body_bytes),
+        env!("CARGO_PKG_VERSION"),
     );
     Ok(SignedHeaders {
         device_id,
@@ -241,8 +262,8 @@ pub fn sign_cloud_request(method: &str, path: &str, body_bytes: &[u8]) -> Result
 pub fn cloud_policy_message(body: &str) -> Option<String> {
     let message = if body.contains("UPGRADE_REQUIRED") {
         tr(
-            "This AegisPC version is no longer supported by Aegis Cloud AI. Update to v1.1.0 or newer in Settings → Check for Updates.",
-            "Versi AegisPC ini sudah tidak didukung Aegis Cloud AI. Perbarui ke v1.1.0 atau lebih baru di Pengaturan → Cek Pembaruan.",
+            "This AegisPC version is no longer supported by Aegis Cloud. Update to v1.2.0 or newer in Settings → Check for Updates.",
+            "Versi AegisPC ini sudah tidak didukung Aegis Cloud. Perbarui ke v1.2.0 atau lebih baru di Pengaturan → Cek Pembaruan.",
         )
     } else if body.contains("AI_GATEWAY_DISABLED") {
         tr(
@@ -289,6 +310,18 @@ pub fn classify_cloud_attestation_error(status: u16, body: &str) -> Option<Strin
 pub fn is_invalid_client_signature(status: u16, body: &str) -> bool {
     status == 403
         && (body.contains("INVALID_CLIENT_SIGNATURE") || body.contains("CLIENT_ATTESTATION_REQUIRED"))
+}
+
+/// Attests this PC if needed, then signs one request. `path` is the URL path only.
+pub async fn attest_and_sign(
+    cloud_url: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<SignedHeaders, String> {
+    let device_id = load_preferences().device_id;
+    ensure_attested_device(cloud_url, &device_id, env!("CARGO_PKG_VERSION")).await?;
+    sign_cloud_request(method, path, body)
 }
 
 pub async fn ensure_attested_device(
@@ -338,6 +371,9 @@ async fn handshake_and_store(
         .json()
         .await
         .map_err(|e| format!("Invalid client challenge JSON: {e}"))?;
+    if let Some(server_time) = challenge.server_time {
+        remember_server_time(server_time);
+    }
 
     let salt = challenge.salt.clone();
     let device = device_id.to_string();
@@ -346,6 +382,14 @@ async fn handshake_and_store(
         .await
         .map_err(|e| format!("PoW solver task failed: {e}"))??;
 
+    let proof_payload = format!(
+        "REGISTER\n{}\n{}\n{}\n{}",
+        challenge.challenge_id.trim(),
+        device_id.trim(),
+        pow_nonce.trim(),
+        app_version.trim()
+    );
+    let proof = sign_hmac_sha256(deobfuscate_client_app_secret().as_bytes(), &proof_payload);
     let register_resp = http
         .post(format!(
             "{}/v1/client/register",
@@ -357,6 +401,7 @@ async fn handshake_and_store(
             "powNonce": pow_nonce,
             "appVersion": app_version,
             "osInfo": crate::platform::client_os_label(),
+            "proof": proof,
         }))
         .send()
         .await
@@ -447,12 +492,13 @@ mod tests {
             timestamp,
             nonce,
             &sha256_hex(body),
+            "1.2.0",
         );
         let desktop_sig = sign_hmac_sha256(&key, &payload);
 
         // Independent cloud-contract reconstruction:
         // key = SHA256(CLIENT_APP_SECRET + ":" + device_secret)
-        // msg = METHOD\nPATH\nTIMESTAMP\nNONCE\nSHA256_HEX(BODY)
+        // msg = METHOD\nPATH\nTIMESTAMP\nNONCE\nSHA256_HEX(BODY)\nAPP_VERSION
         // sig = hex(HMAC-SHA256(key, msg))
         let expected_key = {
             use ring::digest::{digest, SHA256};
@@ -463,12 +509,13 @@ mod tests {
             d.as_ref().to_vec()
         };
         let expected_payload = format!(
-            "{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}",
             method,
             path,
             timestamp,
             nonce,
-            sha256_hex(body)
+            sha256_hex(body),
+            "1.2.0"
         );
         let expected_sig = {
             use ring::hmac;
@@ -482,9 +529,11 @@ mod tests {
             sha256_hex(body),
             "5e4ce7b36ba37b78a5d5f9fd08e6b7b54ba6879d651aa46ec9e1d6fa24ebe30a"
         );
-        assert_eq!(
+        assert_eq!(desktop_sig.len(), 64);
+        assert_ne!(
             desktop_sig,
-            "39741674fb678f6b12dd9daa7056c3998fc7741fd82c2a5330df1f09864825fa"
+            "39741674fb678f6b12dd9daa7056c3998fc7741fd82c2a5330df1f09864825fa",
+            "v1.1.0 signatures must not validate under the v1.2.0 contract"
         );
     }
 }

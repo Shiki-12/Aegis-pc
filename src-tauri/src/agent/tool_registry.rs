@@ -58,6 +58,9 @@ pub struct PlanItemDto {
     pub reversibility_label: String,
     pub tool_name: String,
     pub tool_args: Value,
+    /// Exact command / argument payload shown on the HITL approval card.
+    #[serde(default)]
+    pub command_preview: String,
     pub selected: bool,
     pub status: String,
 }
@@ -601,6 +604,83 @@ pub fn execute_tier1_tool(
     (sanitized_payload, sanitized_summary)
 }
 
+fn risk_rank(level: &str) -> u8 {
+    match level.trim().to_ascii_uppercase().as_str() {
+        "HIGH" => 3,
+        "MEDIUM" => 2,
+        _ => 1,
+    }
+}
+
+fn canonical_tool_risk(tool: &str, forced_min_risk: Option<&str>) -> &'static str {
+    if let Some(forced) = forced_min_risk {
+        return if forced == "HIGH" { "HIGH" } else { "MEDIUM" };
+    }
+    match tool {
+        "clean_temp_cache" | "flush_network_and_dns" | "run_safe_ram_trim" | "set_power_profile" => {
+            "LOW"
+        }
+        "terminate_user_process" | "disable_startup_item" | "fleet_dispatch_action"
+        | "run_pwsh_command" => "MEDIUM",
+        "winget_install_or_upgrade" | "winget_repair_package" | "restart_problem_device" => "HIGH",
+        _ => "MEDIUM",
+    }
+}
+
+fn normalize_plan_tool_args(tool: &str, args: &Value) -> Value {
+    let mut obj = match args {
+        Value::Object(map) => map.clone(),
+        Value::String(s) => serde_json::from_str::<serde_json::Map<String, Value>>(s)
+            .unwrap_or_default(),
+        _ => serde_json::Map::new(),
+    };
+
+    let take_alias = |obj: &mut serde_json::Map<String, Value>, canonical: &str, aliases: &[&str]| {
+        if obj.get(canonical).and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false)
+        {
+            return;
+        }
+        for alias in aliases {
+            if let Some(val) = obj.get(*alias).cloned() {
+                obj.insert(canonical.to_string(), val);
+                break;
+            }
+        }
+    };
+
+    match tool {
+        "run_pwsh_command" => {
+            take_alias(&mut obj, "script", &["command", "pwsh", "query", "powershell"]);
+        }
+        "terminate_user_process" => {
+            take_alias(&mut obj, "processName", &["name", "process", "image"]);
+        }
+        "winget_install_or_upgrade" | "winget_repair_package" => {
+            take_alias(&mut obj, "packageId", &["package_id", "id", "package"]);
+        }
+        "disable_startup_item" => {
+            take_alias(&mut obj, "itemId", &["item_id", "id"]);
+        }
+        "restart_problem_device" => {
+            take_alias(&mut obj, "instanceId", &["instance_id", "id"]);
+        }
+        "set_power_profile" => {
+            take_alias(&mut obj, "mode", &["powerPlan", "plan", "guid"]);
+        }
+        _ => {}
+    }
+    Value::Object(obj)
+}
+
+fn build_command_preview(tool: &str, args: &Value) -> String {
+    if tool == "run_pwsh_command" {
+        if let Some(script) = args.get("script").and_then(|v| v.as_str()) {
+            return script.to_string();
+        }
+    }
+    format!("{tool} {}", args)
+}
+
 /// Validates and converts an LLM-proposed `RawLlmPlanItem` into a safe `PlanItemDto`.
 /// Returns `Err(reason)` if the tool is not whitelisted, targets a protected Windows process,
 /// uses an invalid winget package ID, or requires Fleet Server when inactive.
@@ -609,10 +689,13 @@ pub fn validate_proposed_plan_item(
     raw: RawLlmPlanItem,
     is_fleet_server: bool,
 ) -> Result<PlanItemDto, String> {
-    let tool = raw.tool_name.trim();
+    let tool_owned = raw.tool_name.trim().to_string();
+    let tool = tool_owned.as_str();
     if !ALLOWED_TIER2_TOOLS.contains(&tool) {
         return Err(format!("Blocked non-whitelisted tool '{tool}'."));
     }
+    let mut raw = raw;
+    raw.tool_args = normalize_plan_tool_args(tool, &raw.tool_args);
 
     let caps = crate::platform::collect_platform_capabilities();
     if !is_tier2_tool_supported(tool, &caps) {
@@ -692,6 +775,9 @@ pub fn validate_proposed_plan_item(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim();
+        if script.is_empty() {
+            return Err("Blocked 'run_pwsh_command' without the exact script that will run.".to_string());
+        }
         let min_risk = validate_tier2_pwsh_safety(script)?;
         forced_min_risk = Some(min_risk);
     }
@@ -756,10 +842,12 @@ pub fn validate_proposed_plan_item(
             "MEDIUM" => "MEDIUM",
             _ => default_risk,
         };
-        match forced_min_risk {
-            Some("HIGH") => "HIGH",
-            Some("MEDIUM") if requested == "LOW" => "MEDIUM",
-            _ => requested,
+        let floor = canonical_tool_risk(tool, forced_min_risk);
+        // The model may raise risk, but it must never lower a tool below its canonical floor.
+        if risk_rank(requested) > risk_rank(floor) {
+            requested
+        } else {
+            floor
         }
     }
     .to_string();
@@ -781,6 +869,7 @@ pub fn validate_proposed_plan_item(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| default_rev_label.to_string()),
         tool_name: tool.to_string(),
+        command_preview: build_command_preview(tool, &raw.tool_args),
         tool_args: raw.tool_args,
         selected: true,
         status: "PENDING".to_string(),

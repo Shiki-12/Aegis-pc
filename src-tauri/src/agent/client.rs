@@ -3,7 +3,7 @@
 //! - **`managed` (DEFAULT — Zero Setup):**
 //!   1. If `AEGIS_CLOUD_URL` is configured -> `<AEGIS_CLOUD_URL>/v1/ai/chat/completions`
 //!      (sends `Authorization: Bearer <aegis_jwt>` when signed in, or `X-Aegis-Device-Id: <device_id>`).
-//!   2. Local `.env` fallback (`XKIRO_BASE_URL`, `XKIRO_API_KEY`, `XKIRO_MODEL`).
+//!   2. Otherwise unconfigured until the user adds a Custom Provider.
 //! - **`custom` (OPTIONAL — Bring Your Own API Key / BYOK):**
 //!   Uses user-supplied `baseUrl`, `apiKey`, and `model` saved in `%APPDATA%\AegisPC\ai_config.json`.
 
@@ -20,8 +20,8 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-pub const DEFAULT_AI_ENDPOINT: &str = "https://api.xkiro.com/v1/chat/completions";
-pub const DEFAULT_AI_MODEL: &str = "qwen/qwen3.8-max:free";
+pub const DEFAULT_AI_ENDPOINT: &str = "";
+pub const DEFAULT_AI_MODEL: &str = "aegis-auto";
 pub const AEGIS_AUTO_MODEL: &str = "aegis-auto";
 pub const DEFAULT_TIMEOUT_SECS: u64 = 45;
 pub const DEFAULT_MAX_TOOL_ITERATIONS: u8 = 6;
@@ -175,11 +175,12 @@ pub fn mask_api_key(key: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    if trimmed.len() <= 8 {
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 8 {
         return "****".to_string();
     }
-    let prefix = &trimmed[..3];
-    let suffix = &trimmed[trimmed.len() - 4..];
+    let prefix: String = chars.iter().take(3).collect();
+    let suffix: String = chars.iter().skip(chars.len() - 4).collect();
     format!("{prefix}****{suffix}")
 }
 
@@ -209,22 +210,15 @@ fn load_user_config_file() -> Option<AiProviderConfig> {
 /// Priority:
 /// 1. If `user_cfg.mode == Custom` and key present -> `user_config` (BYOK).
 /// 2. Else `managed`: if `cloud_url` present -> `aegis_cloud` (`<cloud_url>/v1/ai/chat/completions`).
-/// 3. Else fallback to `.env` (`env_direct`).
+/// Environment provider keys are ignored: managed AI is served only by Aegis Cloud.
 pub fn resolve_ai_config_pure(
     user_cfg: Option<AiProviderConfig>,
     cloud_url: Option<String>,
-    env_url: Option<String>,
-    env_key: Option<String>,
-    env_model: Option<String>,
+    _env_url: Option<String>,
+    _env_key: Option<String>,
+    _env_model: Option<String>,
 ) -> (AiProviderConfig, &'static str) {
-    let clean_env_key = env_key
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && !s.contains("your_xkiro_api_key_here"));
-    let clean_env_model = env_model
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_AI_MODEL.to_string());
-    let clean_env_url = normalize_endpoint_url(env_url.as_deref().unwrap_or(DEFAULT_AI_ENDPOINT));
+    let clean_env_model = DEFAULT_AI_MODEL.to_string();
 
     if let Some(mut u) = user_cfg {
         if u.mode == AiConnectionMode::Custom && !u.api_key.trim().is_empty() {
@@ -252,24 +246,10 @@ pub fn resolve_ai_config_pure(
         );
     }
 
-    if let Some(k) = clean_env_key {
-        return (
-            AiProviderConfig {
-                mode: AiConnectionMode::Managed,
-                base_url: clean_env_url,
-                api_key: k,
-                model: clean_env_model,
-                timeout_secs: DEFAULT_TIMEOUT_SECS,
-                max_tool_iterations: DEFAULT_MAX_TOOL_ITERATIONS,
-            },
-            "env_direct",
-        );
-    }
-
     (
         AiProviderConfig {
             mode: AiConnectionMode::Managed,
-            base_url: clean_env_url,
+            base_url: String::new(),
             api_key: String::new(),
             model: clean_env_model,
             timeout_secs: DEFAULT_TIMEOUT_SECS,
@@ -280,13 +260,7 @@ pub fn resolve_ai_config_pure(
 }
 
 pub fn resolve_ai_config() -> (AiProviderConfig, &'static str) {
-    resolve_ai_config_pure(
-        load_user_config_file(),
-        resolve_cloud_url(),
-        std::env::var("XKIRO_BASE_URL").ok(),
-        std::env::var("XKIRO_API_KEY").ok(),
-        std::env::var("XKIRO_MODEL").ok(),
-    )
+    resolve_ai_config_pure(load_user_config_file(), resolve_cloud_url(), None, None, None)
 }
 
 pub fn normalize_endpoint_url(raw: &str) -> String {
@@ -334,7 +308,7 @@ pub fn build_config_view() -> AiProviderConfigView {
         },
         base_url: cfg.base_url,
         model: cfg.model,
-        has_api_key: source == "aegis_cloud" || source == "env_direct" || user_has_key || !cfg.api_key.is_empty(),
+        has_api_key: source == "aegis_cloud" || user_has_key || !cfg.api_key.is_empty(),
         api_key_masked: if source == "aegis_cloud" {
             "Aegis Auto".to_string()
         } else {
@@ -539,8 +513,8 @@ pub async fn send_chat_completion(
 ) -> Result<Value, String> {
     if source == "unconfigured" {
         return Err(tr(
-            "AI engine is not configured. Configure Aegis Cloud URL, add XKIRO_API_KEY in .env, or enable Custom Provider in Settings.",
-            "AI engine belum dikonfigurasi. Atur URL Aegis Cloud, isi XKIRO_API_KEY di .env, atau aktifkan Custom Provider di Pengaturan.",
+            "AI engine is not configured. Configure the Aegis Cloud URL, or enable Custom Provider in Settings.",
+            "AI engine belum dikonfigurasi. Atur URL Aegis Cloud, atau aktifkan Custom Provider di Pengaturan.",
         )
         .to_string());
     }
@@ -936,7 +910,7 @@ pub struct FetchModelsResult {
 }
 
 pub fn byok_request_uses_user_bearer_only(source: &str) -> bool {
-    source == "user_config" || source == "env_direct"
+    source == "user_config"
 }
 
 #[tauri::command]
@@ -1037,8 +1011,8 @@ pub async fn test_ai_connection() -> Result<AiConnectionTestResult, String> {
             latency_ms: 0,
             model_used: cfg.model,
             message: tr(
-                "No AI backend configured yet. Set AEGIS_CLOUD_URL, XKIRO_API_KEY in .env, or enable Custom Provider.",
-                "Backend AI belum dikonfigurasi. Atur AEGIS_CLOUD_URL, XKIRO_API_KEY di .env, atau aktifkan Custom Provider.",
+                "No AI backend configured yet. Set the Aegis Cloud URL, or enable Custom Provider.",
+                "Backend AI belum dikonfigurasi. Atur URL Aegis Cloud, atau aktifkan Custom Provider.",
             )
             .to_string(),
         });
@@ -1135,7 +1109,7 @@ mod tests {
     #[test]
     fn friendly_error_explains_cloud_policy_codes_without_raw_json() {
         let cases = [
-            (426, "UPGRADE_REQUIRED", "v1.1.0"),
+            (426, "UPGRADE_REQUIRED", "v1.2.0"),
             (503, "AI_GATEWAY_DISABLED", "administrator"),
             (503, "AI_NO_ACTIVE_PROVIDER", "model"),
             (503, "GUEST_AI_DISABLED", "Aegis Cloud AI"),

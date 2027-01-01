@@ -75,72 +75,169 @@ const SENSITIVE_PATH_PATTERNS: &[&str] = &[
     "jwt_secret",
 ];
 
-const STATIC_FORBIDDEN_SUBSTRINGS: &[&str] = &[
-    "-encodedcommand",
-    "frombase64string",
-    "invoke-expression",
-    "invoke-webrequest",
-    "invoke-restmethod",
-    "start-bitstransfer",
-    "webclient",
-    "downloadstring",
-    "downloadfile",
-    "add-type",
-    "set-executionpolicy",
-    "start-process",
-    "invoke-item",
-    "out-file",
-    "set-content",
-    "add-content",
-    "tee-object",
-    "export-csv",
-    "export-clixml",
-    "invoke-cimmethod",
-    "invoke-wmimethod",
-    "remove-item",
-    "stop-process",
-    "restart-process",
-    "set-itemproperty",
-    "new-itemproperty",
-    "remove-itemproperty",
-    "new-item",
-    "rename-item",
-    "move-item",
-    "copy-item",
-    "stop-service",
-    "start-service",
-    "restart-service",
-    "set-service",
-    "disable-scheduledtask",
-    "enable-scheduledtask",
-    "unregister-scheduledtask",
-    "register-scheduledtask",
-    "format-volume",
-    "clear-disk",
-    "remove-partition",
-    "initialize-disk",
-    "set-mppreference",
-    "netsh interface ip set",
-    "netsh advfirewall set",
+/// Strict read-only cmdlet / alias allowlist. Anything not listed is rejected.
+const READONLY_ALLOWED_COMMANDS: &[&str] = &[
+    "get-process",
+    "get-service",
+    "get-ciminstance",
+    "get-wmiobject",
+    "get-winevent",
+    "get-nettcpconnection",
+    "get-netudpendpoint",
+    "get-netadapter",
+    "get-netipaddress",
+    "get-netroute",
+    "get-dnsclientcache",
+    "get-authenticodesignature",
+    "get-computerinfo",
+    "get-hotfix",
+    "get-date",
+    "get-timezone",
+    "get-culture",
+    "get-uiculture",
+    "get-host",
+    "get-location",
+    "get-childitem",
+    "get-item",
+    "get-itemproperty",
+    "get-module",
+    "get-command",
+    "get-member",
+    "get-variable",
+    "get-psdrive",
+    "get-volume",
+    "get-disk",
+    "get-partition",
+    "get-physicaldisk",
+    "get-storagereliabilitycounter",
+    "get-pnpdevice",
+    "get-pnpdeviceproperty",
+    "get-scheduledtask",
+    "get-scheduledtaskinfo",
+    "get-localuser",
+    "get-localgroup",
+    "get-localgroupmember",
+    "get-printer",
+    "get-bitlockervolume",
+    "get-mpcomputerstatus",
+    "get-appxpackage",
+    "get-package",
+    "get-filehash",
+    "get-acl",
+    "get-random",
+    "select-object",
+    "where-object",
+    "sort-object",
+    "group-object",
+    "measure-object",
+    "compare-object",
+    "format-table",
+    "format-list",
+    "format-wide",
+    "convertto-json",
+    "convertto-csv",
+    "convertto-xml",
+    "convertfrom-json",
+    "out-string",
+    "out-null",
+    "write-output",
+    "write-verbose",
+    "resolve-path",
+    "split-path",
+    "join-path",
+    "test-path",
+    "foreach-object",
+    // Safe aliases used by normal diagnostic queries
+    "gps",
+    "ps",
+    "gsv",
+    "gcim",
+    "gwmi",
+    "gci",
+    "dir",
+    "ls",
+    "gi",
+    "select",
+    "where",
+    "sort",
+    "group",
+    "measure",
+    "ft",
+    "fl",
+    "fw",
+    "%",
+    "?",
 ];
 
-const STATIC_FORBIDDEN_WORDS: &[&str] = &[
-    "iex",
-    "irm",
-    "iwr",
-    "curl",
-    "wget",
-    "saps",
-    "ii",
-    "del",
-    "erase",
-    "rd",
-    "rmdir",
-    "mkdir",
-    "kill",
-    "taskkill",
-    "diskpart",
-    "bcdedit",
+const READONLY_ALLOWED_NATIVE: &[&str] = &[
+    "where.exe",
+    "whoami",
+    "whoami.exe",
+    "hostname",
+    "hostname.exe",
+    "systeminfo",
+    "systeminfo.exe",
+    "driverquery",
+    "driverquery.exe",
+    "tasklist",
+    "tasklist.exe",
+    "netstat",
+    "netstat.exe",
+    "ipconfig",
+    "ipconfig.exe",
+    "arp",
+    "arp.exe",
+    "route",
+    "route.exe",
+    "winget",
+    "winget.exe",
+    "sc.exe",
+    "schtasks",
+    "schtasks.exe",
+    "powercfg",
+    "powercfg.exe",
+    "netsh",
+    "netsh.exe",
+    "sfc",
+    "sfc.exe",
+    "dism",
+    "dism.exe",
+    "docker",
+    "docker.exe",
+    "wsl",
+    "wsl.exe",
+    "node",
+    "node.exe",
+    "python",
+    "python.exe",
+    "git",
+    "git.exe",
+    "rustc",
+    "rustc.exe",
+    "cargo",
+    "cargo.exe",
+];
+
+const READONLY_BLOCKED_COMMANDS: &[&str] = &[
+    "get-content",
+    "gc",
+    "cat",
+    "type",
+    "select-string",
+    "sls",
+    "get-clipboard",
+    "gcb",
+    "test-netconnection",
+    "test-connection",
+    "tnc",
+    "ping",
+    "ping.exe",
+    "tracert",
+    "tracert.exe",
+    "nslookup",
+    "nslookup.exe",
+    "reg",
+    "reg.exe",
 ];
 
 fn utf8_truncate_chars(input: &str, max_chars: usize) -> (String, bool) {
@@ -162,7 +259,13 @@ fn contains_word_ci(haystack_lower: &str, word: &str) -> bool {
     let bytes = haystack_lower.as_bytes();
     let wlen = word.len();
     let mut start = 0usize;
-    while let Some(rel) = haystack_lower[start..].find(word) {
+    while start < haystack_lower.len() {
+        let Some(slice) = haystack_lower.get(start..) else {
+            break;
+        };
+        let Some(rel) = slice.find(word) else {
+            break;
+        };
         let pos = start + rel;
         let left_ok = pos == 0 || !is_word_char(bytes[pos - 1]);
         let right_pos = pos + wlen;
@@ -170,7 +273,10 @@ fn contains_word_ci(haystack_lower: &str, word: &str) -> bool {
         if left_ok && right_ok {
             return true;
         }
-        start = pos + 1;
+        start = pos.saturating_add(1);
+        while start < haystack_lower.len() && !haystack_lower.is_char_boundary(start) {
+            start += 1;
+        }
     }
     false
 }
@@ -184,15 +290,23 @@ fn contains_sensitive_env_or_dotfile(lower: &str) -> Option<&'static str> {
     // Check `.env` as a standalone file reference (avoid matching `.environment`).
     let bytes = lower.as_bytes();
     let mut start = 0usize;
-    while let Some(rel) = lower[start..].find(".env") {
+    while start < lower.len() {
+        let Some(slice) = lower.get(start..) else {
+            break;
+        };
+        let Some(rel) = slice.find(".env") else {
+            break;
+        };
         let pos = start + rel;
         let after = pos + 4;
-        let right_ok = after >= bytes.len()
-            || !bytes[after].is_ascii_alphanumeric();
+        let right_ok = after >= bytes.len() || !bytes[after].is_ascii_alphanumeric();
         if right_ok {
             return Some(".env");
         }
-        start = pos + 1;
+        start = pos.saturating_add(1);
+        while start < lower.len() && !lower.is_char_boundary(start) {
+            start += 1;
+        }
     }
     if contains_word_ci(lower, "cookies")
         && (lower.contains("get-content")
@@ -256,53 +370,782 @@ fn has_unquoted_redirection(script: &str) -> bool {
     false
 }
 
-/// Extracts the first command-like tokens to catch banned CLI mutating subcommands statically.
-fn has_mutating_cli_subcommand(lower: &str) -> Option<String> {
-    let seg_rules: &[(&str, &[&str])] = &[
-        ("winget", &["install", "uninstall", "repair", "import", "source add", "source remove"]),
-        ("sc.exe", &["stop", "start", "delete", "create", "config", "failure", "pause", "continue"]),
-        ("reg", &["add", "delete", "import", "save", "restore", "load", "unload", "copy"]),
-        ("reg.exe", &["add", "delete", "import", "save", "restore", "load", "unload", "copy"]),
-        ("schtasks", &["/create", "/delete", "/change", "/run", "/end"]),
-        ("schtasks.exe", &["/create", "/delete", "/change", "/run", "/end"]),
-        ("ipconfig", &["/release", "/renew", "/flushdns", "/registerdns"]),
-        ("powercfg", &["/setactive", "-setactive", "/s ", "/change", "/hibernate", "-h "]),
-    ];
+fn blocked_readonly(msg: &str) -> String {
+    format!("BLOCKED_BY_READONLY_GUARD: {msg}")
+}
 
-    for segment in lower.split([';', '|', '\n', '\r']) {
-        let trimmed = segment.trim();
-        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        if tokens.len() < 2 {
-            continue;
+fn is_ident_start(ch: char) -> bool {
+    ch.is_ascii_alphabetic() || ch == '_'
+}
+
+fn is_ident_continue(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.'
+}
+
+fn command_is_allowed(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if READONLY_BLOCKED_COMMANDS.iter().any(|c| *c == lower) {
+        return false;
+    }
+    READONLY_ALLOWED_COMMANDS.iter().any(|c| *c == lower)
+        || READONLY_ALLOWED_NATIVE.iter().any(|c| *c == lower)
+}
+
+fn native_args_allowed(cmd: &str, args: &[String]) -> Result<(), String> {
+    let first = args.first().map(|s| s.as_str()).unwrap_or("");
+    match cmd {
+        "ipconfig" | "ipconfig.exe" => {
+            if first.is_empty() || first == "/all" || first == "/displaydns" {
+                Ok(())
+            } else {
+                Err(blocked_readonly(
+                    "Only 'ipconfig', 'ipconfig /all', and 'ipconfig /displaydns' are allowed.",
+                ))
+            }
         }
-        let head = tokens[0].trim_matches(['"', '\'']);
-        let rest = trimmed[tokens[0].len()..].trim();
-        for (cmd, banned_subs) in seg_rules {
-            if head == *cmd {
-                for sub in *banned_subs {
-                    if rest.starts_with(sub) || rest.contains(&format!(" {sub}")) {
-                        return Some(format!("{cmd} {sub}"));
+        "arp" | "arp.exe" => {
+            if first == "-a" || first == "/a" {
+                Ok(())
+            } else {
+                Err(blocked_readonly("Only 'arp -a' is allowed in read-only inspection."))
+            }
+        }
+        "route" | "route.exe" => {
+            if first == "print" {
+                Ok(())
+            } else {
+                Err(blocked_readonly("Only 'route print' is allowed in read-only inspection."))
+            }
+        }
+        "winget" | "winget.exe" => {
+            if matches!(
+                first,
+                "" | "list" | "show" | "search" | "--version" | "-v" | "--info"
+            ) {
+                return Ok(());
+            }
+            if first == "upgrade" {
+                let mutating = args.iter().any(|a| {
+                    matches!(
+                        a.as_str(),
+                        "--all" | "--id" | "-e" | "--force" | "--uninstall-previous" | "--silent"
+                    )
+                });
+                let unknown_flag = args.iter().skip(1).any(|a| {
+                    !a.starts_with('-') && a != "--include-unknown"
+                });
+                if mutating || unknown_flag {
+                    return Err(blocked_readonly(
+                        "Only listing 'winget upgrade' queries (for example --include-unknown) are allowed.",
+                    ));
+                }
+                return Ok(());
+            }
+            Err(blocked_readonly(
+                "winget install/uninstall/upgrade mutations are not allowed in read-only inspection.",
+            ))
+        }
+        "sc.exe" => {
+            if matches!(first, "query" | "queryex" | "qc" | "qdescription") {
+                Ok(())
+            } else {
+                Err(blocked_readonly("Only sc.exe query commands are allowed."))
+            }
+        }
+        "schtasks" | "schtasks.exe" => {
+            if first == "/query" {
+                Ok(())
+            } else {
+                Err(blocked_readonly("Only 'schtasks /query' is allowed."))
+            }
+        }
+        "powercfg" | "powercfg.exe" => {
+            if matches!(
+                first,
+                "/list" | "/getactivescheme" | "/a" | "/requests" | "/lastwake" | "/devicequery"
+            ) {
+                Ok(())
+            } else {
+                Err(blocked_readonly("Only read-only powercfg queries are allowed."))
+            }
+        }
+        "netsh" | "netsh.exe" => {
+            let has_show = args.iter().any(|a| a == "show");
+            let mutating = args.iter().any(|a| matches!(a.as_str(), "set" | "add" | "delete"));
+            if has_show && !mutating {
+                Ok(())
+            } else {
+                Err(blocked_readonly("Only 'netsh ... show' queries are allowed."))
+            }
+        }
+        "sfc" | "sfc.exe" => {
+            if first == "/verifyonly" {
+                Ok(())
+            } else {
+                Err(blocked_readonly("Only 'sfc /verifyonly' is allowed."))
+            }
+        }
+        "dism" | "dism.exe" => {
+            if first == "/checkhealth" || first == "/scanhealth" || first.starts_with("/get-") {
+                Ok(())
+            } else {
+                Err(blocked_readonly("Only read-only DISM queries are allowed."))
+            }
+        }
+        "docker" | "docker.exe" => {
+            if matches!(first, "ps" | "info" | "version" | "images" | "stats") {
+                Ok(())
+            } else {
+                Err(blocked_readonly("Only read-only docker queries are allowed."))
+            }
+        }
+        "wsl" | "wsl.exe" => {
+            if matches!(first, "-l" | "--list" | "--status" | "--version") {
+                Ok(())
+            } else {
+                Err(blocked_readonly("Only read-only WSL queries are allowed."))
+            }
+        }
+        "node" | "node.exe" | "python" | "python.exe" | "rustc" | "rustc.exe" | "cargo"
+        | "cargo.exe" => {
+            if matches!(first, "--version" | "-v" | "-V") {
+                Ok(())
+            } else {
+                Err(blocked_readonly(
+                    "Only --version queries are allowed for language toolchains.",
+                ))
+            }
+        }
+        "git" | "git.exe" => {
+            if matches!(first, "--version" | "-v" | "status") {
+                Ok(())
+            } else {
+                Err(blocked_readonly("Only 'git --version' and 'git status' are allowed."))
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+struct ReadonlyScanner {
+    chars: Vec<char>,
+    i: usize,
+}
+
+impl ReadonlyScanner {
+    fn new(src: &str) -> Self {
+        Self {
+            chars: src.chars().collect(),
+            i: 0,
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.i).copied()
+    }
+
+    fn peek_at(&self, offset: usize) -> Option<char> {
+        self.chars.get(self.i + offset).copied()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let ch = self.peek()?;
+        self.i += 1;
+        Some(ch)
+    }
+
+    fn skip_ws_and_comments(&mut self) -> Result<(), String> {
+        loop {
+            while matches!(self.peek(), Some(c) if c.is_whitespace()) {
+                self.i += 1;
+            }
+            if self.peek() == Some('<') && self.peek_at(1) == Some('#') {
+                self.i += 2;
+                let mut closed = false;
+                while let Some(ch) = self.bump() {
+                    if ch == '#' && self.peek() == Some('>') {
+                        self.i += 1;
+                        closed = true;
+                        break;
                     }
+                }
+                if !closed {
+                    return Err(blocked_readonly("Unterminated block comment."));
+                }
+                continue;
+            }
+            if self.peek() == Some('#') {
+                while let Some(ch) = self.peek() {
+                    self.i += 1;
+                    if ch == '\n' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            break;
+        }
+        Ok(())
+    }
+
+    fn parse_quoted(&mut self, quote: char) -> Result<String, String> {
+        let mut out = String::new();
+        while let Some(ch) = self.bump() {
+            if ch == quote {
+                return Ok(out);
+            }
+            if quote == '"' && ch == '`' {
+                return Err(blocked_readonly(
+                    "Backtick escape characters are not allowed.",
+                ));
+            }
+            out.push(ch);
+        }
+        Err(blocked_readonly("Unterminated string literal."))
+    }
+}
+
+fn looks_like_unc_or_device_path(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("\\\\")
+        || lower.contains("//")
+        || lower.starts_with("\\\\?\\")
+        || lower.starts_with("\\\\.\\")
+        || lower.contains("\\??\\")
+}
+
+fn looks_like_path_traversal(text: &str) -> bool {
+    let normalized = text.replace('/', "\\");
+    normalized.contains("..\\") || normalized.contains("\\..") || normalized == ".."
+}
+
+fn scan_literal_safety(text: &str) -> Result<(), String> {
+    if looks_like_unc_or_device_path(text) {
+        return Err(blocked_readonly(
+            "UNC, device, and NTLM network paths are not allowed in read-only inspection.",
+        ));
+    }
+    if looks_like_path_traversal(text) {
+        return Err(blocked_readonly(
+            "Path traversal sequences ('..') are not allowed in read-only inspection.",
+        ));
+    }
+    let lower = text.to_ascii_lowercase();
+    if let Some(secret) = contains_sensitive_env_or_dotfile(&lower) {
+        return Err(blocked_readonly(&format!(
+            "Access to sensitive secret or credential path '{secret}' is strictly forbidden."
+        )));
+    }
+    Ok(())
+}
+
+fn parse_command_name(scanner: &mut ReadonlyScanner) -> Result<String, String> {
+    scanner.skip_ws_and_comments()?;
+    match scanner.peek() {
+        Some('&') | Some('.') => {
+            return Err(blocked_readonly(
+                "Dynamic invocation operators (& or .) are not allowed in read-only inspection.",
+            ));
+        }
+        Some('$') => {
+            return Err(blocked_readonly(
+                "Dynamic command invocation is not allowed in read-only inspection.",
+            ));
+        }
+        Some('"') | Some('\'') => {
+            return Err(blocked_readonly(
+                "Quoted command names are not allowed in read-only inspection.",
+            ));
+        }
+        Some('[') => {
+            return Err(blocked_readonly(
+                ".NET type literals and method calls are not allowed in read-only inspection.",
+            ));
+        }
+        _ => {}
+    }
+
+    let mut name = String::new();
+    if let Some(ch) = scanner.peek() {
+        if is_ident_start(ch) {
+            name.push(scanner.bump().unwrap());
+            while let Some(ch) = scanner.peek() {
+                if is_ident_continue(ch) {
+                    name.push(scanner.bump().unwrap());
+                } else {
+                    break;
                 }
             }
         }
-        // `winget upgrade --id ...` performs an actual install/mutation!
-        if head == "winget" && rest.starts_with("upgrade") && rest.contains("--id") {
-            return Some("winget upgrade --id".to_string());
-        }
-        // Dynamic call operator `& $cmd`
-        if trimmed.starts_with('&') || trimmed.starts_with(". ") {
-            return Some("dynamic call operator".to_string());
-        }
     }
-    None
+    if name.is_empty() {
+        return Err(blocked_readonly(
+            "Unable to parse a read-only command name.",
+        ));
+    }
+    Ok(name)
 }
 
-/// Layer 1 — Fast Rust Static Pre-Validator for `run_readonly_pwsh`.
+fn validate_readonly_script_range(scanner: &mut ReadonlyScanner, stop_at: Option<char>) -> Result<(), String> {
+    loop {
+        scanner.skip_ws_and_comments()?;
+        if scanner.peek().is_none() {
+            if stop_at.is_some() {
+                return Err(blocked_readonly("Unterminated script block or subexpression."));
+            }
+            return Ok(());
+        }
+        if let Some(stop) = stop_at {
+            if scanner.peek() == Some(stop) {
+                scanner.bump();
+                return Ok(());
+            }
+        }
+        if matches!(scanner.peek(), Some(';') | Some('\n') | Some('\r')) {
+            scanner.bump();
+            continue;
+        }
+        validate_readonly_statement(scanner, stop_at)?;
+    }
+}
+
+fn validate_readonly_statement(
+    scanner: &mut ReadonlyScanner,
+    stop_at: Option<char>,
+) -> Result<(), String> {
+    scanner.skip_ws_and_comments()?;
+
+    // Optional local variable assignment: `$name = <readonly pipeline>`
+    if scanner.peek() == Some('$') {
+        let start = scanner.i;
+        scanner.bump();
+        if scanner.peek() == Some('(') {
+            scanner.i = start;
+        } else {
+            let mut var = String::new();
+            while let Some(ch) = scanner.peek() {
+                if ch.is_ascii_alphanumeric() || ch == '_' {
+                    var.push(scanner.bump().unwrap());
+                } else {
+                    break;
+                }
+            }
+            scanner.skip_ws_and_comments()?;
+            if scanner.peek() == Some('=') {
+                if var.is_empty() {
+                    return Err(blocked_readonly("Invalid variable assignment."));
+                }
+                scanner.bump();
+            } else {
+                scanner.i = start;
+            }
+        }
+    }
+
+    loop {
+        validate_readonly_pipeline_stage(scanner, stop_at)?;
+        scanner.skip_ws_and_comments()?;
+        if scanner.peek() == Some('|') {
+            scanner.bump();
+            continue;
+        }
+        break;
+    }
+    Ok(())
+}
+
+fn validate_readonly_pipeline_stage(
+    scanner: &mut ReadonlyScanner,
+    stop_at: Option<char>,
+) -> Result<(), String> {
+    let cmd = parse_command_name(scanner)?;
+    let cmd_lower = cmd.to_ascii_lowercase();
+    if !command_is_allowed(&cmd_lower) {
+        return Err(blocked_readonly(&format!(
+            "'{cmd}' is not allowed in read-only inspection. Use propose_action_plan with run_pwsh_command if system changes are needed."
+        )));
+    }
+
+    let mut args: Vec<String> = Vec::new();
+    loop {
+        scanner.skip_ws_and_comments()?;
+        let Some(ch) = scanner.peek() else {
+            break;
+        };
+        if ch == '|'
+            || ch == ';'
+            || ch == '\n'
+            || ch == '\r'
+            || stop_at == Some(ch)
+            || ch == ')'
+        {
+            break;
+        }
+        if ch == '>' {
+            return Err(blocked_readonly(
+                "File redirection operators (>, >>, *>, 2>) are not allowed in read-only inspection.",
+            ));
+        }
+        if ch == ':' && scanner.peek_at(1) == Some(':') {
+            return Err(blocked_readonly(
+                ".NET method calls are not allowed in read-only inspection.",
+            ));
+        }
+        if ch == '[' {
+            return Err(blocked_readonly(
+                ".NET type literals and method calls are not allowed in read-only inspection.",
+            ));
+        }
+        if ch == '"' || ch == '\'' {
+            scanner.bump();
+            let lit = scanner.parse_quoted(ch)?;
+            scan_literal_safety(&lit)?;
+            args.push(lit.to_ascii_lowercase());
+            continue;
+        }
+        if ch == '@' && scanner.peek_at(1) == Some('{') {
+            scanner.i += 2;
+            validate_hashtable_or_block(scanner)?;
+            continue;
+        }
+        if ch == '{' {
+            scanner.bump();
+            validate_readonly_script_block(scanner)?;
+            continue;
+        }
+        if ch == '$' && scanner.peek_at(1) == Some('(') {
+            scanner.i += 2;
+            validate_readonly_script_range(scanner, Some(')'))?;
+            continue;
+        }
+        if ch == '(' {
+            scanner.bump();
+            // Parenthesized expression: allow Get-Date style nested readonly commands.
+            scanner.skip_ws_and_comments()?;
+            if scanner
+                .peek()
+                .map(|c| is_ident_start(c) || c == '$')
+                .unwrap_or(false)
+            {
+                validate_readonly_script_range(scanner, Some(')'))?;
+            } else {
+                // Skip a simple grouped expression while still scanning nested constructs.
+                let mut depth = 1i32;
+                while let Some(inner) = scanner.bump() {
+                    if inner == '(' {
+                        depth += 1;
+                    } else if inner == ')' {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else if inner == '"' || inner == '\'' {
+                        let lit = scanner.parse_quoted(inner)?;
+                        scan_literal_safety(&lit)?;
+                    } else if inner == '{' {
+                        validate_readonly_script_block(scanner)?;
+                    } else if inner == '.' {
+                        if scanner.peek().map(is_ident_start).unwrap_or(false) {
+                            let mut method = String::new();
+                            while let Some(m) = scanner.peek() {
+                                if is_ident_continue(m) {
+                                    method.push(scanner.bump().unwrap());
+                                } else {
+                                    break;
+                                }
+                            }
+                            scanner.skip_ws_and_comments()?;
+                            if scanner.peek() == Some('(') {
+                                return Err(blocked_readonly(
+                                    ".NET method calls are not allowed in read-only inspection.",
+                                ));
+                            }
+                        }
+                    }
+                }
+                if depth != 0 {
+                    return Err(blocked_readonly("Unterminated parenthesized expression."));
+                }
+            }
+            continue;
+        }
+        if ch == '.' {
+            // Member access: `.Property` is allowed, `.Method(` is not.
+            scanner.bump();
+            if scanner.peek().map(is_ident_start).unwrap_or(false) {
+                while let Some(m) = scanner.peek() {
+                    if is_ident_continue(m) {
+                        scanner.bump();
+                    } else {
+                        break;
+                    }
+                }
+                scanner.skip_ws_and_comments()?;
+                if scanner.peek() == Some('(') {
+                    return Err(blocked_readonly(
+                        ".NET method calls are not allowed in read-only inspection.",
+                    ));
+                }
+                continue;
+            }
+            return Err(blocked_readonly(
+                "Dynamic invocation operators (& or .) are not allowed in read-only inspection.",
+            ));
+        }
+
+        // Bare argument token
+        let mut tok = String::new();
+        while let Some(c) = scanner.peek() {
+            if c.is_whitespace()
+                || matches!(c, '|' | ';' | '>' | '(' | ')' | '{' | '}' | '"' | '\'' | '[' | ']' | '@')
+                || stop_at == Some(c)
+            {
+                break;
+            }
+            tok.push(scanner.bump().unwrap());
+        }
+        if tok.is_empty() {
+            // Consume a single unexpected character to avoid infinite loops, then reject.
+            let bad = scanner.bump().unwrap_or('?');
+            return Err(blocked_readonly(&format!(
+                "Unexpected character '{bad}' is not allowed in read-only inspection."
+            )));
+        }
+        scan_literal_safety(&tok)?;
+        if tok.contains("::") {
+            return Err(blocked_readonly(
+                ".NET method calls are not allowed in read-only inspection.",
+            ));
+        }
+        args.push(tok.to_ascii_lowercase());
+    }
+
+    if READONLY_ALLOWED_NATIVE.iter().any(|c| *c == cmd_lower) {
+        native_args_allowed(&cmd_lower, &args)?;
+    }
+    Ok(())
+}
+
+fn looks_like_cmdlet_token(tok: &str) -> bool {
+    let t = tok.trim_start_matches('-');
+    let Some((verb, rest)) = t.split_once('-') else {
+        return false;
+    };
+    !verb.is_empty()
+        && verb.chars().all(|c| c.is_ascii_alphabetic())
+        && !rest.is_empty()
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn validate_readonly_script_block(scanner: &mut ReadonlyScanner) -> Result<(), String> {
+    loop {
+        scanner.skip_ws_and_comments()?;
+        match scanner.peek() {
+            None => return Err(blocked_readonly("Unterminated script block.")),
+            Some('}') => {
+                scanner.bump();
+                return Ok(());
+            }
+            Some(';') | Some('\n') | Some('\r') => {
+                scanner.bump();
+            }
+            Some('$') | Some('(') | Some('"') | Some('\'') | Some('-') | Some('@') => {
+                scan_readonly_expression(scanner)?;
+            }
+            Some(ch) if ch.is_ascii_digit() => {
+                scan_readonly_expression(scanner)?;
+            }
+            Some(_) => {
+                // Command-style statement inside the block, e.g. `Get-Process | Select-Object Name`
+                validate_readonly_statement(scanner, Some('}'))?;
+            }
+        }
+    }
+}
+
+fn scan_readonly_expression(scanner: &mut ReadonlyScanner) -> Result<(), String> {
+    loop {
+        scanner.skip_ws_and_comments()?;
+        let Some(ch) = scanner.peek() else {
+            return Err(blocked_readonly("Unterminated script block expression."));
+        };
+        if matches!(ch, '}' | ';' | '\n' | '\r' | '|') {
+            return Ok(());
+        }
+        if ch == '>' {
+            return Err(blocked_readonly(
+                "File redirection operators (>, >>, *>, 2>) are not allowed in read-only inspection.",
+            ));
+        }
+        if ch == ':' && scanner.peek_at(1) == Some(':') {
+            return Err(blocked_readonly(
+                ".NET method calls are not allowed in read-only inspection.",
+            ));
+        }
+        if ch == '[' {
+            return Err(blocked_readonly(
+                ".NET type literals and method calls are not allowed in read-only inspection.",
+            ));
+        }
+        if ch == '&' {
+            return Err(blocked_readonly(
+                "Dynamic invocation operators (& or .) are not allowed in read-only inspection.",
+            ));
+        }
+        if ch == '"' || ch == '\'' {
+            scanner.bump();
+            let lit = scanner.parse_quoted(ch)?;
+            scan_literal_safety(&lit)?;
+            continue;
+        }
+        if ch == '{' {
+            scanner.bump();
+            validate_readonly_script_block(scanner)?;
+            continue;
+        }
+        if ch == '$' && scanner.peek_at(1) == Some('(') {
+            scanner.i += 2;
+            validate_readonly_script_range(scanner, Some(')'))?;
+            continue;
+        }
+        if ch == '(' {
+            scanner.bump();
+            scan_readonly_expression(scanner)?;
+            scanner.skip_ws_and_comments()?;
+            if scanner.peek() == Some(')') {
+                scanner.bump();
+            }
+            continue;
+        }
+        if ch == ')' {
+            return Ok(());
+        }
+        if ch == '.' {
+            scanner.bump();
+            if scanner.peek().map(is_ident_start).unwrap_or(false) {
+                while let Some(m) = scanner.peek() {
+                    if is_ident_continue(m) {
+                        scanner.bump();
+                    } else {
+                        break;
+                    }
+                }
+                scanner.skip_ws_and_comments()?;
+                if scanner.peek() == Some('(') {
+                    return Err(blocked_readonly(
+                        ".NET method calls are not allowed in read-only inspection.",
+                    ));
+                }
+                continue;
+            }
+            return Err(blocked_readonly(
+                "Dynamic invocation operators (& or .) are not allowed in read-only inspection.",
+            ));
+        }
+
+        let mut tok = String::new();
+        while let Some(c) = scanner.peek() {
+            if c.is_whitespace()
+                || matches!(
+                    c,
+                    '|' | ';' | '>' | '(' | ')' | '{' | '}' | '"' | '\'' | '[' | ']' | '.' | '&'
+                )
+            {
+                break;
+            }
+            tok.push(scanner.bump().unwrap());
+        }
+        if tok.is_empty() {
+            scanner.bump();
+            continue;
+        }
+        scan_literal_safety(&tok)?;
+        if tok.contains("::") {
+            return Err(blocked_readonly(
+                ".NET method calls are not allowed in read-only inspection.",
+            ));
+        }
+        if looks_like_cmdlet_token(&tok) && !command_is_allowed(&tok) {
+            return Err(blocked_readonly(&format!(
+                "'{tok}' is not allowed in read-only inspection."
+            )));
+        }
+        let lower = tok.to_ascii_lowercase();
+        if READONLY_BLOCKED_COMMANDS.iter().any(|c| *c == lower) {
+            return Err(blocked_readonly(&format!(
+                "'{tok}' is not allowed in read-only inspection."
+            )));
+        }
+    }
+}
+
+fn validate_hashtable_or_block(scanner: &mut ReadonlyScanner) -> Result<(), String> {
+    // Hashtables may contain nested subexpressions such as StartTime=(Get-Date).
+    // Treat keys as data, but still validate nested `$()` / `()` command expressions.
+    let mut depth = 1i32;
+    while let Some(ch) = scanner.bump() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(());
+                }
+            }
+            '"' | '\'' => {
+                let lit = scanner.parse_quoted(ch)?;
+                scan_literal_safety(&lit)?;
+            }
+            '$' if scanner.peek() == Some('(') => {
+                scanner.bump();
+                validate_readonly_script_range(scanner, Some(')'))?;
+            }
+            '(' => {
+                scanner.skip_ws_and_comments()?;
+                if scanner.peek().map(is_ident_start).unwrap_or(false) {
+                    validate_readonly_script_range(scanner, Some(')'))?;
+                }
+            }
+            '.' => {
+                if scanner.peek().map(is_ident_start).unwrap_or(false) {
+                    while let Some(m) = scanner.peek() {
+                        if is_ident_continue(m) {
+                            scanner.bump();
+                        } else {
+                            break;
+                        }
+                    }
+                    scanner.skip_ws_and_comments()?;
+                    if scanner.peek() == Some('(') {
+                        return Err(blocked_readonly(
+                            ".NET method calls are not allowed in read-only inspection.",
+                        ));
+                    }
+                }
+            }
+            ':' if scanner.peek() == Some(':') => {
+                return Err(blocked_readonly(
+                    ".NET method calls are not allowed in read-only inspection.",
+                ));
+            }
+            '[' => {
+                return Err(blocked_readonly(
+                    ".NET type literals and method calls are not allowed in read-only inspection.",
+                ));
+            }
+            _ => {}
+        }
+    }
+    Err(blocked_readonly("Unterminated hashtable or script block."))
+}
+
+/// Layer 1 — Strict allowlist AST-style pre-validator for `run_readonly_pwsh`.
 pub fn validate_readonly_pwsh_static(script: &str) -> Result<(), String> {
     let trimmed = script.trim();
     if trimmed.is_empty() {
-        return Err("BLOCKED_BY_READONLY_GUARD: Empty PowerShell script.".to_string());
+        return Err(blocked_readonly("Empty PowerShell script."));
     }
     if trimmed.chars().count() > MAX_READONLY_SCRIPT_CHARS {
         return Err(format!(
@@ -310,56 +1153,45 @@ pub fn validate_readonly_pwsh_static(script: &str) -> Result<(), String> {
             MAX_READONLY_SCRIPT_CHARS
         ));
     }
-    // Backtick escape inside identifiers is a classic PowerShell obfuscation vector.
     if trimmed.contains('`') {
-        return Err(
-            "BLOCKED_BY_READONLY_GUARD: Backtick escape characters are not allowed.".to_string(),
-        );
+        return Err(blocked_readonly(
+            "Backtick escape characters are not allowed.",
+        ));
     }
 
     let lower = trimmed.to_ascii_lowercase();
-
     if let Some(secret) = contains_sensitive_env_or_dotfile(&lower) {
-        return Err(format!(
-            "BLOCKED_BY_READONLY_GUARD: Access to sensitive secret or credential path '{secret}' is strictly forbidden."
+        return Err(blocked_readonly(&format!(
+            "Access to sensitive secret or credential path '{secret}' is strictly forbidden."
+        )));
+    }
+    if lower.contains("-encodedcommand")
+        || lower.contains("-enc ")
+        || lower.ends_with("-enc")
+        || contains_word_ci(&lower, "frombase64string")
+    {
+        return Err(blocked_readonly(
+            "Encoded PowerShell commands are not allowed.",
         ));
     }
-
-    if lower.contains("-enc ") || lower.ends_with("-enc") {
-        return Err(
-            "BLOCKED_BY_READONLY_GUARD: Encoded PowerShell commands are not allowed.".to_string(),
-        );
+    if looks_like_unc_or_device_path(trimmed) {
+        return Err(blocked_readonly(
+            "UNC, device, and NTLM network paths are not allowed in read-only inspection.",
+        ));
     }
-
-    for pat in STATIC_FORBIDDEN_SUBSTRINGS {
-        if lower.contains(pat) {
-            return Err(format!(
-                "BLOCKED_BY_READONLY_GUARD: '{pat}' is not allowed in read-only inspection. Use propose_action_plan with run_pwsh_command if system changes are needed."
-            ));
-        }
+    if looks_like_path_traversal(trimmed) {
+        return Err(blocked_readonly(
+            "Path traversal sequences ('..') are not allowed in read-only inspection.",
+        ));
     }
-
-    for word in STATIC_FORBIDDEN_WORDS {
-        if contains_word_ci(&lower, word) {
-            return Err(format!(
-                "BLOCKED_BY_READONLY_GUARD: '{word}' is not allowed in read-only inspection. Use propose_action_plan with run_pwsh_command if system changes are needed."
-            ));
-        }
-    }
-
     if has_unquoted_redirection(trimmed) {
-        return Err(
-            "BLOCKED_BY_READONLY_GUARD: File redirection operators (>, >>, *>, 2>) are not allowed in read-only inspection."
-                .to_string(),
-        );
-    }
-
-    if let Some(hit) = has_mutating_cli_subcommand(&lower) {
-        return Err(format!(
-            "BLOCKED_BY_READONLY_GUARD: '{hit}' is not allowed in read-only inspection. Use propose_action_plan with run_pwsh_command if system changes are needed."
+        return Err(blocked_readonly(
+            "File redirection operators (>, >>, *>, 2>) are not allowed in read-only inspection.",
         ));
     }
 
+    let mut scanner = ReadonlyScanner::new(trimmed);
+    validate_readonly_script_range(&mut scanner, None)?;
     Ok(())
 }
 
@@ -649,9 +1481,26 @@ if ($__errors -and $__errors.Count -gt 0) {
     exit 2
 }
 
-$__badMethods = '^(Delete|WriteAllText|WriteAllBytes|WriteAllLines|AppendAllText|Move|Copy|Create|Start|Kill|Terminate|SetValue|DownloadString|DownloadFile|Invoke|CreateScriptBlock|Remove|Add|Set)$'
-$__safeAliases = @('select','where','sort','group','measure','ft','fl','gci','dir','ls','gps','ps','gsv','gcim','gwmi','gc','cat','type','foreach-object','select-object','where-object','sort-object','group-object','measure-object','format-table','format-list','select-string','convertto-json','convertto-csv','out-string','write-output','resolve-path','split-path','join-path','%')
-$__safePrefixes = @('get-','test-','find-','measure-','select-','where-','sort-','group-','format-')
+$__allowed = @(
+    'get-process','get-service','get-ciminstance','get-wmiobject','get-winevent','get-nettcpconnection',
+    'get-netudpendpoint','get-netadapter','get-netipaddress','get-netroute','get-dnsclientcache',
+    'get-authenticodesignature','get-computerinfo','get-hotfix','get-date','get-timezone','get-culture',
+    'get-uiculture','get-host','get-location','get-childitem','get-item','get-itemproperty','get-module',
+    'get-command','get-member','get-variable','get-psdrive','get-volume','get-disk','get-partition',
+    'get-physicaldisk','get-storagereliabilitycounter','get-pnpdevice','get-pnpdeviceproperty',
+    'get-scheduledtask','get-scheduledtaskinfo','get-localuser','get-localgroup','get-localgroupmember',
+    'get-printer','get-bitlockervolume','get-mpcomputerstatus','get-appxpackage','get-package',
+    'get-filehash','get-acl','get-random','select-object','where-object','sort-object','group-object',
+    'measure-object','compare-object','format-table','format-list','format-wide','convertto-json',
+    'convertto-csv','convertto-xml','convertfrom-json','out-string','out-null','write-output',
+    'write-verbose','resolve-path','split-path','join-path','test-path','foreach-object',
+    'gps','ps','gsv','gcim','gwmi','gci','dir','ls','gi','select','where','sort','group','measure',
+    'ft','fl','fw','%','?'
+)
+$__blocked = @(
+    'get-content','gc','cat','type','select-string','sls','get-clipboard','gcb',
+    'test-netconnection','test-connection','tnc','ping','tracert','nslookup','reg'
+)
 
 function __Block([string]$msg) {
     [Console]::Error.WriteLine("BLOCKED_BY_READONLY_GUARD: $msg")
@@ -673,10 +1522,8 @@ foreach ($__n in $__nodes) {
         }
     }
     if ($__n -is [System.Management.Automation.Language.InvokeMemberExpressionAst]) {
-        $__mname = $__n.Member.Extent.Text
-        if ($__mname -match $__badMethods) {
-            __Block "Method '$__mname' is not allowed in read-only inspection."
-        }
+        $__mname = ($__n.Member.Extent.Text -replace '[''"]', '')
+        __Block ".NET method '$__mname' is not allowed in read-only inspection."
     }
     if ($__n -is [System.Management.Automation.Language.CommandAst]) {
         if ($__n.InvocationOperator -eq 'Ampersand' -or $__n.InvocationOperator -eq 'Dot') {
@@ -692,54 +1539,46 @@ foreach ($__n in $__nodes) {
             $__args += $__n.CommandElements[$__i].Extent.Text.Trim('"', "'").ToLowerInvariant()
         }
         $__first = if ($__args.Count -gt 0) { $__args[0] } else { '' }
-        $__allowed = $false
+        $__ok = $false
 
-        foreach ($__pfx in $__safePrefixes) {
-            if ($__c.StartsWith($__pfx)) { $__allowed = $true; break }
+        if ($__blocked -contains $__c) {
+            __Block "'$__cmd' is not allowed in read-only inspection."
         }
-        if (-not $__allowed -and ($__safeAliases -contains $__c)) {
-            $__allowed = $true
-        }
-        if (-not $__allowed) {
+        if ($__allowed -contains $__c) { $__ok = $true }
+        if (-not $__ok) {
             switch ($__c) {
-                'where.exe'    { $__allowed = $true }
-                'where'        { $__allowed = $true }
-                'whoami'       { $__allowed = $true }
-                'hostname'     { $__allowed = $true }
-                'systeminfo'   { $__allowed = $true }
-                'driverquery'  { $__allowed = $true }
-                'tasklist'     { $__allowed = $true }
-                'netstat'      { $__allowed = $true }
-                'nslookup'     { $__allowed = $true }
-                'tracert'      { $__allowed = $true }
-                'ping'         { $__allowed = $true }
-                'arp'          { $__allowed = ($__first -eq '-a' -or $__first -eq '/a') }
-                'route'        { $__allowed = ($__first -eq 'print') }
-                'ipconfig'     { $__allowed = ($__first -eq '' -or $__first -eq '/all' -or $__first -eq '/displaydns') }
-                'winget'       { $__allowed = ((@('list','upgrade','show','search','--version','--info') -contains $__first) -and (-not ($__args -contains '--id'))) }
-                'sc.exe'       { $__allowed = (@('query','queryex','qc','qdescription') -contains $__first) }
-                'schtasks'     { $__allowed = ($__first -eq '/query') }
-                'schtasks.exe' { $__allowed = ($__first -eq '/query') }
-                'reg'          { $__allowed = ($__first -eq 'query') }
-                'reg.exe'      { $__allowed = ($__first -eq 'query') }
-                'powercfg'     { $__allowed = (@('/list','/getactivescheme','/a','/requests','/lastwake','/devicequery') -contains $__first) }
-                'powercfg.exe' { $__allowed = (@('/list','/getactivescheme','/a','/requests','/lastwake','/devicequery') -contains $__first) }
-                'netsh'        { $__allowed = (($__args -contains 'show') -and -not ($__args -contains 'set') -and -not ($__args -contains 'add') -and -not ($__args -contains 'delete')) }
-                'netsh.exe'    { $__allowed = (($__args -contains 'show') -and -not ($__args -contains 'set') -and -not ($__args -contains 'add') -and -not ($__args -contains 'delete')) }
-                'sfc'          { $__allowed = ($__first -eq '/verifyonly') }
-                'sfc.exe'      { $__allowed = ($__first -eq '/verifyonly') }
-                'dism'         { $__allowed = (($__first -eq '/checkhealth') -or ($__first -eq '/scanhealth') -or $__first.StartsWith('/get-')) }
-                'dism.exe'     { $__allowed = (($__first -eq '/checkhealth') -or ($__first -eq '/scanhealth') -or $__first.StartsWith('/get-')) }
-                'docker'       { $__allowed = (@('ps','info','version','images','stats') -contains $__first) }
-                'wsl'          { $__allowed = (@('-l','--list','--status','--version') -contains $__first) }
-                'node'         { $__allowed = (@('--version','-v') -contains $__first) }
-                'python'       { $__allowed = (@('--version','-v') -contains $__first) }
-                'git'          { $__allowed = (@('--version','-v','status') -contains $__first) }
-                'rustc'        { $__allowed = (@('--version','-v') -contains $__first) }
-                'cargo'        { $__allowed = (@('--version','-v') -contains $__first) }
+                'where.exe'    { $__ok = $true }
+                'whoami'       { $__ok = $true }
+                'hostname'     { $__ok = $true }
+                'systeminfo'   { $__ok = $true }
+                'driverquery'  { $__ok = $true }
+                'tasklist'     { $__ok = $true }
+                'netstat'      { $__ok = $true }
+                'arp'          { $__ok = ($__first -eq '-a' -or $__first -eq '/a') }
+                'route'        { $__ok = ($__first -eq 'print') }
+                'ipconfig'     { $__ok = ($__first -eq '' -or $__first -eq '/all' -or $__first -eq '/displaydns') }
+                'winget'       { $__ok = ((@('list','upgrade','show','search','--version','--info','') -contains $__first) -and (-not ($__args -contains '--id')) -and (-not ($__args -contains '--all'))) }
+                'sc.exe'       { $__ok = (@('query','queryex','qc','qdescription') -contains $__first) }
+                'schtasks'     { $__ok = ($__first -eq '/query') }
+                'schtasks.exe' { $__ok = ($__first -eq '/query') }
+                'powercfg'     { $__ok = (@('/list','/getactivescheme','/a','/requests','/lastwake','/devicequery') -contains $__first) }
+                'powercfg.exe' { $__ok = (@('/list','/getactivescheme','/a','/requests','/lastwake','/devicequery') -contains $__first) }
+                'netsh'        { $__ok = (($__args -contains 'show') -and -not ($__args -contains 'set') -and -not ($__args -contains 'add') -and -not ($__args -contains 'delete')) }
+                'netsh.exe'    { $__ok = (($__args -contains 'show') -and -not ($__args -contains 'set') -and -not ($__args -contains 'add') -and -not ($__args -contains 'delete')) }
+                'sfc'          { $__ok = ($__first -eq '/verifyonly') }
+                'sfc.exe'      { $__ok = ($__first -eq '/verifyonly') }
+                'dism'         { $__ok = (($__first -eq '/checkhealth') -or ($__first -eq '/scanhealth') -or $__first.StartsWith('/get-')) }
+                'dism.exe'     { $__ok = (($__first -eq '/checkhealth') -or ($__first -eq '/scanhealth') -or $__first.StartsWith('/get-')) }
+                'docker'       { $__ok = (@('ps','info','version','images','stats') -contains $__first) }
+                'wsl'          { $__ok = (@('-l','--list','--status','--version') -contains $__first) }
+                'node'         { $__ok = (@('--version','-v') -contains $__first) }
+                'python'       { $__ok = (@('--version','-v') -contains $__first) }
+                'git'          { $__ok = (@('--version','-v','status') -contains $__first) }
+                'rustc'        { $__ok = (@('--version','-v') -contains $__first) }
+                'cargo'        { $__ok = (@('--version','-v') -contains $__first) }
             }
         }
-        if (-not $__allowed) {
+        if (-not $__ok) {
             __Block "'$__cmd' is not allowed in read-only inspection. Use propose_action_plan with run_pwsh_command if system changes are needed."
         }
     }
@@ -924,13 +1763,17 @@ mod tests {
         let s2 = r#"Get-NetTCPConnection -State Listen,Established | Select-Object -First 25 LocalPort,RemoteAddress,RemotePort,OwningProcess | ConvertTo-Json -Compress"#;
         let s3 = r#"Get-AuthenticodeSignature 'C:\Windows\System32\notepad.exe' | Select-Object Status,SignerCertificate"#;
         let s4 = r#"winget upgrade --include-unknown"#;
-        let s5 = r#"Get-WinEvent -FilterHashtable @{LogName='Application';Level=1,2;StartTime=(Get-Date).AddHours(-48)} -MaxEvents 15 | Select-Object TimeCreated,Id,ProviderName"#;
+        let s5 = r#"Get-WinEvent -FilterHashtable @{LogName='Application';Level=1,2} -MaxEvents 15 | Select-Object TimeCreated,Id,ProviderName"#;
+        let s6 = r#"Get-Service | Where-Object { $_.Status -eq 'Running' } | Select-Object -First 20 Name,Status"#;
+        let s7 = r#"Get-Process | Sort-Object CPU -Descending | Select-Object -First 10 Name,Id,CPU"#;
 
-        assert!(validate_readonly_pwsh_static(s1).is_ok());
-        assert!(validate_readonly_pwsh_static(s2).is_ok());
-        assert!(validate_readonly_pwsh_static(s3).is_ok());
-        assert!(validate_readonly_pwsh_static(s4).is_ok());
-        assert!(validate_readonly_pwsh_static(s5).is_ok());
+        assert!(validate_readonly_pwsh_static(s1).is_ok(), "s1");
+        assert!(validate_readonly_pwsh_static(s2).is_ok(), "s2");
+        assert!(validate_readonly_pwsh_static(s3).is_ok(), "s3");
+        assert!(validate_readonly_pwsh_static(s4).is_ok(), "s4");
+        assert!(validate_readonly_pwsh_static(s5).is_ok(), "s5");
+        assert!(validate_readonly_pwsh_static(s6).is_ok(), "s6");
+        assert!(validate_readonly_pwsh_static(s7).is_ok(), "s7");
     }
 
     #[test]
@@ -953,6 +1796,45 @@ mod tests {
             assert!(
                 validate_readonly_pwsh_static(script).is_err(),
                 "Expected blocked: {script}"
+            );
+        }
+    }
+
+    #[test]
+    fn readonly_allowlist_blocks_known_bypass_and_exfil_attacks() {
+        let attacks = [
+            r#"[System.IO.File]::Delete('C:\Windows\Temp\x')"#,
+            r#"[IO.File]::('Delete')('C:\temp\x')"#,
+            r#"Get-ChildItem C:\temp | ForEach-Object { $_.Delete() }"#,
+            r#"Get-ChildItem C:\temp | ForEach-Object { $_.'Delete'() }"#,
+            r#"Get-ChildItem C:\temp | % { $_.Delete() }"#,
+            "winget upgrade --all",
+            "winget upgrade --all --silent",
+            "winget upgrade --id Git.Git",
+            "cargo install ripgrep",
+            "Get-Content C:\\Windows\\win.ini",
+            "gc C:\\Windows\\win.ini",
+            "Select-String -Path C:\\logs\\app.log -Pattern error",
+            "Get-Clipboard",
+            "reg query HKLM\\SOFTWARE",
+            "nslookup example.com",
+            "ping 1.1.1.1",
+            "tracert 1.1.1.1",
+            "Test-NetConnection example.com -Port 443",
+            r#"Get-ChildItem \\attacker\share"#,
+            r#"Get-Item \\127.0.0.1\c$\Windows\win.ini"#,
+            r#"Get-ChildItem ..\..\Windows\System32"#,
+            r#"Get-Item C:\Windows\Temp\..\System32\config\SAM"#,
+            "powershell -EncodedCommand AAAA",
+            "Get-Process; Stop-Process -Name notepad",
+            r#"[Convert]::FromBase64String('AAAA')"#,
+            r#"$x = 'Get-Process'; & $x"#,
+        ];
+        assert!(attacks.len() >= 20);
+        for script in attacks {
+            assert!(
+                validate_readonly_pwsh_static(script).is_err(),
+                "Expected allowlist block: {script}"
             );
         }
     }

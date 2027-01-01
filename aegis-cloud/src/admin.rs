@@ -1,7 +1,6 @@
 //! Strict `/v1/admin/*` REST API for the AegisPC Admin Console.
 //! Every mutation writes one `admin_audit_logs` row.
 
-use crate::auth::authenticate_request;
 use crate::attestation::MIN_REQUIRED_CLIENT_VERSION;
 use crate::controls::{json_error, runtime_controls};
 use crate::db::{effective_daily_limit, quota_block_is_active};
@@ -32,7 +31,7 @@ impl FromRequestParts<AppState> for AdminActor {
 }
 
 pub fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<AdminActor, Response> {
-    let claims = authenticate_request(headers, &state.config.jwt_secret)?;
+    let claims = crate::auth::authenticate_session(state, headers)?;
     let user = match state.db.get_user_by_id(&claims.sub) {
         Ok(Some(u)) => u,
         Ok(None) => {
@@ -436,7 +435,7 @@ pub async fn quota_block(
     } else if body.permanent.unwrap_or(false) {
         Some("permanent".to_string())
     } else {
-        let hours = body.duration_hours.unwrap_or(24).max(1);
+        let hours = body.duration_hours.unwrap_or(24).clamp(1, 24 * 366);
         Some((Utc::now() + Duration::hours(hours as i64)).to_rfc3339())
     };
     match state.db.set_user_quota_block(
@@ -778,7 +777,7 @@ pub async fn create_ip_rule(
     let expires_at = body
         .duration_hours
         .filter(|&h| h > 0)
-        .map(|h| (Utc::now() + Duration::hours(h as i64)).to_rfc3339());
+        .map(|h| (Utc::now() + Duration::hours(h.min(24 * 366) as i64)).to_rfc3339());
     match state.db.upsert_ip_rule(
         &ip,
         &rule_type,
@@ -845,21 +844,23 @@ pub async fn delete_ip_rule(
 }
 
 fn urlencoding_decode(raw: &str) -> String {
-    let mut out = String::new();
     let bytes = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&raw[i + 1..i + 3], 16) {
-                out.push(v as char);
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hi, lo) {
+                out.push((hi * 16 + lo) as u8);
                 i += 3;
                 continue;
             }
         }
-        out.push(bytes[i] as char);
+        out.push(bytes[i]);
         i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// `GET /v1/admin/telemetry/devices`
@@ -1085,6 +1086,29 @@ pub async fn audit_logs(
     }
 }
 
+/// Custom headers often carry secondary credentials, so only their names are returned.
+fn masked_custom_headers(raw: Option<&str>) -> Value {
+    let Some(Value::Object(map)) = raw.and_then(|s| serde_json::from_str::<Value>(s).ok()) else {
+        return Value::Null;
+    };
+    Value::Object(
+        map.into_iter()
+            .map(|(k, _)| (k, Value::String("********".to_string())))
+            .collect(),
+    )
+}
+
+fn checked_provider_url(state: &AppState, raw: &str, adapter: &str) -> Result<String, Response> {
+    let normalized = if adapter == "openai_compatible" {
+        crate::providers::normalize_openai_base_url(raw)
+    } else {
+        raw.trim().trim_end_matches('/').to_string()
+    };
+    crate::ssrf::validate_provider_url(&normalized, state.config.allow_private_provider_urls)
+        .map(|_| normalized)
+        .map_err(|e| json_error(StatusCode::BAD_REQUEST, "INVALID_PROVIDER_URL", &e))
+}
+
 fn provider_public_json(state: &AppState, provider: &crate::db::AiProviderRecord) -> Value {
     let (model_count, enabled_model_count) = state
         .db
@@ -1096,7 +1120,7 @@ fn provider_public_json(state: &AppState, provider: &crate::db::AiProviderRecord
         "adapterType": provider.adapter_type,
         "baseUrl": provider.base_url,
         "apiKeyHint": provider.api_key_hint,
-        "customHeaders": provider.custom_headers_json.as_ref().and_then(|s| serde_json::from_str::<Value>(s).ok()),
+        "customHeaders": masked_custom_headers(provider.custom_headers_json.as_deref()),
         "enabled": provider.enabled,
         "priority": provider.priority,
         "weight": provider.weight,
@@ -1190,10 +1214,9 @@ pub async fn create_provider(
         }
     };
     let now = chrono::Utc::now().to_rfc3339();
-    let base_url = if adapter == "openai_compatible" {
-        crate::providers::normalize_openai_base_url(&body.base_url)
-    } else {
-        body.base_url.trim().trim_end_matches('/').to_string()
+    let base_url = match checked_provider_url(&state, &body.base_url, &adapter) {
+        Ok(u) => u,
+        Err(resp) => return resp,
     };
     let provider = crate::db::AiProviderRecord {
         id: uuid::Uuid::new_v4().to_string(),
@@ -1281,11 +1304,10 @@ pub async fn patch_provider(
         provider.adapter_type = adapter;
     }
     if let Some(url) = body.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        provider.base_url = if provider.adapter_type == "openai_compatible" {
-            crate::providers::normalize_openai_base_url(url)
-        } else {
-            url.trim_end_matches('/').to_string()
-        };
+        match checked_provider_url(&state, url, &provider.adapter_type) {
+            Ok(u) => provider.base_url = u,
+            Err(resp) => return resp,
+        }
     }
     if let Some(key) = body.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         match crate::crypto::encrypt_secret(&state.config.encryption_master_key, key) {
@@ -1897,9 +1919,6 @@ mod tests {
             email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
             otp_ttl_minutes: 10,
             otp_resend_cooldown_secs: 60,
-            xkiro_base_url: "https://api.xkiro.com/v1/chat/completions".to_string(),
-            xkiro_api_key: Some("test-key".to_string()),
-            xkiro_model: "qwen/qwen3.8-max:free".to_string(),
             free_daily_ai_limit: 45,
             anon_daily_ai_limit: 5,
             ai_ip_per_minute_limit: 12,
@@ -1908,6 +1927,7 @@ mod tests {
             admin_emails,
             encryption_master_key: crate::crypto::sha256_bytes(b"unit-test-secret-key-32bytes-min"),
             client_app_secret: "test-client-secret".to_string(),
+            allow_private_provider_urls: true,
         }
     }
 
@@ -1916,9 +1936,11 @@ mod tests {
             config: test_config(admin_emails),
             db: Db::open_in_memory().expect("db"),
             http: Client::new(),
+            provider_http: Client::new(),
             rate_limiter: IpRateLimiter::default(),
             started_at: Instant::now(),
             attestation: crate::attestation::AttestationStore::default(),
+            quota_reservations: crate::quota_guard::QuotaReservations::default(),
         }
     }
 
@@ -2197,7 +2219,7 @@ mod tests {
         assert_eq!(body["guestAiEnabled"], false);
         assert_eq!(body["aiGatewayEnabled"], true);
         assert_eq!(body["attestationMode"], "strict");
-        assert_eq!(body["minClientVersion"], "1.1.0");
+        assert_eq!(body["minClientVersion"], "1.2.0");
         for key in ["activeAiModel", "guestDailyLimit", "verifiedDailyLimit", "anonIpDailyLimit"] {
             assert!(!body[key].is_null(), "{key}");
         }

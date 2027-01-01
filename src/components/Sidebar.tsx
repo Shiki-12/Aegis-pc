@@ -85,6 +85,7 @@ interface SidebarProps {
   onExportProfile: () => void;
   onImportProfileFile: () => void;
   onSignOut: () => void;
+  tourHighlight?: "overview" | "details" | "chat" | "plan" | "account" | null;
 }
 
 export function Sidebar({
@@ -110,6 +111,7 @@ export function Sidebar({
   onExportProfile,
   onImportProfileFile,
   onSignOut,
+  tourHighlight = null,
 }: SidebarProps) {
   const { t } = useI18n();
   const credentialStorageSupported = supportsCredentialStorage(platform.capabilities, account);
@@ -126,6 +128,15 @@ export function Sidebar({
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  useEffect(() => {
+    if (tourHighlight === "chat" || tourHighlight === "plan") {
+      setOpenGroups((prev) => (prev.ai ? prev : { ...prev, ai: true }));
+    }
+    if (tourHighlight === "details") {
+      setOpenGroups((prev) => (prev.details ? prev : { ...prev, details: true }));
+    }
+  }, [tourHighlight]);
 
   useEffect(() => {
     if (activeView === "maintenance" && !openGroups.maintenance) {
@@ -419,6 +430,7 @@ export function Sidebar({
         {/* Top-level Overview */}
         <button
           type="button"
+          data-tour="overview"
           title={isCompact ? t.nav.overview : undefined}
           onClick={() => onSelectView("health")}
           className={`group relative flex w-full items-center rounded-xl py-2 text-xs font-semibold transition ${
@@ -443,6 +455,7 @@ export function Sidebar({
           {isCompact ? (
             <button
               type="button"
+              data-tour={tourHighlight === "plan" ? "plan" : "chat"}
               title={t.nav.aiAgent}
               onClick={() => onSelectView("plan")}
               className={`relative flex w-full items-center justify-center rounded-xl py-2 transition ${
@@ -482,6 +495,7 @@ export function Sidebar({
                   <div className="ml-4.5 mt-1 space-y-0.5 border-l border-zinc-500/20 pl-2.5">
                     <button
                       type="button"
+                      data-tour="chat"
                       onClick={() => onSelectView("chat")}
                       className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition ${
                         activeView === "chat"
@@ -495,6 +509,7 @@ export function Sidebar({
 
                     <button
                       type="button"
+                      data-tour="plan"
                       onClick={() => onSelectView("plan")}
                       className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition ${
                         activeView === "plan"
@@ -567,6 +582,7 @@ export function Sidebar({
             <>
               <button
                 type="button"
+                data-tour="details"
                 title={t.nav.systemMonitor}
                 onClick={() => onSelectView("details")}
                 className={`flex w-full items-center justify-center rounded-xl py-2 transition ${
@@ -596,6 +612,7 @@ export function Sidebar({
               <div>
                 <button
                   type="button"
+                  data-tour="details"
                   onClick={() => toggleGroup("details")}
                   className={`flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                     activeView === "details"
@@ -763,6 +780,7 @@ export function Sidebar({
       <div className="mt-2 shrink-0 space-y-1 border-t border-zinc-500/12 pt-2.5">
         <button
           type="button"
+          data-tour="account"
           title={isCompact ? t.nav.account : undefined}
           onClick={() => onSelectView("account")}
           className={`flex w-full items-center rounded-xl py-2 text-xs font-semibold transition ${

@@ -1,12 +1,12 @@
 [package]
 name = "aegis-cloud"
-version = "1.1.0"
+version = "1.2.0"
 description = "Lightweight Managed AI Gateway, Google OAuth2 Broker & Cloud Sync backend for AegisPC"
 edition = "2021"
 
 [dependencies]
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "query"] }
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal", "net", "time"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "query", "tokio"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -25,6 +25,10 @@ hex = "0.4"
 aes-gcm = "0.10"
 hmac = "0.12"
 base64 = "0.22"
+url = "2"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 [profile.release]
 opt-level = "s"

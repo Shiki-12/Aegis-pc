@@ -15,6 +15,7 @@ import { formatMessage } from "../i18n/format";
 import { aegisBridge } from "../services/aegisBridge";
 import type { ActiveView, AgentState, GlassTheme } from "../types/agent";
 import { AegisLogo } from "./AegisLogo";
+import { TourHelpButton } from "./OnboardingTour";
 import { AgentStatePill } from "./ui/StateBadge";
 
 interface TitleBarProps {
@@ -32,6 +33,7 @@ interface TitleBarProps {
   onTogglePill: () => void;
   onToggleTheme: () => void;
   onToggleTraceDrawer: () => void;
+  onReplayTour: () => void;
 }
 
 export function TitleBar({
@@ -49,6 +51,7 @@ export function TitleBar({
   onTogglePill,
   onToggleTheme,
   onToggleTraceDrawer,
+  onReplayTour,
 }: TitleBarProps) {
   const { t } = useI18n();
   const showActiveState = agentState !== "MONITORING" && agentState !== "COMPLETED";
@@ -121,6 +124,7 @@ export function TitleBar({
       />
 
       <div className="relative z-20 flex shrink-0 items-center gap-1.5">
+        <TourHelpButton onClick={onReplayTour} />
         <button
           type="button"
           onClick={onTogglePill}

@@ -63,6 +63,59 @@ pub fn current_exe_string() -> String {
         .unwrap_or_default()
 }
 
+fn normalize_windows_path(path: &str) -> String {
+    let trimmed = path.replace('/', "\\");
+    let without_verbatim = trimmed
+        .strip_prefix(r"\\?\")
+        .unwrap_or(trimmed.as_str())
+        .trim()
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    without_verbatim
+}
+
+fn program_files_roots() -> Vec<String> {
+    let mut roots = Vec::new();
+    for key in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
+        if let Ok(val) = std::env::var(key) {
+            let normalized = normalize_windows_path(&val);
+            if !normalized.is_empty() && !roots.iter().any(|r| r == &normalized) {
+                roots.push(normalized);
+            }
+        }
+    }
+    if roots.is_empty() {
+        roots.push(r"c:\program files".to_string());
+        roots.push(r"c:\program files (x86)".to_string());
+    }
+    roots
+}
+
+/// Admin auto-start is only safe when the running executable lives under Program Files.
+/// Canonicalization also rejects junctions that redirect a Program Files path to a user-writable folder.
+pub fn exe_path_allows_admin_autostart(exe_path: &str) -> bool {
+    if exe_path.trim().is_empty() || exe_path.contains("..") {
+        return false;
+    }
+
+    let resolved = std::fs::canonicalize(exe_path)
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| exe_path.to_string());
+    let exe_norm = normalize_windows_path(&resolved);
+    if exe_norm.contains("..") {
+        return false;
+    }
+
+    program_files_roots().into_iter().any(|root| {
+        let root_resolved = std::fs::canonicalize(&root)
+            .ok()
+            .map(|p| normalize_windows_path(&p.to_string_lossy()))
+            .unwrap_or(root);
+        exe_norm == root_resolved || exe_norm.starts_with(&(root_resolved.clone() + "\\"))
+    })
+}
+
 pub fn parse_task_details(stdout: &str, current_exe: &str) -> (bool, bool, bool) {
     let mut found_command: Option<String> = None;
     let mut run_highest = false;
@@ -499,6 +552,11 @@ pub fn apply_autostart(
 
     // Layer 2: Register Task Scheduler HighestAvailable for silent Admin auto-start (no UAC prompt)
     if run_as_admin {
+        if !exe_path_allows_admin_autostart(&exe_path) {
+            return Err(
+                "Administrator Auto-Start requires AegisPC to be installed under Program Files. Reinstall with the machine-wide installer.".to_string(),
+            );
+        }
         if !is_current_process_elevated() {
             return Err(
                 "Administrator Auto-Start requires elevated privileges. Click 'Elevate & Enable Admin Auto-Start'.".to_string(),
@@ -557,7 +615,7 @@ pub async fn set_autostart(
 mod tests {
     use super::{
         build_launch_command, build_startup_run_command, build_task_command,
-        is_startup_approved_enabled, parse_task_details,
+        exe_path_allows_admin_autostart, is_startup_approved_enabled, parse_task_details,
     };
 
     #[test]
@@ -598,5 +656,22 @@ Run Level:                            Highest
 
         let (exists_none, _, _) = parse_task_details("ERROR: cannot find", "C:\\Apps\\AegisPC.exe");
         assert!(!exists_none);
+    }
+
+    #[test]
+    fn admin_autostart_requires_program_files_location() {
+        assert!(!exe_path_allows_admin_autostart(
+            r"C:\Users\Alice\AppData\Local\AegisPC\aegis-pc.exe"
+        ));
+        assert!(!exe_path_allows_admin_autostart(r"C:\Apps\AegisPC.exe"));
+        assert!(!exe_path_allows_admin_autostart(
+            r"C:\Program Files\..\Users\Alice\aegis-pc.exe"
+        ));
+        assert!(!exe_path_allows_admin_autostart(""));
+
+        let program_files = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
+        let allowed = format!(r"{program_files}\AegisPC\aegis-pc.exe");
+        // Path may not exist on disk; the prefix check still applies after failed canonicalize.
+        assert!(exe_path_allows_admin_autostart(&allowed));
     }
 }

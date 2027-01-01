@@ -37,7 +37,7 @@ export const agentBridge = {
     if (!isTauri()) {
       return {
         mode: "managed",
-        baseUrl: "https://api.xkiro.com/v1/chat/completions",
+        baseUrl: "https://api.openai.com/v1/chat/completions",
         model: "aegis-auto",
         hasApiKey: true,
         apiKeyMasked: "Aegis Auto",

@@ -26,6 +26,28 @@
 
 !macro NSIS_HOOK_POSTINSTALL
   ; Preserve all user preferences, TOS consent, Fleet settings, and local aegis.db database.
+  ; perMachine installs must live under Program Files so the elevated Auto-Start task
+  ; never launches a user-writable executable. Drop leftover tasks that point elsewhere.
+  StrCpy $R4 0
+  StrLen $R0 "$PROGRAMFILES64"
+  ${If} $R0 > 0
+    StrCpy $R1 "$INSTDIR" $R0
+    ${If} $R1 == "$PROGRAMFILES64"
+      StrCpy $R4 1
+    ${EndIf}
+  ${EndIf}
+  StrLen $R0 "$PROGRAMFILES"
+  ${If} $R0 > 0
+    StrCpy $R1 "$INSTDIR" $R0
+    ${If} $R1 == "$PROGRAMFILES"
+      StrCpy $R4 1
+    ${EndIf}
+  ${EndIf}
+  ${If} $R4 != 1
+    nsExec::ExecToStack 'schtasks /Delete /F /TN "AegisPC_AutoStart"'
+    Pop $R1
+    Pop $R2
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

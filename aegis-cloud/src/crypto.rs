@@ -125,20 +125,40 @@ pub fn verify_hmac_signature(key: &[u8], message: &str, signature_hex: &str) -> 
     mac.verify_slice(&expected).is_ok()
 }
 
+/// v1.2.0 contract: the claimed app version is part of the signed message, so it cannot be altered
+/// in transit or replayed with a different `X-Aegis-App-Version` header.
 pub fn canonical_signing_payload(
     method: &str,
     path: &str,
     timestamp: &str,
     nonce: &str,
     body_sha256_hex: &str,
+    app_version: &str,
 ) -> String {
     format!(
-        "{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}",
         method.to_ascii_uppercase(),
         path,
         timestamp,
         nonce,
-        body_sha256_hex
+        body_sha256_hex,
+        app_version.trim()
+    )
+}
+
+/// Registration proof: shows the caller holds `CLIENT_APP_SECRET` before the server stores a device.
+pub fn registration_proof_payload(
+    challenge_id: &str,
+    device_id: &str,
+    pow_nonce: &str,
+    app_version: &str,
+) -> String {
+    format!(
+        "REGISTER\n{}\n{}\n{}\n{}",
+        challenge_id.trim(),
+        device_id.trim(),
+        pow_nonce.trim(),
+        app_version.trim()
     )
 }
 

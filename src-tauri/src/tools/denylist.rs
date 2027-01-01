@@ -212,8 +212,8 @@ pub fn sanitize_user_path(input: &str) -> String {
             && bytes[i].is_ascii_alphabetic()
             && bytes[i + 1] == b':'
             && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
-            && input[i + 3..].len() >= 6
-            && input[i + 3..i + 8].eq_ignore_ascii_case("users")
+            && i + 8 < len
+            && bytes[i + 3..i + 8].eq_ignore_ascii_case(b"users")
             && (bytes[i + 8] == b'\\' || bytes[i + 8] == b'/')
         {
             let prefix_end = i + 9;
@@ -334,5 +334,21 @@ mod tests {
             "open /var/home/<USER>/Notes, line 2"
         );
         assert_eq!(sanitize_user_path("/home/<USER>/file"), "/home/<USER>/file");
+    }
+
+    #[test]
+    fn sanitizes_user_paths_without_slicing_inside_multibyte_chars() {
+        // Drive-like prefixes followed by multi-byte text must never panic on UTF-8 boundaries.
+        let tricky = "C:\\Us日本語ファイル\\notes.txt and C:\\Users\\太郎\\AppData\\Local\\Temp\\a.log";
+        let sanitized = sanitize_user_path(tricky);
+        assert!(sanitized.contains(r"C:\Users\<USER>\AppData\Local\Temp\a.log"));
+        assert!(!sanitized.contains("太郎"));
+        assert!(sanitized.contains("日本語ファイル"));
+
+        let emoji_boundary = "A:\\xy😀zzzz and d:/users/名前/file.exe";
+        let sanitized_emoji = sanitize_user_path(emoji_boundary);
+        assert!(sanitized_emoji.contains("😀"));
+        assert!(sanitized_emoji.contains("d:/users/<USER>/file.exe"));
+        assert!(!sanitized_emoji.contains("名前"));
     }
 }
