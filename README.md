@@ -16,6 +16,9 @@
     <a href="https://github.com/Shiki-12/Aegis-pc/releases/latest">
       <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20(x64)-0f172a?style=flat-square&logo=windows" alt="Windows 10 / 11 x64" />
     </a>
+    <a href="./docs/linux-user-runbook.md">
+      <img src="https://img.shields.io/badge/platform-Linux%20x86__64%20(preview)-0f172a?style=flat-square&logo=linux" alt="Linux x86_64 preview" />
+    </a>
     <a href="https://v2.tauri.app/">
       <img src="https://img.shields.io/badge/built%20with-Tauri%20v2%20%2B%20Rust-1e293b?style=flat-square&logo=rust" alt="Built with Tauri v2 and Rust" />
     </a>
@@ -94,6 +97,18 @@ Download the latest release from **[GitHub Releases `v1.2.0`](https://github.com
 
 > **Windows SmartScreen Note:** Because AegisPC is independently published, Windows SmartScreen may show *"Windows protected your PC"* on first launch. Verify the installer hash against **`SHA256SUMS.txt`** on the release page, then click **More info → Run anyway**.
 
+### Linux (preview, `linux-support`)
+
+Linux packages are produced from the `linux-support` branch. The desktop GUI never runs as root. Privileged actions use the optional polkit-gated helper. See **[`docs/linux-user-runbook.md`](./docs/linux-user-runbook.md)** for RPM/DEB/AppImage install steps, Windows differences, supported desktops, and troubleshooting.
+
+| Package | Best For | Notes |
+| :--- | :--- | :--- |
+| **`AegisPC-1.2.0-1.x86_64.rpm`** | Fedora | Installs the helper, polkit policy, and desktop files. Verified on Fedora 45 KDE Wayland. |
+| **`AegisPC_1.2.0_amd64.deb`** | Ubuntu / Debian | Same payload layout as the RPM. CI installs the package on Ubuntu; full desktop smoke tests are still pending. |
+| **`AegisPC_1.2.0_amd64.AppImage`** | Portable use | `chmod +x` and run. Install the helper separately if you need polkit-backed actions. Planned signed auto-update channel. |
+
+Linux system requirements: x86_64 systemd desktop, WebKitGTK 4.1, GTK 3, and Ayatana AppIndicator. Account sign-in needs a Secret Service keyring. Do not launch AegisPC with `sudo`.
+
 ---
 
 ## Tech Stack & Project Structure
@@ -136,6 +151,8 @@ aegis-pc/
 - Node.js LTS & npm
 - Rust (`stable-x86_64-pc-windows-msvc`) + Visual Studio C++ Build Tools
 - Microsoft Edge WebView2 Runtime
+
+Linux development also needs the WebKitGTK 4.1 stack listed in `docs/linux-support-plan.md` and `packaging/linux/README.md`. Use `src-tauri/tauri.linux.conf.json` for Linux bundles.
 
 ### Quick Start
 ```powershell

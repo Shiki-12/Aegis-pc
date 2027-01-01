@@ -279,3 +279,23 @@ Mengacu pada ketentuan aplikasi desktop GDG on Campus IPB:
 | **Minggu 2** | 22 – 28 Des 2026 | Integrasi Xkiro API Tool Calling (`qwen/qwen3.8-max:free`) & State Machine, implementasi **Tier-2 Mutating Tools** + *Protected Denylist*, *HITL Approval Token Gate*, *Auto-Snapshot & Rollback Engine*, serta UI utama (*Dashboard, HITL Console, Live Trace*). |
 | **Minggu 3** | 29 Des 2026 – 4 Jan 2027 | Implementasi **Simulation Mode**, *end-to-end testing* di laptop Windows spek menengah, *build & packaging* `.exe` ke GitHub Releases, produksi **Video Demo**, **Poster**, **Proposal Teknis (PDF)**, dan **Surat Orisinalitas**. |
 | **Buffer & Submit** | 5 – 6 Jan 2027 | *Final smoke test* pada mesin bersih, pemeriksaan format proposal (Times New Roman 12/14, margin 4-3-3-3, maks 10 halaman isi), dan unggah seluruh berkas ke Dashboard Peserta sebelum 6 Jan 2027 pukul 23.59 WIB. |
+
+---
+
+## 11. Lampiran: Dukungan Linux setelah baseline kompetisi
+
+Bagian 3.2 tetap mengunci ruang lingkup lomba pada aplikasi desktop Windows. Setelah
+baseline v1.0, branch `linux-support` menambahkan dukungan Linux native tanpa mengubah
+kontrak Windows di `main`.
+
+Ketentuan produk Linux:
+
+* GUI WebKitGTK selalu berjalan sebagai pengguna desktop dan tidak pernah dijalankan ulang sebagai root.
+* Aksi istimewa memakai helper D-Bus `com.aegispc.Helper1` dengan empat metode bertipe, masing-masing dilindungi polkit.
+* Pemantauan hanya-baca, autostart XDG, pembersihan cache pengguna, dan kunci sesi tetap berfungsi tanpa helper.
+* Kredensial memakai Secret Service dan gagal tertutup jika keyring tidak tersedia.
+* Paket Linux yang direncanakan: RPM, DEB, dan AppImage. AppImage adalah saluran auto-update bertanda tangan setelah secret rilis tersedia.
+* Target awal: Fedora KDE Wayland terverifikasi; Ubuntu/Debian masih menunggu smoke test desktop penuh.
+
+Detail operator ada di `docs/linux-user-runbook.md`. Detail implementasi ada di
+`docs/linux-support-plan.md` dan `docs/architecture.md`.

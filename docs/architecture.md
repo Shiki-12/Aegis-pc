@@ -36,3 +36,40 @@ stateDiagram-v2
     VERIFYING --> ROLLED_BACK: Critical Failure Auto-Rollback
     ROLLED_BACK --> MONITORING: Snapshot Restored
 ```
+
+## 3. Linux Platform Boundary
+
+Windows remains the reference implementation. Linux uses the same React frontend, Tauri
+IPC contracts, HITL approval tokens, SQLite audit/rollback store, and agent state
+machine. OS-specific work lives behind `src-tauri/src/platform/` and `cfg(target_os)`
+modules.
+
+```mermaid
+flowchart LR
+    UI["Frontend capability-driven UI"] <-->|"Tauri IPC"| Core["Rust Core"]
+    Core --> Proc["/proc /sys XDG parsers"]
+    Core --> Keyring["Secret Service AES-256-GCM"]
+    Core --> HelperClient["Typed helper client"]
+    HelperClient -->|"system D-Bus"| Helper["com.aegispc.Helper1"]
+    Helper --> Polkit["polkit auth_admin_keep"]
+    Helper --> Bins["Fixed absolute binaries"]
+```
+
+Linux rules:
+
+- The WebKitGTK GUI always runs as the desktop user. It never relaunches as root.
+- Privileged work uses only four typed D-Bus methods: `ReadDmiMemory`,
+  `SetPowerProfile`, `ControlService`, and `FlushDns`. There is no generic command RPC.
+- The helper re-checks caller UID, rejects UID 0, checks polkit, re-validates
+  arguments, and executes fixed absolute binaries with a cleared environment and a
+  20 second timeout.
+- Blocking `zbus` calls run through `platform::dbus_blocking` on a plain OS thread so
+  they never nest inside Tokio runtimes.
+- Credentials fail closed when Secret Service is unavailable.
+- Missing helper, polkit policy, tray/AppIndicator, or optional sensors degrade
+  capabilities instead of aborting read-only monitoring.
+- User-level diagnostic binaries resolve from fixed `/usr/bin` and `/bin` paths when
+  those files exist.
+
+See `docs/linux-support-plan.md` and `docs/linux-user-runbook.md` for the full Linux
+roadmap and operator runbook.

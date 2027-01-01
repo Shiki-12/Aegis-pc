@@ -119,6 +119,35 @@ Once installed, AegisPC automatically switches `elevationMethod` from `polkit-he
 to `polkit-helper` and enables `systemServices`, `powerProfileMutations`, helper-backed DMI
 memory reads, and DNS cache flushing. Never run the AegisPC GUI as `root`.
 
+## Signed Linux updater artifacts
+
+Local unsigned bundles keep working with:
+
+```bash
+npm run tauri build -- --config src-tauri/tauri.linux.conf.json --config '{"bundle":{"createUpdaterArtifacts":false}}'
+```
+
+A signed Linux GitHub Release needs these Actions secrets:
+
+- `TAURI_SIGNING_PRIVATE_KEY`
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (may be empty only if the key has no password)
+- `AEGIS_CLIENT_APP_SECRET` (production client attestation secret; never the CI placeholder)
+
+The signed workflow writes `latest.json` with a `linux-x86_64` AppImage entry. Do not invent
+or commit signing keys. Until those secrets exist, ship unsigned local packages and keep
+in-app Linux updates disabled.
+
+## Troubleshooting
+
+- **WebKitGTK / blank window:** install WebKitGTK 4.1 and GTK 3; run from a graphical session.
+- **Missing tray:** install Ayatana AppIndicator; GNOME also needs an AppIndicator extension. The app continues if tray initialization fails.
+- **Wayland shortcuts:** global hotkeys currently require X11; Wayland uses in-app shortcuts.
+- **polkit failures:** confirm the helper binary, policy file, and a session polkit agent. Root callers are rejected.
+- **Keyring / sign-in disabled:** start GNOME Keyring, KWallet, or another `org.freedesktop.secrets` provider.
+- **AppImage privileged actions:** run `sudo ./packaging/linux/install-helper.sh`.
+
+Full user steps: [`docs/linux-user-runbook.md`](../../docs/linux-user-runbook.md).
+
 ## What Works Without the Helper
 
 - All Monitor and read-only Maintenance diagnostics (except root-only DMI stick details)
