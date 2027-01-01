@@ -279,3 +279,27 @@ Mengacu pada ketentuan aplikasi desktop GDG on Campus IPB:
 | **Minggu 2** | 22 – 28 Des 2026 | Integrasi Xkiro API Tool Calling (`qwen/qwen3.8-max:free`) & State Machine, implementasi **Tier-2 Mutating Tools** + *Protected Denylist*, *HITL Approval Token Gate*, *Auto-Snapshot & Rollback Engine*, serta UI utama (*Dashboard, HITL Console, Live Trace*). |
 | **Minggu 3** | 29 Des 2026 – 4 Jan 2027 | Implementasi **Simulation Mode**, *end-to-end testing* di laptop Windows spek menengah, *build & packaging* `.exe` ke GitHub Releases, produksi **Video Demo**, **Poster**, **Proposal Teknis (PDF)**, dan **Surat Orisinalitas**. |
 | **Buffer & Submit** | 5 – 6 Jan 2027 | *Final smoke test* pada mesin bersih, pemeriksaan format proposal (Times New Roman 12/14, margin 4-3-3-3, maks 10 halaman isi), dan unggah seluruh berkas ke Dashboard Peserta sebelum 6 Jan 2027 pukul 23.59 WIB. |
+
+---
+
+## Implementation Status & Post-PRD Enhancements (v1.2.1)
+
+Bagian ini tidak mengubah baseline PRD v1.0 di atas. Baseline itu tetap menjadi spesifikasi awal yang dikunci. Status implementasi saat ini adalah **AegisPC v1.2.1**.
+
+Seluruh ruang lingkup inti PRD sudah tercapai di kode:
+
+- Daemon telemetri, pemicu anomali, dan Simulation Mode dengan tiga skenario juri.
+- Siklus 6 tahap dan 10-state machine, termasuk gerbang `AWAITING_HUMAN_APPROVAL`.
+- Tool calling nyata, Action Plan, Before vs After, snapshot, dan rollback.
+- Live Execution Trace, denylist proses Windows, dan SQLite lokal di `%APPDATA%\AegisPC\aegis.db`.
+
+Perluasan setelah baseline, tanpa mengubah aturan HITL:
+
+- **Cloud Gateway:** managed AI bernama Aegis Auto, kuota tamu 5/hari dan akun masuk 45/hari, serta BYOK lokal yang tidak mengirim header attestation Aegis.
+- **Zero-Trust Attestation:** challenge PoW, registrasi perangkat, HMAC per request, dan gerbang versi minimum `1.2.0`.
+- **Multimodal chat:** gambar, tempel `Ctrl+V`, keyframe video lokal, dan ekstraksi dokumen lokal.
+- **Guided Tour:** lima langkah, bisa dilewati dan diputar ulang.
+- **Admin Console:** pengelolaan provider, routing, kuota, perangkat klien, dan audit log melalui API `/v1/admin/*`.
+- **v1.2.1:** status chat, trace, retry, dan approval tetap hidup saat pengguna berpindah tab.
+
+Rujukan implementasi: [architecture.md](./architecture.md), [security.md](./security.md), [database-schema.md](./database-schema.md), [api-reference.md](./api-reference.md), dan [submission-notes.md](./submission-notes.md).

@@ -30,8 +30,9 @@
   <p>
     <a href="https://github.com/Shiki-12/Aegis-pc/releases/latest"><strong>Download v1.2.1</strong></a> ·
     <a href="https://aegispc.web.id"><strong>Official Website</strong></a> ·
-    <a href="#security--privacy-guarantees"><strong>Security Architecture</strong></a> ·
-    <a href="https://github.com/Shiki-12/Aegis-pc/releases"><strong>Changelog</strong></a> ·
+    <a href="./docs/architecture.md"><strong>Architecture</strong></a> ·
+    <a href="./docs/security.md"><strong>Security</strong></a> ·
+    <a href="./CHANGELOG.md"><strong>Changelog</strong></a> ·
     <a href="https://aegispc.web.id/support"><strong>Support &amp; FAQ</strong></a>
   </p>
 
@@ -51,6 +52,7 @@ Most Windows utilities fall into two extremes: intimidating raw consoles (*Event
 - **Not just Task Manager.** Groups multi-process apps with native `.exe` icons, translates ports and crash codes into plain English, and lets you safely inspect process origins and digital signatures.
 - **Zero login wall.** Every local monitoring, diagnostic, maintenance, Fleet LAN, and Remote Monitor feature works offline without creating an account.
 - **Guided Feature Tour.** First launch walks through Overview, System Monitor, Aegis AI, approval and rollback, and optional sign-in. Replay it anytime from the title-bar help button.
+- **Background chat runs.** An in-flight AI reply keeps its thinking state and Live Execution Trace if you switch tabs, and the finished answer is reloaded from local SQLite when you return.
 - **Tiny idle footprint (`< 25 MB` RAM in tray).** Closing the window destroys the WebView2 surface completely while the native Rust daemon stays quietly resident in the System Tray.
 
 ---
@@ -99,6 +101,18 @@ Download the latest release from **[GitHub Releases `v1.2.1`](https://github.com
 
 ---
 
+## Documentation
+
+| Document | Contents |
+| :--- | :--- |
+| [docs/architecture.md](./docs/architecture.md) | Ecosystem, desktop core, HITL loop, and AI gateway |
+| [docs/database-schema.md](./docs/database-schema.md) | Desktop and cloud SQLite schemas |
+| [docs/security.md](./docs/security.md) | Attestation, version gate, and hardening |
+| [docs/api-reference.md](./docs/api-reference.md) | Aegis Cloud REST contract |
+| [docs/PRD.md](./docs/PRD.md) | Original product baseline and v1.2.1 status |
+| [docs/submission-notes.md](./docs/submission-notes.md) | Judge smoke test and originality notes |
+| [CHANGELOG.md](./CHANGELOG.md) | Release history |
+
 ## Tech Stack & Project Structure
 
 | Layer | Technology |
@@ -116,9 +130,11 @@ aegis-pc/
 ├── scripts/
 │   ├── build-release-manifest.mjs    # Generates signed Tauri updater latest.json
 │   ├── generate-nsis-art.mjs         # Generates 24-bit BMP Dark Aurora installer artwork
+│   ├── verify-agent-run.mjs          # Checks chat-run state across tab switches
 │   └── verify-i18n.mjs               # Strict EN/ID parity & zero-leak verifier
 ├── src/                              # React 19 + TypeScript + Tailwind v4 frontend
 │   ├── components/                   # Dashboard, System Monitor, Chat, Fleet, Account, Settings, Feature Tour
+│   ├── context/                      # Root AgentRunProvider for in-flight chat sessions
 │   ├── i18n/                         # Type-safe American English (default) & Indonesian
 │   ├── pill/                         # Multi-window Floating Pill Dynamic HUD
 │   ├── services/                     # IPC bridges (aegisBridge.ts, agentBridge.ts)
@@ -151,6 +167,22 @@ npm install
 npm run tauri dev
 ```
 
+### Configuration
+
+Copy [`.env.example`](./.env.example) to `.env` only for local debug overrides such as simulation mode, log level, cloud URL, and optional Google desktop credentials. Release builds ignore `.env`.
+
+Compile-time `CLIENT_APP_SECRET` belongs in gitignored `.env.build.local`, not in committed files. Cloud secrets belong in the server environment described by [`aegis-cloud/.env.example`](./aegis-cloud/.env.example). Provider API keys are added later in the private admin console and are not placed in `.env`.
+
+### Judge Smoke Test
+
+1. Install the v1.2.1 NSIS setup from GitHub Releases. No personal AI key is required for guest managed chat.
+2. Skip or complete the five-step tour.
+3. In **Settings**, enable Simulation Mode and trigger one of the three judge scenarios.
+4. Review the Action Plan, approve or reject it, then open Rollback.
+5. Send a chat message, switch to Overview, and return to Chat. The thinking state or the finished reply should still be visible.
+
+Guests receive 5 managed AI requests per day. Google sign-in raises the default allowance to 45 per day. The longer checklist is in [docs/submission-notes.md](./docs/submission-notes.md).
+
 ### Verification Suite
 ```powershell
 node scripts/verify-i18n.mjs
@@ -159,6 +191,8 @@ npm run build
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path aegis-cloud/Cargo.toml
 ```
+
+Current tree: i18n checks 829 keys in each language with 0 leaks; desktop Rust tests 92; cloud Rust tests 42.
 
 ### Building Signed Releases (`NSIS` + `MSI`)
 ```powershell
@@ -172,10 +206,16 @@ Release builds do not load `.env`. Keep `CLIENT_APP_SECRET` in the gitignored `.
 
 ---
 
-## Links & License
+## Live Deployment & Release
 
+- **Desktop release:** [AegisPC v1.2.1](https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.2.1)
+- **Cloud API health:** [https://api.aegispc.web.id/health](https://api.aegispc.web.id/health)
 - **Official Website:** [https://aegispc.web.id](https://aegispc.web.id)
 - **Privacy Policy:** [https://aegispc.web.id/privacy](https://aegispc.web.id/privacy)
 - **Security:** [https://aegispc.web.id/security](https://aegispc.web.id/security)
 - **Support:** [https://aegispc.web.id/support](https://aegispc.web.id/support)
+
+## License & Team
+
 - **License:** Distributed under the terms in [`src-tauri/LICENSE-TOS.txt`](./src-tauri/LICENSE-TOS.txt).
+- **Team:** DPR, GDG on Campus IPB University.
