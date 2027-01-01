@@ -2,6 +2,7 @@
 //! Every mutation writes one `admin_audit_logs` row.
 
 use crate::auth::authenticate_request;
+use crate::attestation::MIN_REQUIRED_CLIENT_VERSION;
 use crate::controls::{json_error, runtime_controls};
 use crate::db::{effective_daily_limit, quota_block_is_active};
 use crate::AppState;
@@ -185,6 +186,7 @@ pub async fn overview(
                 "health": "healthy",
                 "activeModel": runtime.active_ai_model,
                 "guestAiEnabled": runtime.guest_ai_enabled,
+                "aiGatewayEnabled": runtime.ai_gateway_enabled,
             }
         })),
     )
@@ -912,27 +914,32 @@ pub async fn telemetry_devices(State(state): State<AppState>, _admin: AdminActor
         .into_response()
 }
 
-/// `GET /v1/admin/settings`
-pub async fn get_settings(State(state): State<AppState>, _admin: AdminActor) -> Response {
-    let runtime = runtime_controls(&state);
-    (
-        StatusCode::OK,
-        Json(json!({
-            "guestAiEnabled": runtime.guest_ai_enabled,
-            "activeAiModel": runtime.active_ai_model,
-            "guestDailyLimit": runtime.guest_daily_limit,
-            "verifiedDailyLimit": runtime.verified_daily_limit,
-            "anonIpDailyLimit": runtime.anon_ip_daily_limit,
-            "strictClientSigning": runtime.strict_client_signing,
-            "autoRoutingStrategy": runtime.auto_routing_strategy,
-        })),
-    )
-        .into_response()
+/// Full live settings state, always read back from SQLite.
+fn settings_json(state: &AppState) -> Value {
+    let runtime = runtime_controls(state);
+    json!({
+        "aiGatewayEnabled": runtime.ai_gateway_enabled,
+        "guestAiEnabled": runtime.guest_ai_enabled,
+        "activeAiModel": runtime.active_ai_model,
+        "guestDailyLimit": runtime.guest_daily_limit,
+        "verifiedDailyLimit": runtime.verified_daily_limit,
+        "anonIpDailyLimit": runtime.anon_ip_daily_limit,
+        "autoRoutingStrategy": runtime.auto_routing_strategy,
+        "attestationMode": "strict",
+        "minClientVersion": MIN_REQUIRED_CLIENT_VERSION,
+    })
 }
 
-#[derive(Debug, Deserialize)]
+/// `GET /v1/admin/settings`
+pub async fn get_settings(State(state): State<AppState>, _admin: AdminActor) -> Response {
+    (StatusCode::OK, Json(settings_json(&state))).into_response()
+}
+
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatchBody {
+    #[serde(default)]
+    pub ai_gateway_enabled: Option<bool>,
     #[serde(default)]
     pub guest_ai_enabled: Option<bool>,
     #[serde(default)]
@@ -944,135 +951,84 @@ pub struct SettingsPatchBody {
     #[serde(default)]
     pub anon_ip_daily_limit: Option<u32>,
     #[serde(default)]
-    pub strict_client_signing: Option<bool>,
-    #[serde(default)]
     pub auto_routing_strategy: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
 }
 
-/// `PATCH /v1/admin/settings`
+/// `PATCH /v1/admin/settings` — partial update; omitted fields keep their current value.
 pub async fn patch_settings(
     State(state): State<AppState>,
     admin: AdminActor,
     Json(body): Json<SettingsPatchBody>,
 ) -> Response {
+    let invalid = |error: &str| json_error(StatusCode::BAD_REQUEST, "INVALID_SETTING", error);
+    let mut changes: Vec<(&str, String)> = Vec::new();
+    let mut details = serde_json::Map::new();
+
+    if let Some(enabled) = body.ai_gateway_enabled {
+        changes.push(("ai_gateway_enabled", enabled.to_string()));
+        details.insert("aiGatewayEnabled".to_string(), json!(enabled));
+    }
     if let Some(enabled) = body.guest_ai_enabled {
-        if let Err(e) = state.db.upsert_setting(
-            "guest_ai_enabled",
-            if enabled { "true" } else { "false" },
-            &admin.email,
-        ) {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "ok": false, "error": e })),
-            )
-                .into_response();
-        }
+        changes.push(("guest_ai_enabled", enabled.to_string()));
+        details.insert("guestAiEnabled".to_string(), json!(enabled));
     }
-    if let Some(model) = body.active_ai_model.as_deref().map(str::trim).filter(|s| !s.is_empty())
-    {
-        if let Err(e) = state
-            .db
-            .upsert_setting("active_ai_model", model, &admin.email)
-        {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "ok": false, "error": e })),
-            )
-                .into_response();
+    if let Some(model) = body.active_ai_model.as_deref().map(str::trim) {
+        if model.is_empty() {
+            return invalid("activeAiModel cannot be empty.");
         }
+        changes.push(("active_ai_model", model.to_string()));
+        details.insert("activeAiModel".to_string(), json!(model));
     }
-    if let Some(limit) = body.guest_daily_limit.filter(|&n| n >= 0) {
-        if let Err(e) =
-            state
-                .db
-                .upsert_setting("guest_daily_limit", &limit.to_string(), &admin.email)
-        {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "ok": false, "error": e })),
-            )
-                .into_response();
-        }
-    }
-    if let Some(limit) = body.verified_daily_limit.filter(|&n| n >= 0) {
-        if let Err(e) = state.db.upsert_setting(
-            "verified_daily_limit",
-            &limit.to_string(),
-            &admin.email,
-        ) {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "ok": false, "error": e })),
-            )
-                .into_response();
-        }
-    }
-    if let Some(limit) = body.anon_ip_daily_limit {
-        if let Err(e) = state.db.upsert_setting(
+    for (key, field, value) in [
+        ("guest_daily_limit", "guestDailyLimit", body.guest_daily_limit),
+        ("verified_daily_limit", "verifiedDailyLimit", body.verified_daily_limit),
+        (
             "anon_ip_daily_limit",
-            &limit.to_string(),
-            &admin.email,
-        ) {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "ok": false, "error": e })),
-            )
-                .into_response();
+            "anonIpDailyLimit",
+            body.anon_ip_daily_limit.map(i64::from),
+        ),
+    ] {
+        if let Some(limit) = value {
+            if limit < 0 {
+                return invalid(&format!("{field} must be 0 or greater."));
+            }
+            changes.push((key, limit.to_string()));
+            details.insert(field.to_string(), json!(limit));
         }
     }
-    if let Some(strict) = body.strict_client_signing {
-        if let Err(e) = state.db.upsert_setting(
-            "strict_client_signing",
-            if strict { "true" } else { "false" },
-            &admin.email,
-        ) {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "ok": false, "error": e })),
-            )
-                .into_response();
+    if let Some(strategy) = body.auto_routing_strategy.as_deref() {
+        let strategy = strategy.trim().to_ascii_lowercase();
+        if strategy != "failover" && strategy != "weighted" {
+            return invalid("autoRoutingStrategy must be failover or weighted.");
         }
+        details.insert("autoRoutingStrategy".to_string(), json!(strategy));
+        changes.push(("auto_routing_strategy", strategy));
     }
-    if let Some(strategy) = body
-        .auto_routing_strategy
-        .as_deref()
-        .map(str::trim)
-        .map(|s| s.to_ascii_lowercase())
-        .filter(|s| s == "failover" || s == "weighted")
-    {
-        if let Err(e) = state
-            .db
-            .upsert_setting("auto_routing_strategy", &strategy, &admin.email)
-        {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "ok": false, "error": e })),
-            )
-                .into_response();
-        }
+    if changes.is_empty() {
+        // Also reached by the removed `strictClientSigning` toggle, which must not look successful.
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "NO_SETTINGS_CHANGED",
+            "No editable setting was provided. Client attestation is permanently strict.",
+        );
     }
 
-    audit(
-        &state,
-        &admin,
+    if let Err(e) = state.db.apply_settings_with_audit(
+        &changes,
+        &admin.email,
         "patch_settings",
-        "settings",
-        None,
         body.reason.as_deref(),
-        json!({
-            "guestAiEnabled": body.guest_ai_enabled,
-            "activeAiModel": body.active_ai_model,
-            "guestDailyLimit": body.guest_daily_limit,
-            "verifiedDailyLimit": body.verified_daily_limit,
-            "anonIpDailyLimit": body.anon_ip_daily_limit,
-            "strictClientSigning": body.strict_client_signing,
-            "autoRoutingStrategy": body.auto_routing_strategy,
-        }),
-    );
-
-    get_settings(State(state), admin).await
+        &Value::Object(details).to_string(),
+    ) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(settings_json(&state))).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -1694,22 +1650,12 @@ pub async fn put_routing(
             "strategy must be failover or weighted.",
         );
     }
-    let _ = state
-        .db
-        .upsert_setting("auto_routing_strategy", &strategy, &admin.email);
+    let mut settings = vec![("auto_routing_strategy", strategy.clone())];
     if let Some(threshold) = body.circuit_breaker_threshold.filter(|&n| n > 0) {
-        let _ = state.db.upsert_setting(
-            "circuit_breaker_threshold",
-            &threshold.to_string(),
-            &admin.email,
-        );
+        settings.push(("circuit_breaker_threshold", threshold.to_string()));
     }
     if let Some(secs) = body.circuit_breaker_cooldown_secs.filter(|&n| n > 0) {
-        let _ = state.db.upsert_setting(
-            "circuit_breaker_cooldown_secs",
-            &secs.to_string(),
-            &admin.email,
-        );
+        settings.push(("circuit_breaker_cooldown_secs", secs.to_string()));
     }
     let mapped: Vec<(String, String, i64, i64, bool)> = body
         .targets
@@ -1724,7 +1670,15 @@ pub async fn put_routing(
             )
         })
         .collect();
-    match state.db.replace_route_targets("aegis-auto", &mapped) {
+    let saved = state
+        .db
+        .replace_route_targets("aegis-auto", &mapped)
+        .and_then(|()| {
+            settings
+                .iter()
+                .try_for_each(|(key, value)| state.db.upsert_setting(key, value, &admin.email))
+        });
+    match saved {
         Ok(()) => {
             audit(
                 &state,
@@ -1757,12 +1711,12 @@ pub async fn list_client_devices(
     _admin: AdminActor,
     Query(query): Query<ClientDeviceQuery>,
 ) -> Response {
-    let runtime = runtime_controls(&state);
     match state.db.list_client_attestations(&query.search) {
         Ok(devices) => (
             StatusCode::OK,
             Json(json!({
-                "strictClientSigning": runtime.strict_client_signing,
+                "attestationMode": "strict",
+                "minClientVersion": MIN_REQUIRED_CLIENT_VERSION,
                 "devices": devices,
             })),
         )
@@ -1830,6 +1784,7 @@ mod tests {
         ReasonBody, SettingsPatchBody,
     };
     use crate::ai_gateway::get_ai_quota;
+    use crate::attestation::{error_code_for_test, signed_headers_for_test};
     use crate::auth::{hash_password_argon2, issue_jwt, login_email, LoginRequest};
     use crate::config::AppConfig;
     use crate::db::Db;
@@ -1900,6 +1855,14 @@ mod tests {
             .mark_user_verified_and_login(&user.id)
             .expect("verify")
             .expect("exists")
+    }
+
+    fn signed_quota_headers(state: &AppState, device_id: &str, jwt: Option<&str>) -> HeaderMap {
+        let mut headers = signed_headers_for_test(state, "GET", "/v1/ai/quota", &[], device_id);
+        if let Some(jwt) = jwt {
+            headers.extend(bearer(jwt));
+        }
+        headers
     }
 
     fn peer() -> SocketAddr {
@@ -1986,8 +1949,12 @@ mod tests {
             .db
             .set_user_quota_block(&user.id, Some("permanent"), Some("abuse"))
             .unwrap();
-        let quota_resp = get_ai_quota(State(state.clone()), ConnectInfo(peer()), bearer(&jwt)).await;
-        assert_eq!(quota_resp.status(), StatusCode::FORBIDDEN);
+        let headers = signed_quota_headers(&state, "device-blocked-1", Some(&jwt));
+        let quota_resp = get_ai_quota(State(state.clone()), ConnectInfo(peer()), headers).await;
+        assert_eq!(
+            error_code_for_test(quota_resp).await,
+            (403, "QUOTA_BLOCKED".to_string())
+        );
 
         let login_ok = login_email(
             State(state.clone()),
@@ -2045,7 +2012,7 @@ mod tests {
                 guest_daily_limit: Some(2),
                 verified_daily_limit: Some(9),
                 anon_ip_daily_limit: Some(4),
-                strict_client_signing: None,
+                ai_gateway_enabled: None,
                 auto_routing_strategy: None,
                 reason: Some("maintenance".to_string()),
             }),
@@ -2059,13 +2026,12 @@ mod tests {
         assert_eq!(runtime.guest_daily_limit, 2);
         assert_eq!(runtime.verified_daily_limit, 9);
 
-        let mut guest_headers = HeaderMap::new();
-        guest_headers.insert(
-            "x-aegis-device-id",
-            HeaderValue::from_static("device-guest-1"),
-        );
+        let guest_headers = signed_quota_headers(&state, "device-guest-1", None);
         let guest = get_ai_quota(State(state.clone()), ConnectInfo(peer()), guest_headers).await;
-        assert_eq!(guest.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            error_code_for_test(guest).await,
+            (503, "GUEST_AI_DISABLED".to_string())
+        );
 
         let actor = require_admin(&state, &bearer(&admin_jwt)).unwrap();
         let settings = get_settings(State(state.clone()), actor).await;
@@ -2090,13 +2056,12 @@ mod tests {
             )
             .unwrap();
 
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-aegis-device-id",
-            HeaderValue::from_static("device-guest-2"),
-        );
+        let headers = signed_quota_headers(&state, "device-guest-2", None);
         let resp = get_ai_quota(State(state.clone()), ConnectInfo(peer()), headers).await;
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            error_code_for_test(resp).await,
+            (403, "IP_BLOCKED".to_string())
+        );
 
         let login = login_email(
             State(state),
@@ -2113,6 +2078,70 @@ mod tests {
         )
         .await;
         assert_eq!(login.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn partial_admin_settings_patch_persists_to_sqlite_and_writes_audit_log() {
+        let state = test_state(vec!["admin@example.com".to_string()]);
+        let admin = verified_user(&state, "admin@example.com");
+        let jwt = issue_jwt(&admin.id, &admin.email, "free", &state.config.jwt_secret).unwrap();
+        // Goes through real JSON so the camelCase contract is covered too.
+        let patch = |body: serde_json::Value| {
+            let state = state.clone();
+            let actor = require_admin(&state, &bearer(&jwt)).unwrap();
+            async move {
+                let parsed: SettingsPatchBody = serde_json::from_value(body).unwrap();
+                let resp = patch_settings(State(state), actor, Json(parsed)).await;
+                let status = resp.status().as_u16();
+                let bytes = axum::body::to_bytes(resp.into_body(), 65_536).await.unwrap();
+                let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                (status, json)
+            }
+        };
+        let setting = |key: &str| state.db.get_setting(key).unwrap();
+        let audit_total = || state.db.list_audit_logs(Some("patch_settings"), 1, 50).unwrap().1;
+
+        let before = (setting("guest_daily_limit"), setting("active_ai_model"));
+        let (status, body) = patch(serde_json::json!({ "guestAiEnabled": false })).await;
+        assert_eq!(status, 200);
+        assert_eq!(setting("guest_ai_enabled").as_deref(), Some("false"));
+        assert_eq!((setting("guest_daily_limit"), setting("active_ai_model")), before);
+        // Full latest state comes back, not just the changed field.
+        assert_eq!(body["guestAiEnabled"], false);
+        assert_eq!(body["aiGatewayEnabled"], true);
+        assert_eq!(body["attestationMode"], "strict");
+        assert_eq!(body["minClientVersion"], "1.1.0");
+        for key in ["activeAiModel", "guestDailyLimit", "verifiedDailyLimit", "anonIpDailyLimit"] {
+            assert!(!body[key].is_null(), "{key}");
+        }
+        assert!(body.get("strictClientSigning").is_none());
+
+        let (status, body) = patch(serde_json::json!({
+            "aiGatewayEnabled": false, "reason": "incident"
+        }))
+        .await;
+        assert_eq!((status, &body["aiGatewayEnabled"]), (200, &serde_json::json!(false)));
+        assert_eq!(body["guestAiEnabled"], false, "earlier patch is kept");
+        assert_eq!(setting("ai_gateway_enabled").as_deref(), Some("false"));
+        assert!(!state.db.runtime_controls(&state.config).ai_gateway_enabled);
+
+        let (logs, total) = state.db.list_audit_logs(Some("patch_settings"), 1, 50).unwrap();
+        assert_eq!(total, 2);
+        assert!(logs.iter().all(|l| l.admin_email == "admin@example.com"));
+        assert!(logs.iter().any(|l| l.reason.as_deref() == Some("incident")
+            && l.details_json.as_deref() == Some(r#"{"aiGatewayEnabled":false}"#)));
+
+        // Invalid or removed fields fail loudly, change nothing and leave no audit row.
+        let (status, _) = patch(serde_json::json!({
+            "guestAiEnabled": true, "guestDailyLimit": -1
+        }))
+        .await;
+        assert_eq!(status, 400);
+        let (status, body) = patch(serde_json::json!({ "strictClientSigning": false })).await;
+        assert_eq!((status, &body["errorCode"]), (400, &serde_json::json!("NO_SETTINGS_CHANGED")));
+        assert_eq!(setting("guest_ai_enabled").as_deref(), Some("false"));
+        assert_eq!(setting("strict_client_signing"), None);
+        assert_eq!(audit_total(), 2);
     }
 
     #[tokio::test]

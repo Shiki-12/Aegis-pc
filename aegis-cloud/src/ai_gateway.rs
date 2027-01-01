@@ -1,16 +1,20 @@
 //! Managed OpenAI-Compatible AI Gateway (`POST /v1/ai/chat/completions`).
-//! - Keeps upstream API keys (`XKIRO_API_KEY`) strictly on the server.
-//! - Forces `model` to `XKIRO_MODEL` from server `.env` (prevents client model spoofing).
-//! - Enforces daily quotas for both authenticated users (`Bearer JWT`) and anonymous devices (`X-Aegis-Device-Id`).
+//! - Keeps upstream API keys strictly on the server, encrypted in `ai_providers`.
+//! - Ignores the client's `model`; routing uses only enabled targets, providers and models in SQLite.
+//!   There is no `.env` fallback: with zero active targets the gateway answers `AI_NO_ACTIVE_PROVIDER`.
+//! - Enforces the master/guest kill-switches, strict client attestation and daily quotas.
 
 use crate::attestation::enforce_client_attestation;
 use crate::auth::{extract_bearer_token, verify_jwt};
 use crate::controls::{
-    client_ip_string, guest_ai_disabled_response, ip_is_whitelisted, record_traffic,
-    reject_if_ip_blocked, reject_if_quota_blocked, reject_if_suspended, runtime_controls,
+    ai_gateway_disabled_response, client_ip_string, guest_ai_disabled_response, ip_is_whitelisted,
+    no_active_provider_response, record_traffic, reject_if_ip_blocked, reject_if_quota_blocked, reject_if_suspended, runtime_controls,
 };
 use crate::db::effective_daily_limit;
-use crate::providers::{dispatch_chat, is_failover_status, order_route_targets};
+use crate::db::AiRouteTarget;
+use crate::providers::{
+    dispatch_chat, is_failover_status, order_route_targets, provider_error_message,
+};
 use crate::rate_limit::{extract_client_ip, short_ip_hash};
 use crate::AppState;
 use axum::body::Bytes;
@@ -185,71 +189,6 @@ pub(crate) fn build_forwarded_payload(body: &mut Value, forced_model: &str) -> R
     Ok(Value::Object(forwarded))
 }
 
-fn is_retryable_upstream_status(code: u16) -> bool {
-    matches!(code, 409 | 502 | 503 | 504)
-}
-
-fn should_commit_quota(status: u16) -> bool {
-    (200..400).contains(&status)
-}
-
-fn retry_backoff_ms(attempt: u32) -> u64 {
-    if attempt == 0 {
-        1500
-    } else {
-        3000
-    }
-}
-
-async fn post_upstream_with_retry(
-    state: &AppState,
-    api_key: &str,
-    forwarded: &Value,
-) -> Result<reqwest::Response, reqwest::Error> {
-    let mut last_err: Option<reqwest::Error> = None;
-    for attempt in 0..=2u32 {
-        match state
-            .http
-            .post(&state.config.xkiro_base_url)
-            .bearer_auth(api_key)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .json(forwarded)
-            .send()
-            .await
-        {
-            Ok(upstream) => {
-                let status = upstream.status();
-                if is_retryable_upstream_status(status.as_u16()) && attempt < 2 {
-                    let _ = upstream.bytes().await;
-                    tokio::time::sleep(std::time::Duration::from_millis(retry_backoff_ms(attempt)))
-                        .await;
-                    continue;
-                }
-                return Ok(upstream);
-            }
-            Err(e) => {
-                let retry = attempt < 2 && (e.is_timeout() || e.is_connect());
-                last_err = Some(e);
-                if retry {
-                    tokio::time::sleep(std::time::Duration::from_millis(retry_backoff_ms(attempt)))
-                        .await;
-                    continue;
-                }
-                break;
-            }
-        }
-    }
-    Err(last_err.expect("upstream retry loop must return a response or error"))
-}
-
-fn gateway_unavailable() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({ "ok": false, "error": "Managed AI Gateway is not configured on this server." })),
-    )
-        .into_response()
-}
-
 fn friendly_all_targets_failed() -> Response {
     (
         StatusCode::BAD_GATEWAY,
@@ -269,6 +208,10 @@ pub async fn chat_completions(
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
+    // Master kill-switch first: before attestation, quota and routing, for every caller.
+    if !runtime_controls(&state).ai_gateway_enabled {
+        return ai_gateway_disabled_response();
+    }
     if let Err(resp) = enforce_client_attestation(
         &state,
         &Method::POST,
@@ -289,15 +232,6 @@ pub async fn chat_completions(
                 .into_response();
         }
     };
-
-    let pool_ready = state
-        .db
-        .list_active_route_targets("aegis-auto")
-        .map(|t| !t.is_empty())
-        .unwrap_or(false);
-    if !pool_ready && state.config.xkiro_api_key.is_none() {
-        return gateway_unavailable();
-    }
 
     let client_ip = extract_client_ip(peer, &headers);
     let ip_str = client_ip_string(peer, &headers);
@@ -334,6 +268,31 @@ pub async fn chat_completions(
             return resp;
         }
     };
+    // Checked before the rate limiter and quota so an empty pool never costs the caller anything.
+    let targets = match state.db.list_active_route_targets("aegis-auto") {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e })),
+            )
+                .into_response();
+        }
+    };
+    if targets.is_empty() {
+        record_traffic(
+            &state,
+            "ai_5xx",
+            caller.user_id.as_deref(),
+            caller.device_id.as_deref(),
+            Some(&ip_str),
+            Some(503),
+            None,
+            None,
+        );
+        return no_active_provider_response();
+    }
+
     let is_anon = caller.tier == "guest";
     let runtime = runtime_controls(&state);
     let skip_anon_daily = is_anon && ip_is_whitelisted(&state, client_ip);
@@ -356,7 +315,7 @@ pub async fn chat_completions(
             caller.device_id.as_deref(),
             Some(&ip_str),
             Some(429),
-            Some(&runtime.active_ai_model),
+            Some("aegis-auto"),
             None,
         );
         let error_code = if is_anon {
@@ -399,7 +358,7 @@ pub async fn chat_completions(
             caller.device_id.as_deref(),
             Some(&ip_str),
             Some(429),
-            Some(&runtime.active_ai_model),
+            Some("aegis-auto"),
             None,
         );
         let (error_code, message) = if is_anon {
@@ -448,7 +407,7 @@ pub async fn chat_completions(
     };
 
     let started = Instant::now();
-    let routed = route_chat_completions(&state, &forwarded).await;
+    let routed = route_chat_completions(&state, &forwarded, targets).await;
     let latency_ms = started.elapsed().as_millis() as i64;
 
     match routed {
@@ -507,7 +466,7 @@ pub async fn chat_completions(
                 caller.device_id.as_deref(),
                 Some(&ip_str),
                 Some(fail.status as i64),
-                Some(&runtime.active_ai_model),
+                Some("aegis-auto"),
                 Some(latency_ms),
             );
             friendly_all_targets_failed()
@@ -531,15 +490,9 @@ struct RouteFailure {
 async fn route_chat_completions(
     state: &AppState,
     forwarded: &Value,
+    targets: Vec<AiRouteTarget>,
 ) -> Result<RouteSuccess, RouteFailure> {
     let runtime = runtime_controls(state);
-    let targets = state
-        .db
-        .list_active_route_targets("aegis-auto")
-        .unwrap_or_default();
-    if targets.is_empty() {
-        return legacy_xkiro_dispatch(state, forwarded).await;
-    }
     let ordered = order_route_targets(&runtime.auto_routing_strategy, targets);
     let mut last_status = 502u16;
     for target in ordered {
@@ -557,14 +510,26 @@ async fn route_chat_completions(
                     model: target.remote_model_id,
                 });
             }
-            Ok((status, _)) => {
+            Ok((status, body)) => {
                 last_status = status;
                 if is_failover_status(status) {
                     let _ = state.db.record_provider_failure(
                         &target.provider_id,
-                        &format!("HTTP {status}"),
+                        &provider_error_message(state, &target.api_key_encrypted, status, &body),
                         runtime.circuit_breaker_threshold,
                         runtime.circuit_breaker_cooldown_secs,
+                    );
+                } else if matches!(status, 401..=404) {
+                    // Bad key, no credit or unknown model: show it to the admin. 400/422 are skipped
+                    // because those bodies can quote the user's own prompt.
+                    let _ = state.db.set_provider_last_error(
+                        &target.provider_id,
+                        Some(&provider_error_message(
+                            state,
+                            &target.api_key_encrypted,
+                            status,
+                            &body,
+                        )),
                     );
                 }
                 continue;
@@ -584,66 +549,15 @@ async fn route_chat_completions(
     Err(RouteFailure { status: last_status })
 }
 
-async fn legacy_xkiro_dispatch(
-    state: &AppState,
-    forwarded: &Value,
-) -> Result<RouteSuccess, RouteFailure> {
-    let Some(ref api_key) = state.config.xkiro_api_key else {
-        return Err(RouteFailure { status: 503 });
-    };
-    let runtime = runtime_controls(state);
-    let mut payload = forwarded.clone();
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert(
-            "model".to_string(),
-            Value::String(runtime.active_ai_model.clone()),
-        );
-    }
-    match post_upstream_with_retry(state, api_key, &payload).await {
-        Ok(upstream) => {
-            let status = upstream.status().as_u16();
-            let raw_text = upstream.text().await.unwrap_or_default();
-            let parsed: Value =
-                serde_json::from_str(&raw_text).unwrap_or_else(|_| json!({ "raw": raw_text }));
-            if should_commit_quota(status) {
-                Ok(RouteSuccess {
-                    status,
-                    body: parsed,
-                    provider_name: "Default Xkiro".to_string(),
-                    model: runtime.active_ai_model,
-                })
-            } else {
-                Err(RouteFailure { status })
-            }
-        }
-        Err(_) => Err(RouteFailure { status: 502 }),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{is_retryable_upstream_status, retry_backoff_ms, should_commit_quota};
-
-    #[test]
-    fn retries_conflict_and_temporary_gateway_failures_only() {
-        assert!(is_retryable_upstream_status(409));
-        assert!(is_retryable_upstream_status(502));
-        assert!(is_retryable_upstream_status(503));
-        assert!(is_retryable_upstream_status(504));
-        assert!(!is_retryable_upstream_status(429));
-        assert!(!is_retryable_upstream_status(401));
-        assert_eq!(retry_backoff_ms(0), 1500);
-        assert_eq!(retry_backoff_ms(1), 3000);
-    }
+    use crate::attestation::{error_code_for_test, signed_headers_for_test};
+    use axum::body::Bytes;
+    use axum::extract::{ConnectInfo, State};
+    use axum::http::HeaderValue;
 
     #[test]
     fn upstream_conflict_and_gateway_errors_do_not_consume_quota() {
-        assert!(!should_commit_quota(409));
-        assert!(!should_commit_quota(502));
-        assert!(!should_commit_quota(503));
-        assert!(!should_commit_quota(504));
-        assert!(should_commit_quota(200));
-
         let db = crate::db::Db::open_in_memory().expect("db");
         let subject = "anon:device-guest-quota-safe";
         let limit = 5;
@@ -697,6 +611,148 @@ mod tests {
             started_at: std::time::Instant::now(),
             attestation: crate::attestation::AttestationStore::default(),
         }
+    }
+
+    async fn route(
+        state: &crate::AppState,
+        payload: &serde_json::Value,
+    ) -> Result<super::RouteSuccess, super::RouteFailure> {
+        let targets = state.db.list_active_route_targets("aegis-auto").unwrap();
+        super::route_chat_completions(state, payload, targets).await
+    }
+
+    const CHAT_BODY: &[u8] = br#"{"messages":[{"role":"user","content":"hi"}]}"#;
+
+    /// Sends one fully signed chat request; `bearer` is a JWT for signed-in callers.
+    async fn chat(
+        state: &crate::AppState,
+        device_id: &str,
+        bearer: Option<&str>,
+    ) -> (u16, String) {
+        let mut headers = signed_headers_for_test(
+            state,
+            "POST",
+            "/v1/ai/chat/completions",
+            CHAT_BODY,
+            device_id,
+        );
+        if let Some(token) = bearer {
+            headers.insert(
+                "authorization",
+                HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+            );
+        }
+        let resp = super::chat_completions(
+            State(state.clone()),
+            ConnectInfo("127.0.0.1:40000".parse().unwrap()),
+            headers,
+            Bytes::from_static(CHAT_BODY),
+        )
+        .await;
+        error_code_for_test(resp).await
+    }
+
+    fn jwt_for(state: &crate::AppState, email: &str) -> (String, String) {
+        let user = state.db.create_email_user("Tester", email, "hash").unwrap();
+        state.db.mark_user_verified_and_login(&user.id).unwrap();
+        let jwt =
+            crate::auth::issue_jwt(&user.id, email, "free", &state.config.jwt_secret).unwrap();
+        (user.id, jwt)
+    }
+
+    #[tokio::test]
+    async fn master_ai_gateway_killswitch_blocks_both_guest_and_verified_users() {
+        let mut state = test_state();
+        state.config.admin_emails = vec!["admin@example.com".to_string()];
+        let url = spawn_mock(200).await;
+        insert_provider_with_model(&state, "Live", &url, 1, 100);
+        let (user_id, user_jwt) = jwt_for(&state, "user@example.com");
+        let (_, admin_jwt) = jwt_for(&state, "admin@example.com");
+
+        assert_eq!(chat(&state, "device-kill-1", None).await.0, 200);
+        assert_eq!(chat(&state, "device-kill-1", Some(&user_jwt)).await.0, 200);
+
+        state
+            .db
+            .upsert_setting("ai_gateway_enabled", "false", "admin@example.com")
+            .unwrap();
+        let paused = (503, "AI_GATEWAY_DISABLED".to_string());
+        assert_eq!(chat(&state, "device-kill-1", None).await, paused);
+        assert_eq!(chat(&state, "device-kill-1", Some(&user_jwt)).await, paused);
+        assert_eq!(chat(&state, "device-kill-1", Some(&admin_jwt)).await, paused);
+        assert!(!crate::controls::ai_gateway_ready(&state));
+
+        // Only the two requests made while the gateway was on used any quota.
+        let used = |key: &str| state.db.compute_quota(key, 45).unwrap().used_today;
+        assert_eq!(used("anon:device-kill-1"), 1);
+        assert_eq!(used(&format!("user:{user_id}")), 1);
+
+        // Re-enabled with only the guest switch off: guests blocked, signed-in users served.
+        state
+            .db
+            .upsert_setting("ai_gateway_enabled", "true", "admin@example.com")
+            .unwrap();
+        state
+            .db
+            .upsert_setting("guest_ai_enabled", "false", "admin@example.com")
+            .unwrap();
+        assert_eq!(
+            chat(&state, "device-kill-1", None).await,
+            (503, "GUEST_AI_DISABLED".to_string())
+        );
+        assert_eq!(chat(&state, "device-kill-1", Some(&user_jwt)).await.0, 200);
+    }
+
+    #[tokio::test]
+    async fn zero_active_route_targets_returns_503_without_env_fallback() {
+        let url = spawn_mock(200).await;
+        let mut state = test_state();
+        // A working `.env` provider is configured, and must never be contacted.
+        state.config.xkiro_base_url = format!("{url}/chat/completions");
+        state.config.xkiro_api_key = Some("env-key".to_string());
+        let empty = (503, "AI_NO_ACTIVE_PROVIDER".to_string());
+        assert_eq!(chat(&state, "device-empty-1", None).await, empty);
+
+        // Disabling the target, the provider or the model each empties the pool.
+        let (provider_id, model_id) = insert_provider_with_model(&state, "Solo", &url, 1, 100);
+        let set_target = |enabled: bool| {
+            state
+                .db
+                .replace_route_targets(
+                    "aegis-auto",
+                    &[(provider_id.clone(), model_id.clone(), 1, 100, enabled)],
+                )
+                .unwrap()
+        };
+        assert_eq!(chat(&state, "device-empty-1", None).await.0, 200);
+        set_target(false);
+        assert_eq!(chat(&state, "device-empty-1", None).await, empty);
+        set_target(true);
+        let mut provider = state.db.get_ai_provider(&provider_id).unwrap().unwrap();
+        provider.enabled = false;
+        state.db.update_ai_provider(&provider).unwrap();
+        assert_eq!(chat(&state, "device-empty-1", None).await, empty);
+        provider.enabled = true;
+        state.db.update_ai_provider(&provider).unwrap();
+        assert_eq!(chat(&state, "device-empty-1", None).await.0, 200);
+        state.db.delete_ai_provider(&provider_id).unwrap();
+        assert_eq!(chat(&state, "device-empty-1", None).await, empty);
+
+        let quota = state.db.compute_quota("anon:device-empty-1", 5).unwrap();
+        assert_eq!(quota.used_today, 2, "only the two served requests count");
+
+        // The bootstrap seed runs once: a restart must not resurrect deleted providers.
+        let seed = |db: &crate::db::Db| {
+            db.seed_default_xkiro_provider(&state.config.encryption_master_key, &url, "env-key", "m")
+                .unwrap()
+        };
+        let fresh = crate::db::Db::open_in_memory().unwrap();
+        assert!(seed(&fresh));
+        for p in fresh.list_ai_providers().unwrap() {
+            fresh.delete_ai_provider(&p.id).unwrap();
+        }
+        assert!(!seed(&fresh));
+        assert_eq!(fresh.count_ai_providers().unwrap(), 0);
     }
 
     async fn spawn_mock(status: u16) -> String {
@@ -803,7 +859,7 @@ mod tests {
             "model": "aegis-auto",
             "messages": [{ "role": "user", "content": "hi" }]
         });
-        let result = super::route_chat_completions(&state, &payload)
+        let result = route(&state, &payload)
             .await
             .expect("failover should succeed");
         assert_eq!(result.provider_name, "Healthy");
@@ -852,7 +908,7 @@ mod tests {
         });
         let mut saw_success = false;
         for _ in 0..8 {
-            if let Ok(result) = super::route_chat_completions(&state, &payload).await {
+            if let Ok(result) = route(&state, &payload).await {
                 assert_eq!(result.provider_name, "Beta");
                 saw_success = true;
                 break;

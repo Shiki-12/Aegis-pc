@@ -150,10 +150,6 @@ impl AppConfig {
         }
     }
 
-    pub fn ai_gateway_ready(&self) -> bool {
-        self.xkiro_api_key.is_some()
-    }
-
     pub fn google_auth_ready(&self) -> bool {
         self.google_client_id.is_some() && self.google_client_secret.is_some()
     }

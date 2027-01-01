@@ -1,4 +1,5 @@
 //! Desktop client attestation: lightweight PoW handshake + HMAC-SHA256 signed requests.
+//! Always strict: every `/v1/ai/*` request must be signed by AegisPC `MIN_REQUIRED_CLIENT_VERSION`+.
 
 use crate::controls::json_error;
 use crate::crypto::{
@@ -22,7 +23,42 @@ use uuid::Uuid;
 const CHALLENGE_TTL_SECS: i64 = 120;
 const POW_DIFFICULTY: u32 = 16;
 const TIMESTAMP_SKEW_SECS: i64 = 90;
-const NONCE_TTL: StdDuration = StdDuration::from_secs(180);
+// Must outlive the full timestamp window (2 x TIMESTAMP_SKEW_SECS) so a nonce can never be replayed.
+const NONCE_TTL: StdDuration = StdDuration::from_secs(190);
+
+pub const MIN_REQUIRED_CLIENT_VERSION: &str = "1.1.0";
+
+/// Parses `major.minor.patch`, ignoring any `-pre` / `+build` suffix.
+fn parse_version(raw: &str) -> Option<(u64, u64, u64)> {
+    let core = raw.trim().split(['-', '+']).next()?;
+    let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
+    let version = (parts.next()??, parts.next()??, parts.next()??);
+    parts.next().is_none().then_some(version)
+}
+
+/// Missing or unparseable versions are treated as outdated.
+pub fn client_version_is_supported(version: Option<&str>) -> bool {
+    match (
+        version.and_then(parse_version),
+        parse_version(MIN_REQUIRED_CLIENT_VERSION),
+    ) {
+        (Some(current), Some(minimum)) => current >= minimum,
+        _ => false,
+    }
+}
+
+fn upgrade_required_response() -> Response {
+    (
+        StatusCode::UPGRADE_REQUIRED,
+        Json(json!({
+            "ok": false,
+            "errorCode": "UPGRADE_REQUIRED",
+            "minVersion": MIN_REQUIRED_CLIENT_VERSION,
+            "error": "AegisPC v1.1.0 or newer is required to use Aegis Cloud AI. Please update in Settings \u{2192} Check for Updates.",
+        })),
+    )
+        .into_response()
+}
 
 #[derive(Clone, Default)]
 pub struct AttestationStore {
@@ -95,8 +131,12 @@ impl AttestationStore {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterRequest {
+    // Defaulted so an outdated client always reaches the version gate instead of a 422.
+    #[serde(default)]
     pub challenge_id: String,
+    #[serde(default)]
     pub device_id: String,
+    #[serde(default)]
     pub pow_nonce: String,
     #[serde(default)]
     pub app_version: Option<String>,
@@ -146,6 +186,9 @@ pub async fn register_client(
     State(state): State<AppState>,
     Json(payload): Json<RegisterRequest>,
 ) -> Response {
+    if !client_version_is_supported(payload.app_version.as_deref()) {
+        return upgrade_required_response();
+    }
     let Some(device_id) = sanitize_device_id(&payload.device_id) else {
         return json_error(
             StatusCode::BAD_REQUEST,
@@ -222,6 +265,10 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim)
 }
 
+fn invalid_signature(error: &str) -> Response {
+    json_error(StatusCode::FORBIDDEN, "INVALID_CLIENT_SIGNATURE", error)
+}
+
 pub fn enforce_client_attestation(
     state: &AppState,
     method: &Method,
@@ -229,89 +276,48 @@ pub fn enforce_client_attestation(
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<(), Response> {
-    let runtime = state.db.runtime_controls(&state.config);
-    let signature = header_str(headers, "x-aegis-signature");
+    let Some(signature) = header_str(headers, "x-aegis-signature").filter(|s| !s.is_empty()) else {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "CLIENT_ATTESTATION_REQUIRED",
+            "Signed AegisPC client attestation is required.",
+        ));
+    };
+    if !client_version_is_supported(header_str(headers, "x-aegis-app-version")) {
+        return Err(upgrade_required_response());
+    }
     let device_id = header_str(headers, "x-aegis-device-id")
-        .and_then(sanitize_device_id);
-
-    if let Some(ref id) = device_id {
-        if let Ok(Some(rec)) = state.db.get_client_attestation(id) {
-            if rec.revoked {
-                return Err(json_error(
-                    StatusCode::FORBIDDEN,
-                    "CLIENT_REVOKED",
-                    rec.revoked_reason
-                        .as_deref()
-                        .unwrap_or("This device has been revoked."),
-                ));
-            }
-        }
-    }
-
-    if signature.is_none() {
-        if runtime.strict_client_signing {
-            return Err(json_error(
-                StatusCode::FORBIDDEN,
-                "CLIENT_ATTESTATION_REQUIRED",
-                "Signed AegisPC client attestation is required.",
-            ));
-        }
-        tracing::debug!("AI request without client signature accepted in soft mode.");
-        return Ok(());
-    }
-
-    let Some(device_id) = device_id else {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "INVALID_CLIENT_SIGNATURE",
-            "Signed requests must include X-Aegis-Device-Id.",
-        ));
-    };
-    let Some(timestamp) = header_str(headers, "x-aegis-timestamp") else {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "INVALID_CLIENT_SIGNATURE",
-            "Missing X-Aegis-Timestamp.",
-        ));
-    };
-    let Some(nonce) = header_str(headers, "x-aegis-nonce").filter(|s| !s.is_empty()) else {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "INVALID_CLIENT_SIGNATURE",
-            "Missing X-Aegis-Nonce.",
-        ));
-    };
-    let Ok(ts) = timestamp.parse::<i64>() else {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "INVALID_CLIENT_SIGNATURE",
-            "X-Aegis-Timestamp must be unix seconds.",
-        ));
-    };
-    let now = Utc::now().timestamp();
-    if (now - ts).abs() > TIMESTAMP_SKEW_SECS {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "INVALID_CLIENT_SIGNATURE",
+        .and_then(sanitize_device_id)
+        .ok_or_else(|| invalid_signature("Signed requests must include X-Aegis-Device-Id."))?;
+    let timestamp = header_str(headers, "x-aegis-timestamp")
+        .ok_or_else(|| invalid_signature("Missing X-Aegis-Timestamp."))?;
+    let nonce = header_str(headers, "x-aegis-nonce")
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .ok_or_else(|| invalid_signature("Missing or invalid X-Aegis-Nonce."))?;
+    let ts = timestamp
+        .parse::<i64>()
+        .map_err(|_| invalid_signature("X-Aegis-Timestamp must be unix seconds."))?;
+    if Utc::now().timestamp().abs_diff(ts) > TIMESTAMP_SKEW_SECS as u64 {
+        return Err(invalid_signature(
             "Request timestamp is outside the allowed window.",
-        ));
-    }
-    if !state.attestation.remember_nonce(nonce) {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "INVALID_CLIENT_SIGNATURE",
-            "Request nonce was already used.",
         ));
     }
 
     let rec = match state.db.get_client_attestation(&device_id) {
         Ok(Some(r)) => r,
-        _ => {
+        Ok(None) => {
             return Err(json_error(
                 StatusCode::FORBIDDEN,
                 "CLIENT_ATTESTATION_REQUIRED",
                 "Device is not registered.",
             ))
+        }
+        Err(e) => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e })),
+            )
+                .into_response())
         }
     };
     if rec.revoked {
@@ -324,13 +330,7 @@ pub fn enforce_client_attestation(
         ));
     }
     let device_secret = decrypt_secret(&state.config.encryption_master_key, &rec.secret_encrypted)
-        .map_err(|_| {
-            json_error(
-                StatusCode::FORBIDDEN,
-                "INVALID_CLIENT_SIGNATURE",
-                "Unable to verify device secret.",
-            )
-        })?;
+        .map_err(|_| invalid_signature("Unable to verify device secret."))?;
     let key = hmac_signing_key(&state.config.client_app_secret, &device_secret);
     let payload = canonical_signing_payload(
         method.as_str(),
@@ -339,15 +339,69 @@ pub fn enforce_client_attestation(
         nonce,
         &sha256_hex(body),
     );
-    if !verify_hmac_signature(&key, &payload, signature.unwrap_or("")) {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "INVALID_CLIENT_SIGNATURE",
-            "Client signature is invalid.",
-        ));
+    if !verify_hmac_signature(&key, &payload, signature) {
+        return Err(invalid_signature("Client signature is invalid."));
+    }
+    // Only authenticated requests may consume a nonce, so outsiders cannot burn or flood the store.
+    if !state
+        .attestation
+        .remember_nonce(&format!("{device_id}:{nonce}"))
+    {
+        return Err(invalid_signature("Request nonce was already used."));
+    }
+    // The version header is not covered by the HMAC, so the version recorded at registration counts too.
+    if !client_version_is_supported(rec.app_version.as_deref()) {
+        return Err(upgrade_required_response());
     }
     let _ = state.db.touch_client_attestation(&device_id);
     Ok(())
+}
+
+/// Registers `device_id` (as v1.1.0) when needed and returns fully signed headers for one request.
+#[cfg(test)]
+pub fn signed_headers_for_test(
+    state: &AppState,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    device_id: &str,
+) -> HeaderMap {
+    use axum::http::HeaderValue;
+    let secret = format!("test-device-secret-{device_id}");
+    if state.db.get_client_attestation(device_id).unwrap().is_none() {
+        let encrypted = encrypt_secret(&state.config.encryption_master_key, &secret).unwrap();
+        state
+            .db
+            .upsert_client_attestation(device_id, &encrypted, Some("1.1.0"), Some("Windows"))
+            .unwrap();
+    }
+    let timestamp = Utc::now().timestamp().to_string();
+    let nonce = Uuid::new_v4().to_string();
+    let key = hmac_signing_key(&state.config.client_app_secret, &secret);
+    let canonical = canonical_signing_payload(method, path, &timestamp, &nonce, &sha256_hex(body));
+    let signature = crate::crypto::sign_hmac_sha256(&key, &canonical);
+    let mut headers = HeaderMap::new();
+    for (name, value) in [
+        ("x-aegis-device-id", device_id),
+        ("x-aegis-timestamp", timestamp.as_str()),
+        ("x-aegis-nonce", nonce.as_str()),
+        ("x-aegis-signature", signature.as_str()),
+        ("x-aegis-app-version", "1.1.0"),
+    ] {
+        headers.insert(name, HeaderValue::from_str(value).unwrap());
+    }
+    headers
+}
+
+#[cfg(test)]
+pub async fn error_code_for_test(resp: Response) -> (u16, String) {
+    let status = resp.status().as_u16();
+    let bytes = axum::body::to_bytes(resp.into_body(), 65_536).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    (
+        status,
+        body["errorCode"].as_str().unwrap_or_default().to_string(),
+    )
 }
 
 #[cfg(test)]
@@ -460,6 +514,7 @@ mod tests {
             "x-aegis-signature",
             HeaderValue::from_str(&signature).unwrap(),
         );
+        headers.insert("x-aegis-app-version", HeaderValue::from_static("1.1.0"));
 
         enforce_client_attestation(
             &state,
@@ -481,31 +536,107 @@ mod tests {
         assert_eq!(replay.unwrap_err().status(), StatusCode::FORBIDDEN);
     }
 
-    #[tokio::test]
-    async fn strict_client_signing_rejects_unsigned_and_soft_mode_allows_legacy() {
-        let state = test_state();
-        let headers = HeaderMap::new();
-        enforce_client_attestation(
-            &state,
-            &Method::POST,
-            "/v1/ai/chat/completions",
-            &headers,
-            b"{}",
-        )
-        .expect("soft mode allows unsigned v1.0.1 clients");
+    const CHAT: &str = "/v1/ai/chat/completions";
 
+    async fn denied(state: &AppState, headers: &HeaderMap, body: &[u8]) -> (u16, String) {
+        let resp = enforce_client_attestation(state, &Method::POST, CHAT, headers, body)
+            .expect_err("request must be rejected");
+        error_code_for_test(resp).await
+    }
+
+    #[tokio::test]
+    async fn strict_attestation_always_blocks_unsigned_external_requests() {
+        let state = test_state();
+        let required = (403, "CLIENT_ATTESTATION_REQUIRED".to_string());
+        let invalid = (403, "INVALID_CLIENT_SIGNATURE".to_string());
+
+        // A leftover soft-mode row must have no effect whatsoever.
         state
             .db
-            .upsert_setting("strict_client_signing", "true", "test")
+            .upsert_setting("strict_client_signing", "false", "test")
             .unwrap();
-        let denied = enforce_client_attestation(
-            &state,
-            &Method::POST,
-            "/v1/ai/chat/completions",
-            &headers,
-            b"{}",
+
+        assert_eq!(denied(&state, &HeaderMap::new(), b"{}").await, required);
+
+        // curl with a made-up device id and version, still unsigned.
+        let mut curl = HeaderMap::new();
+        curl.insert("x-aegis-device-id", HeaderValue::from_static("device-curl-1"));
+        curl.insert("x-aegis-app-version", HeaderValue::from_static("1.1.0"));
+        assert_eq!(denied(&state, &curl, b"{}").await, required);
+
+        // Any single missing header rejects an otherwise valid request.
+        for missing in ["x-aegis-device-id", "x-aegis-timestamp", "x-aegis-nonce"] {
+            let mut headers = signed_headers_for_test(&state, "POST", CHAT, b"{}", "device-strict-1");
+            headers.remove(missing);
+            assert_eq!(denied(&state, &headers, b"{}").await, invalid, "{missing}");
+        }
+
+        // Forged signature, tampered body, stale timestamp.
+        let mut forged = signed_headers_for_test(&state, "POST", CHAT, b"{}", "device-strict-1");
+        forged.insert("x-aegis-signature", HeaderValue::from_static("deadbeef"));
+        assert_eq!(denied(&state, &forged, b"{}").await, invalid);
+        let headers = signed_headers_for_test(&state, "POST", CHAT, b"{}", "device-strict-1");
+        assert_eq!(denied(&state, &headers, b"{\"x\":1}").await, invalid);
+        let mut stale = signed_headers_for_test(&state, "POST", CHAT, b"{}", "device-strict-1");
+        stale.insert("x-aegis-timestamp", HeaderValue::from_static("1000"));
+        assert_eq!(denied(&state, &stale, b"{}").await, invalid);
+
+        // Revoked devices stay out even with a valid signature.
+        let headers = signed_headers_for_test(&state, "POST", CHAT, b"{}", "device-strict-1");
+        enforce_client_attestation(&state, &Method::POST, CHAT, &headers, b"{}").expect("valid");
+        state
+            .db
+            .set_client_revoked("device-strict-1", true, Some("abuse"))
+            .unwrap();
+        let headers = signed_headers_for_test(&state, "POST", CHAT, b"{}", "device-strict-1");
+        assert_eq!(
+            denied(&state, &headers, b"{}").await,
+            (403, "CLIENT_REVOKED".to_string())
         );
-        assert!(denied.is_err());
-        assert_eq!(denied.unwrap_err().status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn legacy_client_version_below_1_1_0_is_rejected_with_426() {
+        for ok in ["1.1.0", "1.1.1", "1.2.0", "1.10.0", "2.0.0", "1.1.0-beta.1"] {
+            assert!(client_version_is_supported(Some(ok)), "{ok}");
+        }
+        for old in ["1.0.1", "1.0.99", "0.9.9", "", "abc", "1.1", "1.1.0.0", "v1.1.0"] {
+            assert!(!client_version_is_supported(Some(old)), "{old}");
+        }
+        assert!(!client_version_is_supported(None));
+
+        let state = test_state();
+        let upgrade = (426, "UPGRADE_REQUIRED".to_string());
+
+        // Registration: version is checked before anything else, even with a minimal body.
+        for body in [json!({ "appVersion": "1.0.1" }), json!({ "deviceId": "device-legacy" })] {
+            let request: RegisterRequest = serde_json::from_value(body).unwrap();
+            let resp = register_client(State(state.clone()), Json(request)).await;
+            assert_eq!(resp.status(), StatusCode::UPGRADE_REQUIRED);
+            let bytes = axum::body::to_bytes(resp.into_body(), 16_384).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["errorCode"], "UPGRADE_REQUIRED");
+            assert_eq!(body["minVersion"], "1.1.0");
+        }
+
+        // Signed request with an old or missing version header.
+        let mut headers = signed_headers_for_test(&state, "POST", CHAT, b"{}", "device-legacy-1");
+        headers.insert("x-aegis-app-version", HeaderValue::from_static("1.0.1"));
+        assert_eq!(denied(&state, &headers, b"{}").await, upgrade);
+        headers.remove("x-aegis-app-version");
+        assert_eq!(denied(&state, &headers, b"{}").await, upgrade);
+
+        // Claiming 1.1.0 in the header does not help when the device registered as 1.0.1.
+        let encrypted = encrypt_secret(
+            &state.config.encryption_master_key,
+            "test-device-secret-device-legacy-2",
+        )
+        .unwrap();
+        state
+            .db
+            .upsert_client_attestation("device-legacy-2", &encrypted, Some("1.0.1"), None)
+            .unwrap();
+        let headers = signed_headers_for_test(&state, "POST", CHAT, b"{}", "device-legacy-2");
+        assert_eq!(denied(&state, &headers, b"{}").await, upgrade);
     }
 }

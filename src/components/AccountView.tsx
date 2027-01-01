@@ -891,7 +891,11 @@ export function AccountView({
               <h3 className="aegis-text-primary text-sm font-semibold">{t.account.aiCardTitle}</h3>
               <p className="aegis-text-muted text-[11px]">
                 {aiModeLabel} •{" "}
-                <span className="font-mono">{aiCfg?.model || "qwen/qwen3.8-max:free"}</span>
+                <span className="font-mono">
+                  {aiCfg?.source === "user_config"
+                    ? aiCfg.model
+                    : aiCfg?.model || "aegis-auto"}
+                </span>
               </p>
             </div>
           </div>
