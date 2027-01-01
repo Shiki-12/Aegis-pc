@@ -15,7 +15,10 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { usePerformanceQuality } from "../hooks/usePerformanceQuality";
+import { useUiVisible } from "../hooks/useUiVisible";
 import { useI18n } from "../i18n/I18nContext";
+import { detailPollMs } from "../utils/performancePrefs";
 import { aegisBridge } from "../services/aegisBridge";
 import type {
   AgentState,
@@ -80,6 +83,8 @@ export function HealthDashboard({
   onOpenDetails,
 }: HealthDashboardProps) {
   const { t } = useI18n();
+  const uiVisible = useUiVisible();
+  const quality = usePerformanceQuality();
   const [simModalOpen, setSimModalOpen] = useState(false);
 
   const quickActions: Array<{
@@ -130,7 +135,7 @@ export function HealthDashboard({
     let cancelled = false;
     let inFlight = false;
     const run = async () => {
-      if (cancelled || inFlight || document.visibilityState === "hidden") return;
+      if (cancelled || inFlight || !uiVisible || document.visibilityState === "hidden") return;
       inFlight = true;
       try {
         await loadHotspots();
@@ -139,14 +144,19 @@ export function HealthDashboard({
       }
     };
     void run();
+    if (!uiVisible) {
+      return () => {
+        cancelled = true;
+      };
+    }
     const timer = window.setInterval(() => {
       void run();
-    }, 4500);
+    }, detailPollMs("processes", quality.telemetrySpeed));
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [loadHotspots]);
+  }, [loadHotspots, quality.telemetrySpeed, uiVisible]);
 
   const handleFocusBoost = async () => {
     setTrimBusy(true);
@@ -324,7 +334,7 @@ export function HealthDashboard({
               {telemetry.isRealTelemetry ? t.dashboard.windowsLive : t.dashboard.simulationBadge}
             </span>
           </div>
-          <TelemetrySplineChart points={telemetry.history} />
+          <TelemetrySplineChart points={telemetry.history.slice(-quality.maxChartPoints)} />
         </section>
 
         {/* Level 2: System Hygiene Radial Rings (@container anti-clipping) */}

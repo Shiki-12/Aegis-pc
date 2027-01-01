@@ -45,6 +45,48 @@ fn default_auto_check_updates() -> bool {
     true
 }
 
+fn default_performance_preset() -> String {
+    "balanced".to_string()
+}
+
+fn default_glass_blur_mode() -> String {
+    "overlays_only".to_string()
+}
+
+fn default_animations_enabled() -> bool {
+    true
+}
+
+fn default_telemetry_speed() -> String {
+    "balanced".to_string()
+}
+
+fn default_extract_exe_icons() -> bool {
+    true
+}
+
+fn default_max_chart_points() -> u32 {
+    35
+}
+
+pub fn normalize_performance_preferences(prefs: &mut AppPreferences) {
+    match prefs.performance_preset.as_str() {
+        "ultra_light" | "balanced" | "full_visual" | "custom" => {}
+        _ => prefs.performance_preset = default_performance_preset(),
+    }
+    match prefs.glass_blur_mode.as_str() {
+        "off" | "overlays_only" | "full" => {}
+        _ => prefs.glass_blur_mode = default_glass_blur_mode(),
+    }
+    match prefs.telemetry_speed.as_str() {
+        "eco" | "balanced" | "realtime" => {}
+        _ => prefs.telemetry_speed = default_telemetry_speed(),
+    }
+    if !matches!(prefs.max_chart_points, 20 | 35 | 60) {
+        prefs.max_chart_points = default_max_chart_points();
+    }
+}
+
 fn default_fleet_watchlist() -> Vec<String> {
     vec![
         "valorant".to_string(),
@@ -93,6 +135,18 @@ pub struct AppPreferences {
     /// Set after the guided feature tour is finished or skipped. New installs start false.
     #[serde(default)]
     pub has_completed_tour: bool,
+    #[serde(default = "default_performance_preset")]
+    pub performance_preset: String,
+    #[serde(default = "default_glass_blur_mode")]
+    pub glass_blur_mode: String,
+    #[serde(default = "default_animations_enabled")]
+    pub animations_enabled: bool,
+    #[serde(default = "default_telemetry_speed")]
+    pub telemetry_speed: String,
+    #[serde(default = "default_extract_exe_icons")]
+    pub extract_exe_icons: bool,
+    #[serde(default = "default_max_chart_points")]
+    pub max_chart_points: u32,
 }
 
 impl Default for AppPreferences {
@@ -111,6 +165,12 @@ impl Default for AppPreferences {
             cloud_url: default_cloud_url(),
             auto_sync: default_auto_sync(),
             has_completed_tour: false,
+            performance_preset: default_performance_preset(),
+            glass_blur_mode: default_glass_blur_mode(),
+            animations_enabled: default_animations_enabled(),
+            telemetry_speed: default_telemetry_speed(),
+            extract_exe_icons: default_extract_exe_icons(),
+            max_chart_points: default_max_chart_points(),
         }
     }
 }
@@ -150,6 +210,7 @@ pub fn load_preferences_from_path(path: &std::path::Path) -> AppPreferences {
     } else {
         prefs.language = Lang::parse(&prefs.language).unwrap().code().to_string();
     }
+    normalize_performance_preferences(&mut prefs);
     prefs
 }
 
@@ -194,6 +255,7 @@ pub async fn save_app_preferences(
     let mut normalized = prefs;
     let parsed_lang = Lang::parse(&normalized.language).unwrap_or(Lang::En);
     normalized.language = parsed_lang.code().to_string();
+    normalize_performance_preferences(&mut normalized);
 
     let saved = tokio::task::spawn_blocking(move || save_preferences(&normalized))
         .await
@@ -258,6 +320,17 @@ mod tests {
         assert!(legacy.tos_accepted);
         assert_eq!(legacy.language, "en");
         assert_eq!(legacy.glass_theme, "dark");
+        assert_eq!(legacy.performance_preset, "balanced");
+        assert_eq!(legacy.glass_blur_mode, "overlays_only");
+        assert!(legacy.animations_enabled);
+        assert_eq!(legacy.telemetry_speed, "balanced");
+        assert!(legacy.extract_exe_icons);
+        assert_eq!(legacy.max_chart_points, 35);
+
+        let defaults = AppPreferences::default();
+        assert_eq!(defaults.performance_preset, "balanced");
+        assert_eq!(defaults.glass_blur_mode, "overlays_only");
+        assert_eq!(defaults.max_chart_points, 35);
 
         let custom = AppPreferences {
             tos_accepted: true,
@@ -273,6 +346,12 @@ mod tests {
             cloud_url: "https://api.example.com".to_string(),
             auto_sync: false,
             has_completed_tour: false,
+            performance_preset: "full_visual".to_string(),
+            glass_blur_mode: "full".to_string(),
+            animations_enabled: true,
+            telemetry_speed: "realtime".to_string(),
+            extract_exe_icons: true,
+            max_chart_points: 60,
         };
         save_preferences_to_path(&file, &custom).expect("should write preferences.json");
         let loaded = load_preferences_from_path(&file);

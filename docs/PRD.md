@@ -282,9 +282,9 @@ Mengacu pada ketentuan aplikasi desktop GDG on Campus IPB:
 
 ---
 
-## Implementation Status & Post-PRD Enhancements (v1.2.1)
+## Implementation Status & Post-PRD Enhancements (v1.2.2)
 
-Bagian ini tidak mengubah baseline PRD v1.0 di atas. Baseline itu tetap menjadi spesifikasi awal yang dikunci. Status implementasi saat ini adalah **AegisPC v1.2.1**.
+Bagian ini tidak mengubah baseline PRD v1.0 di atas. Baseline itu tetap menjadi spesifikasi awal yang dikunci. Status implementasi saat ini adalah **AegisPC v1.2.2**.
 
 Seluruh ruang lingkup inti PRD sudah tercapai di kode:
 
@@ -301,5 +301,6 @@ Perluasan setelah baseline, tanpa mengubah aturan HITL:
 - **Guided Tour:** lima langkah, bisa dilewati dan diputar ulang.
 - **Admin Console:** pengelolaan provider, routing, kuota, perangkat klien, dan audit log melalui API `/v1/admin/*`.
 - **v1.2.1:** status chat, trace, retry, dan approval tetap hidup saat pengguna berpindah tab.
+- **v1.2.2:** polling UI berhenti saat jendela tersembunyi, preset performa 3 tingkat tersedia di Settings, Disk I/O memakai satuan byte, dan runtime AegisPC dilindungi dari End/Restart.
 
 Rujukan implementasi: [architecture.md](./architecture.md), [security.md](./security.md), [database-schema.md](./database-schema.md), [api-reference.md](./api-reference.md), dan [submission-notes.md](./submission-notes.md).

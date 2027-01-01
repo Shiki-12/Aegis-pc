@@ -20,7 +20,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub const EVENT_TELEMETRY_UPDATE: &str = "aegis://telemetry-update";
 pub const EVENT_PROACTIVE_ALERT: &str = "aegis://proactive-alert";
-const HISTORY_CAPACITY: usize = 16;
+const HISTORY_CAPACITY: usize = 60;
 const ALERT_COOLDOWN_SECS: u64 = 15 * 60;
 const RAM_SUSTAINED_SECS: u64 = 30;
 const CRASH_POLL_INTERVAL_SECS: u64 = 30;
@@ -270,7 +270,12 @@ impl TelemetryState {
                 .unwrap_or_else(std::time::Instant::now);
 
             loop {
-                let window_visible = app.get_webview_window(MAIN_WINDOW_LABEL).is_some();
+                let window_visible = app
+                    .get_webview_window(MAIN_WINDOW_LABEL)
+                    .map(|window| {
+                        window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
+                    })
+                    .unwrap_or(false);
                 let active_secs = interval_atomic.load(Ordering::Relaxed).clamp(1, 10);
                 let sleep_secs = if window_visible { active_secs } else { 5 };
                 tokio::time::sleep(Duration::from_secs(sleep_secs)).await;

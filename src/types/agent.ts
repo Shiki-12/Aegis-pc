@@ -95,7 +95,17 @@ export interface AppPreferences {
   cloudUrl?: string;
   autoSync?: boolean;
   hasCompletedTour?: boolean;
+  performancePreset?: PerformancePreset;
+  glassBlurMode?: GlassBlurMode;
+  animationsEnabled?: boolean;
+  telemetrySpeed?: TelemetrySpeed;
+  extractExeIcons?: boolean;
+  maxChartPoints?: 20 | 35 | 60 | number;
 }
+
+export type PerformancePreset = "ultra_light" | "balanced" | "full_visual" | "custom";
+export type GlassBlurMode = "off" | "overlays_only" | "full";
+export type TelemetrySpeed = "eco" | "balanced" | "realtime";
 
 export interface CloudQuotaInfo {
   tier?: "guest" | "verified" | string;
@@ -365,6 +375,7 @@ export interface DetailedProcessInfo {
   activeConnections: number;
   exePath: string | null;
   isProtected: boolean;
+  isSelfRuntime?: boolean;
 }
 
 export interface ProcessesSnapshot {
@@ -389,6 +400,7 @@ export interface GroupedAppProcess {
   networkBps: number;
   activeConnections: number;
   isProtected: boolean;
+  isSelfRuntime?: boolean;
   severity: "HEAVY" | "MODERATE" | "LIGHT" | string;
   impactScore: number;
   plainImpactLabel: string;

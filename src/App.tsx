@@ -44,7 +44,13 @@ const SettingsView = lazy(() =>
 const AccountView = lazy(() =>
   import("./components/AccountView").then((m) => ({ default: m.AccountView })),
 );
+import { useUiVisible } from "./hooks/useUiVisible";
 import { aegisBridge } from "./services/aegisBridge";
+import {
+  mergePreferencesWithQuality,
+  qualityFromPreferences,
+  setPerformanceQuality,
+} from "./utils/performancePrefs";
 import { agentBridge } from "./services/agentBridge";
 import type {
   AccountStatus,
@@ -158,6 +164,7 @@ function App() {
 }
 
 function AppShell() {
+  const uiVisible = useUiVisible();
   const [snapshot, setSnapshot] = useState<AegisStoreSnapshot>(() => aegisBridge.getSnapshot());
   const [activeView, setActiveView] = useState<ActiveView>("health");
   const { setChatTabActive, sidebarIndicator } = useAgentRun();
@@ -405,6 +412,7 @@ function AppShell() {
       .then((prefs) => {
         if (cancelled) return;
         setAppPrefs(prefs);
+        setPerformanceQuality(qualityFromPreferences(prefs));
         setAutoCheckUpdates(prefs.autoCheckUpdates ?? true);
         if (prefs.tosAccepted) {
           window.localStorage.setItem(KEY_TOS_ACCEPTED, "true");
@@ -449,7 +457,10 @@ function AppShell() {
     };
 
   const persistTourCompleted = () => {
-    const next: AppPreferences = { ...prefsFallback(), hasCompletedTour: true };
+    const next: AppPreferences = mergePreferencesWithQuality(
+      { ...prefsFallback(), hasCompletedTour: true },
+      qualityFromPreferences(prefsFallback()),
+    );
     setAppPrefs(next);
     setTourOpen(false);
     void aegisBridge.saveAppPreferences(next).catch(() => {});
@@ -488,7 +499,10 @@ function AppShell() {
 
   const handleToggleAutoCheckUpdates = (enabled: boolean) => {
     setAutoCheckUpdates(enabled);
-    const next: AppPreferences = { ...prefsFallback(), autoCheckUpdates: enabled };
+    const next: AppPreferences = mergePreferencesWithQuality(
+      { ...prefsFallback(), autoCheckUpdates: enabled },
+      qualityFromPreferences(prefsFallback()),
+    );
     setAppPrefs(next);
     void aegisBridge.saveAppPreferences(next).catch(() => {});
   };
@@ -496,10 +510,11 @@ function AppShell() {
   // Lightweight status poll with in-flight guard ONLY while Remote Monitor is active or user is viewing Remote tab
   useEffect(() => {
     if (!remoteStatus.running && activeView !== "remote") return;
+    if (!uiVisible) return;
     let cancelled = false;
     let inFlight = false;
     const poll = () => {
-      if (cancelled || inFlight) return;
+      if (cancelled || inFlight || document.visibilityState === "hidden") return;
       inFlight = true;
       void aegisBridge
         .getRemoteMonitorStatus()
@@ -518,15 +533,16 @@ function AppShell() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activeView, remoteStatus.running]);
+  }, [activeView, remoteStatus.running, uiVisible]);
 
   // Zero-idle-overhead poll ONLY while Fleet role is active or user is viewing Fleet tab
   useEffect(() => {
     if (fleetStatus.role === "standalone" && activeView !== "fleet") return;
+    if (!uiVisible) return;
     let cancelled = false;
     let inFlight = false;
     const poll = () => {
-      if (cancelled || inFlight) return;
+      if (cancelled || inFlight || document.visibilityState === "hidden") return;
       inFlight = true;
       void aegisBridge
         .getFleetStatus()
@@ -543,7 +559,7 @@ function AppShell() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activeView, fleetStatus.role]);
+  }, [activeView, fleetStatus.role, uiVisible]);
 
   const loadDbRollbacks = () => {
     if (!snapshot.isTauriRuntime) return;
@@ -687,15 +703,20 @@ function AppShell() {
     window.localStorage.setItem(KEY_TOS_ACCEPTED, "true");
     setOnboardingOpen(false);
     try {
-      const saved = await aegisBridge.saveAppPreferences({
-        ...prefsFallback(),
-        tosAccepted: true,
-        tosVersion: "1.0",
-        defaultAdmin,
-        autoStartRequested: autoStart,
-        startMinimized: true,
-        hasCompletedTour: prefsFallback().hasCompletedTour ?? false,
-      });
+      const saved = await aegisBridge.saveAppPreferences(
+        mergePreferencesWithQuality(
+          {
+            ...prefsFallback(),
+            tosAccepted: true,
+            tosVersion: "1.0",
+            defaultAdmin,
+            autoStartRequested: autoStart,
+            startMinimized: true,
+            hasCompletedTour: prefsFallback().hasCompletedTour ?? false,
+          },
+          qualityFromPreferences(prefsFallback()),
+        ),
+      );
       setAppPrefs(saved);
       if (!saved.hasCompletedTour) {
         setTourOpen(true);
@@ -952,7 +973,10 @@ function AppShell() {
 
   const handleToggleAutoSync = (enabled: boolean) => {
     setAccount((prev) => ({ ...prev, autoSync: enabled }));
-    const next: AppPreferences = { ...prefsFallback(), autoSync: enabled };
+    const next: AppPreferences = mergePreferencesWithQuality(
+      { ...prefsFallback(), autoSync: enabled },
+      qualityFromPreferences(prefsFallback()),
+    );
     setAppPrefs(next);
     void aegisBridge.saveAppPreferences(next).catch(() => {});
   };
@@ -1218,6 +1242,11 @@ function AppShell() {
               onTriggerScenario={handleTriggerScenario}
               onToggleOffline={(offline) => aegisBridge.setOfflineMode(offline)}
               onReplayTour={handleReplayTour}
+              appPrefs={appPrefs}
+              onAppPrefsChange={(next) => {
+                setAppPrefs(next);
+                setPerformanceQuality(qualityFromPreferences(next));
+              }}
             />
           )}
           </Suspense>

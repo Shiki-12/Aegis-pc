@@ -12,7 +12,10 @@ import {
   Thermometer,
   X,
 } from "lucide-react";
+import { usePerformanceQuality } from "../hooks/usePerformanceQuality";
+import { useUiVisible } from "../hooks/useUiVisible";
 import { useI18n } from "../i18n/I18nContext";
+import { detailPollMs } from "../utils/performancePrefs";
 import { aegisBridge } from "../services/aegisBridge";
 import { agentBridge } from "../services/agentBridge";
 import type {
@@ -47,6 +50,8 @@ export function DetailsView({
   onAskAiAboutPc,
 }: DetailsViewProps) {
   const { t } = useI18n();
+  const uiVisible = useUiVisible();
+  const quality = usePerformanceQuality();
   const [subTab, setSubTab] = useState<DetailsSubTab>(initialSubTab);
   const [livePaused, setLivePaused] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -115,7 +120,7 @@ export function DetailsView({
     let cancelled = false;
     let inFlight = false;
     const load = async () => {
-      if (cancelled || inFlight || document.visibilityState === "hidden") return;
+      if (cancelled || inFlight || !uiVisible || document.visibilityState === "hidden") return;
       inFlight = true;
       try {
         await fetchActiveSubTab(false);
@@ -125,13 +130,13 @@ export function DetailsView({
     };
     void load();
 
-    if (livePaused || subTab === "startup" || subTab === "about") {
+    if (!uiVisible || livePaused || subTab === "startup" || subTab === "about") {
       return () => {
         cancelled = true;
       };
     }
 
-    const intervalMs = subTab === "thermal" ? 5000 : 3000;
+    const intervalMs = detailPollMs(subTab, quality.telemetrySpeed);
     const timer = window.setInterval(() => {
       void load();
     }, intervalMs);
@@ -140,7 +145,7 @@ export function DetailsView({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [fetchActiveSubTab, livePaused, subTab]);
+  }, [fetchActiveSubTab, livePaused, quality.telemetrySpeed, subTab, uiVisible]);
 
   const handleOpenLocation = async (pid: number) => {
     try {
@@ -317,6 +322,7 @@ export function DetailsView({
           onTerminateProcess={(pid, name) => void handleTerminateProcess(pid, name)}
           onTerminateGroup={(procName, pids) => void handleTerminateGroup(procName, pids)}
           onRestartProcess={(pid, name) => void handleRestartProcess(pid, name)}
+          extractExeIcons={quality.extractExeIcons}
         />
       )}
       {subTab === "network" && (

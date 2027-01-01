@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { APP_VERSION } from "../utils/appVersion";
 import { openSafeExternalUrl } from "../utils/safeExternalUrl";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { getPerformanceQuality } from "../utils/performancePrefs";
 import type {
   AccountStatus,
   ActionPlan,
@@ -704,7 +705,7 @@ class AegisBridgeService {
       daemonStatus: this.state.offlineMode ? "OFFLINE_DEGRADED" : "ACTIVE",
       history:
         payload.history.length > 0
-          ? payload.history
+          ? payload.history.slice(-getPerformanceQuality().maxChartPoints)
           : [{ label: "Now", cpuPercent: payload.cpuPercent, ramPercent: payload.ramPercent }],
       isRealTelemetry: true,
     };
@@ -733,6 +734,7 @@ class AegisBridgeService {
     this.tickerStarted = true;
 
     window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       if (this.state.simulationMode || this.state.agentState !== "MONITORING") return;
 
       const cpuJitter = Math.round((Math.random() - 0.48) * 5);
@@ -752,7 +754,7 @@ class AegisBridgeService {
         history: [
           ...this.state.telemetry.history.slice(1),
           { label: nowTimeStr(), cpuPercent: nextCpu, ramPercent: nextRamPct },
-        ],
+        ].slice(-getPerformanceQuality().maxChartPoints),
       };
       this.emit();
     }, 2500);
@@ -1504,6 +1506,12 @@ class AegisBridgeService {
       startMinimized: true,
       autoCheckUpdates: true,
       hasCompletedTour: false,
+      performancePreset: "balanced",
+      glassBlurMode: "overlays_only",
+      animationsEnabled: true,
+      telemetrySpeed: "balanced",
+      extractExeIcons: true,
+      maxChartPoints: 35,
     };
   }
 
@@ -1571,6 +1579,16 @@ class AegisBridgeService {
   getCachedIcon(key?: string | null): string | null {
     if (!key) return null;
     return this.iconCache.get(key) ?? null;
+  }
+
+  clearTransientViewCache(): void {
+    const maxPoints = getPerformanceQuality().maxChartPoints;
+    this.state.telemetry = {
+      ...this.state.telemetry,
+      history: this.state.telemetry.history.slice(-Math.min(8, maxPoints)),
+    };
+    this.iconMissingSet.clear();
+    this.emit();
   }
 
   async getDetailsStartupServices(forceRefresh = false): Promise<StartupServicesSnapshot> {

@@ -225,6 +225,33 @@ export function AgentRunProvider({ children }: { children: ReactNode }) {
     }
   }, [patchRun]);
 
+  useEffect(() => {
+    setMessagesBySession((prev) => {
+      const keep = new Set<string>();
+      if (activeSessionId) keep.add(activeSessionId);
+      for (const [sessionId, run] of Object.entries(runsBySession)) {
+        if (run.isRunning) keep.add(sessionId);
+      }
+      let changed = false;
+      const next: Record<string, ChatMessage[]> = {};
+      for (const [sessionId, msgs] of Object.entries(prev)) {
+        if (keep.has(sessionId)) {
+          next[sessionId] = msgs;
+        } else {
+          changed = true;
+          for (const msg of msgs) {
+            for (const att of msg.attachments ?? []) {
+              if (att.previewDataUrl?.startsWith("blob:")) {
+                URL.revokeObjectURL(att.previewDataUrl);
+              }
+            }
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [activeSessionId, runsBySession]);
+
   const setChatTabActive = useCallback((active: boolean) => {
     setChatTabActiveState(active);
     chatTabRef.current = active;
@@ -314,6 +341,10 @@ export function AgentRunProvider({ children }: { children: ReactNode }) {
           retryLast,
         );
         await settleRun(sessionId);
+        const last = lastSendRef.current[sessionId];
+        if (last) {
+          lastSendRef.current[sessionId] = { ...last, attachments: [] };
+        }
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
         let message = raw;

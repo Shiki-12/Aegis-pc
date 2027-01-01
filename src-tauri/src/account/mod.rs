@@ -1912,6 +1912,12 @@ mod tests {
             cloud_url: String::new(),
             auto_sync: true,
             has_completed_tour: false,
+            performance_preset: "balanced".to_string(),
+            glass_blur_mode: "overlays_only".to_string(),
+            animations_enabled: true,
+            telemetry_speed: "balanced".to_string(),
+            extract_exe_icons: true,
+            max_chart_points: 35,
         };
         let bundle = build_safe_sync_bundle(&original, Vec::new());
         let restored = apply_imported_sync_bundle(AppPreferences::default(), &bundle);

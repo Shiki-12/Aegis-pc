@@ -1,6 +1,6 @@
-# Security Model — AegisPC v1.2.1
+# Security Model — AegisPC v1.2.2
 
-This page describes controls that are implemented in the current code. Desktop release builds are **v1.2.1**. The cloud minimum accepted desktop version is still **1.2.0**.
+This page describes controls that are implemented in the current code. Desktop release builds are **v1.2.2**. The cloud minimum accepted desktop version is still **1.2.0**.
 
 ## 1. Four-layer client gate
 
@@ -47,7 +47,7 @@ The global gate applies that version check whenever the version header is presen
 - `/v1/account/sync` and `/v1/sync`
 - desktop Google code exchange, and desktop email login or verification when attestation headers are present
 
-Browser requests that send no app-version header are not treated as outdated desktop clients. v1.2.1 satisfies the 1.2.0 minimum.
+Browser requests that send no app-version header are not treated as outdated desktop clients. v1.2.2 satisfies the 1.2.0 minimum.
 
 ## 2. Cloud hardening
 

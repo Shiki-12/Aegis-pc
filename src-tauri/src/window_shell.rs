@@ -2,7 +2,7 @@
 //! - Clears previous DWM effects before switching material (prevents DWM state locks)
 //! - Detects Windows 11 (build >= 22000) vs Windows 10 for Mica / Soft Blur fallback
 //! - Supports dynamic `opacity` (15..=95) and `glassTheme` (light | dark)
-//! - Low-RAM destroy-on-close tray lifecycle
+//! - Hide-to-tray lifecycle with a fail-safe WebView2 low-memory hint
 
 use serde::{Deserialize, Serialize};
 use std::sync::{
@@ -304,20 +304,42 @@ pub fn apply_native_appearance(
     }
 }
 
+pub fn hide_main_window_to_tray(window: &WebviewWindow) {
+    let _ = window.hide();
+    crate::webview_memory::set_main_webview_memory_target(window, true);
+}
+
+pub fn restore_main_window_from_tray(window: &WebviewWindow) {
+    crate::webview_memory::set_main_webview_memory_target(window, false);
+}
+
 pub fn attach_close_to_tray_handler(window: &WebviewWindow) {
     let win_clone = window.clone();
     window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            let is_quitting = win_clone
-                .app_handle()
-                .try_state::<WindowShellState>()
-                .map(|s| s.is_quitting.load(Ordering::SeqCst))
-                .unwrap_or(false);
+        match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                let is_quitting = win_clone
+                    .app_handle()
+                    .try_state::<WindowShellState>()
+                    .map(|s| s.is_quitting.load(Ordering::SeqCst))
+                    .unwrap_or(false);
 
-            if !is_quitting {
-                api.prevent_close();
-                let _ = win_clone.destroy();
+                if !is_quitting {
+                    api.prevent_close();
+                    hide_main_window_to_tray(&win_clone);
+                }
             }
+            WindowEvent::Focused(true) => {
+                restore_main_window_from_tray(&win_clone);
+            }
+            WindowEvent::Focused(false) => {
+                let hidden = !win_clone.is_visible().unwrap_or(true)
+                    || win_clone.is_minimized().unwrap_or(false);
+                if hidden {
+                    crate::webview_memory::set_main_webview_memory_target(&win_clone, true);
+                }
+            }
+            _ => {}
         }
     });
 }
@@ -332,6 +354,7 @@ pub fn ensure_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_focus();
+        restore_main_window_from_tray(&existing);
         let effective = apply_native_appearance(&existing, &desired);
         update_stored_appearance(app, effective);
         return Ok(existing);

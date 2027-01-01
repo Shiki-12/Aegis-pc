@@ -25,6 +25,7 @@ pub struct DetailedProcessInfo {
     pub active_connections: usize,
     pub exe_path: Option<String>,
     pub is_protected: bool,
+    pub is_self_runtime: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,6 +54,7 @@ pub struct GroupedAppProcess {
     pub network_bps: u64,
     pub active_connections: usize,
     pub is_protected: bool,
+    pub is_self_runtime: bool,
     pub severity: String, // "HEAVY" | "MODERATE" | "LIGHT"
     pub impact_score: f32,
     pub plain_impact_label: String,
@@ -137,9 +139,12 @@ pub fn collect_processes(
                 active_connections: *net_counts.get(&pid_u32).unwrap_or(&0),
                 exe_path,
                 is_protected,
+                is_self_runtime: false,
             }
         })
         .collect();
+
+    mark_aegis_runtime_processes(&mut list, sys);
 
     list.sort_by(|a, b| {
         b.memory_mb
@@ -165,7 +170,11 @@ pub fn group_heavy_processes(
     let mut grouped: HashMap<String, Vec<DetailedProcessInfo>> = HashMap::new();
 
     for proc_item in &snapshot.processes {
-        let key = normalize_app_key(&proc_item.name);
+        let key = if proc_item.is_self_runtime {
+            "aegispc-this-app".to_string()
+        } else {
+            normalize_app_key(&proc_item.name)
+        };
         grouped.entry(key).or_default().push(proc_item.clone());
     }
 
@@ -194,7 +203,27 @@ pub fn group_heavy_processes(
             let disk_io_bps = (disk_io_kbps * 1024.0).round() as u64;
             let active_connections: usize = children.iter().map(|c| c.active_connections).sum();
             let network_bps = *app_network_bps.get(&app_key).unwrap_or(&0);
-            let is_protected = children.iter().any(|c| c.is_protected);
+            let is_self_runtime = children.iter().any(|c| c.is_self_runtime);
+            let is_protected = is_self_runtime || children.iter().any(|c| c.is_protected);
+            let friendly_name = if is_self_runtime {
+                crate::i18n::tr("AegisPC (This App)", "AegisPC (Aplikasi Ini)").to_string()
+            } else {
+                first.friendly_name.clone()
+            };
+            let process_name = if is_self_runtime {
+                "aegis-pc.exe".to_string()
+            } else {
+                first.name.clone()
+            };
+            let plain_description = if is_self_runtime {
+                crate::i18n::tr(
+                    "AegisPC host process and its WebView2 runtime.",
+                    "Proses host AegisPC beserta runtime WebView2 miliknya.",
+                )
+                .to_string()
+            } else {
+                first.plain_description.clone()
+            };
 
             let net_mbps = (network_bps as f64 * 8.0) / 1_000_000.0;
             let disk_mb_s = disk_io_bps as f64 / 1_048_576.0;
@@ -222,9 +251,9 @@ pub fn group_heavy_processes(
 
             GroupedAppProcess {
                 app_key,
-                friendly_name: first.friendly_name.clone(),
-                process_name: first.name.clone(),
-                plain_description: first.plain_description.clone(),
+                friendly_name,
+                process_name,
+                plain_description,
                 process_count: children.len(),
                 pids,
                 total_ram_mb: sum_ram_mb,
@@ -234,6 +263,7 @@ pub fn group_heavy_processes(
                 network_bps,
                 active_connections,
                 is_protected,
+                is_self_runtime,
                 severity,
                 impact_score: (impact_score * 10.0).round() / 10.0,
                 plain_impact_label,
@@ -256,15 +286,18 @@ pub fn group_heavy_processes(
     });
 
     // Register real `.exe` paths for lazy batch icon fetching (keeps routine polling IPC tiny).
-    for app in apps.iter_mut().take(35) {
-        if let Some(raw_path) = app
-            .children
-            .iter()
-            .find_map(|c| c.exe_path.as_deref())
-        {
-            let resolved = resolve_masked_path(raw_path);
-            super::app_icons::register_app_exe_path(&app.app_key, &resolved);
-            app.icon_key = Some(app.app_key.clone());
+    let extract_icons = crate::preferences::load_preferences().extract_exe_icons;
+    if extract_icons {
+        for app in apps.iter_mut().take(20) {
+            if let Some(raw_path) = app
+                .children
+                .iter()
+                .find_map(|c| c.exe_path.as_deref())
+            {
+                let resolved = resolve_masked_path(raw_path);
+                super::app_icons::register_app_exe_path(&app.app_key, &resolved);
+                app.icon_key = Some(app.app_key.clone());
+            }
         }
     }
 
@@ -451,7 +484,7 @@ pub fn terminate_process_safe_impl(pid: u32, name: &str) -> Result<String, Strin
     if pid <= 4 {
         return Err("Denied: core Windows system PID (0 / 4) cannot be terminated.".to_string());
     }
-    if pid == std::process::id() {
+    if pid == std::process::id() || pid_belongs_to_aegis_runtime(pid) {
         return Err("Denied: AegisPC cannot terminate its own process.".to_string());
     }
     if is_protected_process(name) {
@@ -527,7 +560,7 @@ pub fn terminate_app_group_impl(process_name: &str, pids: Vec<u32>) -> Result<St
     let mut closed = 0usize;
     for target_pid in targets {
         let u = target_pid.as_u32();
-        if u <= 4 || u == self_pid {
+        if u <= 4 || u == self_pid || pid_belongs_to_aegis_runtime_with_sys(u, &sys) {
             continue;
         }
         if let Some(proc_info) = sys.process(target_pid) {
@@ -585,7 +618,7 @@ pub fn restart_process_safe_impl(pid: u32, name: &str) -> Result<String, String>
         )
         .to_string());
     }
-    if pid == std::process::id() || lower == "aegis-pc.exe" {
+    if pid == std::process::id() || lower == "aegis-pc.exe" || pid_belongs_to_aegis_runtime(pid) {
         return Err(crate::i18n::tr(
             "Use AegisPC Settings or Tray menu to restart AegisPC.",
             "Gunakan Settings atau menu System Tray untuk me-restart AegisPC.",
@@ -670,6 +703,121 @@ fn mask_user_path(raw: &str) -> String {
         }
     }
     raw.to_string()
+}
+
+fn aegis_webview_cmd_matches(cmd_lower: &str) -> bool {
+    cmd_lower.contains("com.aegispc.app")
+        || cmd_lower.contains("aegispc")
+        || cmd_lower.contains("aegis-pc")
+}
+
+pub fn pid_tree_belongs_to_aegis(
+    pid: u32,
+    self_pid: u32,
+    parents: &HashMap<u32, Option<u32>>,
+    names: &HashMap<u32, String>,
+    cmds: &HashMap<u32, String>,
+) -> bool {
+    if pid == self_pid {
+        return true;
+    }
+    if names
+        .get(&pid)
+        .map(|name| name.eq_ignore_ascii_case("aegis-pc.exe"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+
+    let mut current = pid;
+    for _ in 0..12 {
+        if current == self_pid {
+            return true;
+        }
+        if names
+            .get(&current)
+            .map(|name| name.eq_ignore_ascii_case("aegis-pc.exe"))
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        match parents.get(&current).copied().flatten() {
+            Some(parent) if parent != current => current = parent,
+            _ => break,
+        }
+    }
+
+    let name_is_webview = names
+        .get(&pid)
+        .map(|name| name.eq_ignore_ascii_case("msedgewebview2.exe"))
+        .unwrap_or(false);
+    if name_is_webview {
+        if let Some(cmd) = cmds.get(&pid) {
+            if aegis_webview_cmd_matches(&cmd.to_ascii_lowercase()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn mark_aegis_runtime_processes(list: &mut [DetailedProcessInfo], sys: &System) {
+    let self_pid = std::process::id();
+    let mut parents = HashMap::new();
+    let mut names = HashMap::new();
+    let mut cmds = HashMap::new();
+    for proc_item in list.iter() {
+        parents.insert(proc_item.pid, proc_item.parent_pid);
+        names.insert(proc_item.pid, proc_item.name.clone());
+        if let Some(proc_info) = sys.process(Pid::from_u32(proc_item.pid)) {
+            let cmd = proc_info
+                .cmd()
+                .iter()
+                .map(|part| part.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(" ");
+            cmds.insert(proc_item.pid, cmd);
+        }
+    }
+
+    for proc_item in list.iter_mut() {
+        if pid_tree_belongs_to_aegis(proc_item.pid, self_pid, &parents, &names, &cmds) {
+            proc_item.is_self_runtime = true;
+            proc_item.is_protected = true;
+        }
+    }
+}
+
+fn pid_belongs_to_aegis_runtime(pid: u32) -> bool {
+    let mut sys = match System::new() {
+        Ok(sys) => sys,
+        Err(_) => return pid == std::process::id(),
+    };
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    pid_belongs_to_aegis_runtime_with_sys(pid, &sys)
+}
+
+fn pid_belongs_to_aegis_runtime_with_sys(pid: u32, sys: &System) -> bool {
+    let self_pid = std::process::id();
+    if pid == self_pid {
+        return true;
+    }
+    let mut parents = HashMap::new();
+    let mut names = HashMap::new();
+    let mut cmds = HashMap::new();
+    for (item_pid, proc_info) in sys.processes() {
+        let pid_u32 = item_pid.as_u32();
+        parents.insert(pid_u32, proc_info.parent().map(|p| p.as_u32()));
+        names.insert(pid_u32, proc_info.name().to_string_lossy().into_owned());
+        let cmd = proc_info
+            .cmd()
+            .iter()
+            .map(|part| part.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        cmds.insert(pid_u32, cmd);
+    }
+    pid_tree_belongs_to_aegis(pid, self_pid, &parents, &names, &cmds)
 }
 
 fn classify_process_group(name: &str, exe_lower: &str, is_protected: bool) -> &'static str {
@@ -825,6 +973,7 @@ mod tests {
             active_connections: 1,
             exe_path: None,
             is_protected: false,
+            is_self_runtime: false,
         };
 
         let snap = ProcessesSnapshot {
@@ -883,5 +1032,92 @@ mod tests {
             "Using 12.4 Mbps internet"
         );
         assert_eq!(super::build_plain_impact_label(1.0, 0.5, 0.0, 1), "Light load");
+    }
+
+    #[test]
+    fn detects_aegis_runtime_pid_tree_and_webview_command_line() {
+        let self_pid = 4242;
+        let mut parents = HashMap::new();
+        let mut names = HashMap::new();
+        let mut cmds = HashMap::new();
+
+        parents.insert(4242, Some(100));
+        names.insert(4242, "aegis-pc.exe".to_string());
+        cmds.insert(4242, "aegis-pc.exe".to_string());
+
+        parents.insert(4300, Some(4242));
+        names.insert(4300, "msedgewebview2.exe".to_string());
+        cmds.insert(4300, "msedgewebview2.exe --user-data-dir=C:\\Users\\x\\AppData\\Local\\com.aegispc.app".to_string());
+
+        parents.insert(4400, Some(4300));
+        names.insert(4400, "msedgewebview2.exe".to_string());
+        cmds.insert(4400, "msedgewebview2.exe --type=renderer".to_string());
+
+        parents.insert(5500, Some(200));
+        names.insert(5500, "msedgewebview2.exe".to_string());
+        cmds.insert(5500, "msedgewebview2.exe --user-data-dir=C:\\Users\\x\\AppData\\Local\\SomeOtherApp".to_string());
+
+        assert!(super::pid_tree_belongs_to_aegis(
+            4242, self_pid, &parents, &names, &cmds
+        ));
+        assert!(super::pid_tree_belongs_to_aegis(
+            4300, self_pid, &parents, &names, &cmds
+        ));
+        assert!(super::pid_tree_belongs_to_aegis(
+            4400, self_pid, &parents, &names, &cmds
+        ));
+        assert!(!super::pid_tree_belongs_to_aegis(
+            5500, self_pid, &parents, &names, &cmds
+        ));
+    }
+
+    #[test]
+    fn groups_aegis_runtime_separately_from_other_webview() {
+        let make = |pid: u32, name: &str, ram: f64, self_runtime: bool| DetailedProcessInfo {
+            pid,
+            parent_pid: Some(1),
+            name: name.to_string(),
+            friendly_name: name.to_string(),
+            plain_description: "desc".to_string(),
+            group_type: "APP".to_string(),
+            status: "Run".to_string(),
+            cpu_percent: 1.0,
+            memory_mb: ram,
+            disk_read_kbps: 0.0,
+            disk_write_kbps: 0.0,
+            active_connections: 0,
+            exe_path: None,
+            is_protected: self_runtime,
+            is_self_runtime: self_runtime,
+        };
+
+        let snap = ProcessesSnapshot {
+            total_count: 3,
+            app_count: 3,
+            background_count: 0,
+            windows_count: 0,
+            processes: vec![
+                make(10, "aegis-pc.exe", 80.0, true),
+                make(11, "msedgewebview2.exe", 220.0, true),
+                make(12, "msedgewebview2.exe", 90.0, false),
+            ],
+        };
+        let grouped = group_heavy_processes(&snap, 16.0, &HashMap::new());
+        let aegis = grouped
+            .apps
+            .iter()
+            .find(|app| app.app_key == "aegispc-this-app")
+            .expect("AegisPC runtime group");
+        assert!(aegis.is_self_runtime);
+        assert!(aegis.is_protected);
+        assert_eq!(aegis.process_count, 2);
+        assert_eq!(aegis.total_ram_mb, 300.0);
+        let other = grouped
+            .apps
+            .iter()
+            .find(|app| app.app_key == "msedgewebview2")
+            .expect("other WebView2 group");
+        assert!(!other.is_self_runtime);
+        assert_eq!(other.process_count, 1);
     }
 }

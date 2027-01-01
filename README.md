@@ -11,7 +11,7 @@
 
   <p>
     <a href="https://github.com/Shiki-12/Aegis-pc/releases/latest">
-      <img src="https://img.shields.io/badge/release-v1.2.1-111827?style=flat-square&logo=github" alt="Release v1.2.1" />
+      <img src="https://img.shields.io/badge/release-v1.2.2-111827?style=flat-square&logo=github" alt="Release v1.2.2" />
     </a>
     <a href="https://github.com/Shiki-12/Aegis-pc/releases/latest">
       <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20(x64)-0f172a?style=flat-square&logo=windows" alt="Windows 10 / 11 x64" />
@@ -28,7 +28,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/Shiki-12/Aegis-pc/releases/latest"><strong>Download v1.2.1</strong></a> ·
+    <a href="https://github.com/Shiki-12/Aegis-pc/releases/latest"><strong>Download v1.2.2</strong></a> ·
     <a href="https://aegispc.web.id"><strong>Official Website</strong></a> ·
     <a href="./docs/architecture.md"><strong>Architecture</strong></a> ·
     <a href="./docs/security.md"><strong>Security</strong></a> ·
@@ -85,12 +85,12 @@ Most Windows utilities fall into two extremes: intimidating raw consoles (*Event
 
 ## Installation
 
-Download the latest release from **[GitHub Releases `v1.2.1`](https://github.com/Shiki-12/Aegis-pc/releases/latest)**:
+Download the latest release from **[GitHub Releases `v1.2.2`](https://github.com/Shiki-12/Aegis-pc/releases/latest)**:
 
 | Installer | Best For | Features |
 | :--- | :--- | :--- |
-| **`AegisPC_1.2.1_x64-setup.exe`** *(Recommended)* | Personal PCs & everyday users | Per-machine install under Program Files, signed in-app auto-updates, Dark Aurora setup wizard, seamless upgrade preservation, and custom interactive uninstaller. |
-| **`AegisPC_1.2.1_x64_en-US.msi`** | Labs, studios & IT deployment | Standard Windows Installer package for scripted or managed rollouts. |
+| **`AegisPC_1.2.2_x64-setup.exe`** *(Recommended)* | Personal PCs & everyday users | Per-machine install under Program Files, signed in-app auto-updates, Dark Aurora setup wizard, seamless upgrade preservation, and custom interactive uninstaller. |
+| **`AegisPC_1.2.2_x64_en-US.msi`** | Labs, studios & IT deployment | Standard Windows Installer package for scripted or managed rollouts. |
 
 ### System Requirements
 - **OS:** Windows 10 (64-bit, 1903+) or Windows 11 (64-bit)
@@ -109,7 +109,7 @@ Download the latest release from **[GitHub Releases `v1.2.1`](https://github.com
 | [docs/database-schema.md](./docs/database-schema.md) | Desktop and cloud SQLite schemas |
 | [docs/security.md](./docs/security.md) | Attestation, version gate, and hardening |
 | [docs/api-reference.md](./docs/api-reference.md) | Aegis Cloud REST contract |
-| [docs/PRD.md](./docs/PRD.md) | Original product baseline and v1.2.1 status |
+| [docs/PRD.md](./docs/PRD.md) | Original product baseline and v1.2.2 status |
 | [docs/submission-notes.md](./docs/submission-notes.md) | Judge smoke test and originality notes |
 | [CHANGELOG.md](./CHANGELOG.md) | Release history |
 
@@ -175,7 +175,7 @@ Compile-time `CLIENT_APP_SECRET` belongs in gitignored `.env.build.local`, not i
 
 ### Judge Smoke Test
 
-1. Install the v1.2.1 NSIS setup from GitHub Releases. No personal AI key is required for guest managed chat.
+1. Install the v1.2.2 NSIS setup from GitHub Releases. No personal AI key is required for guest managed chat.
 2. Skip or complete the five-step tour.
 3. In **Settings**, enable Simulation Mode and trigger one of the three judge scenarios.
 4. Review the Action Plan, approve or reject it, then open Rollback.
@@ -192,14 +192,14 @@ cargo test --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path aegis-cloud/Cargo.toml
 ```
 
-Current tree: i18n checks 829 keys in each language with 0 leaks; desktop Rust tests 92; cloud Rust tests 42.
+Current tree: i18n checks 856 keys in each language with 0 leaks; desktop Rust tests 94; cloud Rust tests 42.
 
 ### Building Signed Releases (`NSIS` + `MSI`)
 ```powershell
 $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$HOME\.tauri\aegis-pc.key" -Raw
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
 npm run tauri build -- --bundles nsis,msi
-node scripts/build-release-manifest.mjs "AegisPC v1.2.1 release."
+node scripts/build-release-manifest.mjs "AegisPC v1.2.2 release."
 ```
 
 Release builds do not load `.env`. Keep `CLIENT_APP_SECRET` in the gitignored `.env.build.local`, matching the cloud server, before compiling.
@@ -208,7 +208,7 @@ Release builds do not load `.env`. Keep `CLIENT_APP_SECRET` in the gitignored `.
 
 ## Live Deployment & Release
 
-- **Desktop release:** [AegisPC v1.2.1](https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.2.1)
+- **Desktop release:** [AegisPC v1.2.2](https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.2.2)
 - **Cloud API health:** [https://api.aegispc.web.id/health](https://api.aegispc.web.id/health)
 - **Official Website:** [https://aegispc.web.id](https://aegispc.web.id)
 - **Privacy Policy:** [https://aegispc.web.id/privacy](https://aegispc.web.id/privacy)

@@ -24,6 +24,8 @@ import {
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { AegisLogo } from "./AegisLogo";
 import { AiProviderCard } from "./AiProviderCard";
+import { PerformanceQualityCard } from "./PerformanceQualityCard";
+import type { AppPreferences } from "../types/agent";
 import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import type {
@@ -74,6 +76,8 @@ interface SettingsViewProps {
   onTriggerScenario: (scenarioId: SimulationScenarioId) => void;
   onToggleOffline: (offline: boolean) => void;
   onReplayTour: () => void;
+  appPrefs: AppPreferences | null;
+  onAppPrefsChange: (next: AppPreferences) => void;
 }
 
 const CONTRAST_OPTIONS: Array<{ id: SurfaceContrast; label: string }> = [
@@ -120,6 +124,8 @@ export function SettingsView({
   onTriggerScenario,
   onToggleOffline,
   onReplayTour,
+  appPrefs,
+  onAppPrefsChange,
 }: SettingsViewProps) {
   const { lang, setLang, t } = useI18n();
   const [sensorDiagOpen, setSensorDiagOpen] = useState(false);
@@ -235,6 +241,7 @@ export function SettingsView({
     if (!perfDiagOpen) return;
     let cancelled = false;
     const load = () => {
+      if (document.visibilityState === "hidden") return;
       void aegisBridge
         .getPerfDiagnostics()
         .then((d) => {
@@ -311,6 +318,13 @@ export function SettingsView({
         </h2>
         <p className="aegis-glass-label text-xs">{t.settings.appearanceSub}</p>
       </div>
+
+      <PerformanceQualityCard
+        appPrefs={appPrefs}
+        pillOpen={pillOpen}
+        onTogglePill={onTogglePill}
+        onAppPrefsChange={onAppPrefsChange}
+      />
 
       {/* AI Engine & API Provider */}
       <AiProviderCard />

@@ -10,6 +10,9 @@ const appVersion = JSON.parse(readFileSync(new URL("./package.json", import.meta
 // https://vite.dev/config/
 export default defineConfig(async () => ({
   plugins: [react(), tailwindcss()],
+  build: {
+    chunkSizeWarningLimit: 600,
+  },
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
   },

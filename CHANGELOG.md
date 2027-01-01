@@ -1,6 +1,15 @@
 # Changelog
 
-All notable AegisPC desktop releases are listed here. Cloud package `1.2.0` is the service version that desktop `1.2.0` and `1.2.1` talk to.
+All notable AegisPC desktop releases are listed here. Cloud package `1.2.0` is the service version that desktop `1.2.0`, `1.2.1`, and `1.2.2` talk to.
+
+## [1.2.2] — 2027-01-01
+
+Desktop performance release. Cloud minimum client version stays `1.2.0`.
+
+- UI telemetry polling pauses while the main window is hidden, minimized, or in the System Tray. Heavy process, network, thermal, and startup collectors run only while their tab is open. Background AI chat keeps running.
+- Closing to the tray now hides the main window and asks WebView2 for a low memory target when the runtime supports it. Showing the window restores the normal target.
+- Settings adds **Performance & Visual Quality** with `Ultra Light`, `Balanced` (default), `Full Visual`, and `Custom`, plus **Reset to Light Default**.
+- Process Disk I/O uses `B/s`, `KB/s`, and `MB/s`. AegisPC and its WebView2 children are grouped as this app and cannot be ended or restarted from the process list.
 
 ## [1.2.1] — 2027-01-01
 

@@ -1,12 +1,12 @@
-# AegisPC Architecture (v1.2.1)
+# AegisPC Architecture (v1.2.2)
 
-This document describes the system that is actually implemented in the repository. Desktop packages are version **1.2.1**. The cloud service package remains **1.2.0**, and the cloud minimum client gate remains **AegisPC 1.2.0 or newer**.
+This document describes the system that is actually implemented in the repository. Desktop packages are version **1.2.2**. The cloud service package remains **1.2.0**, and the cloud minimum client gate remains **AegisPC 1.2.0 or newer**.
 
 ## 1. High-Level Ecosystem
 
 ```mermaid
 flowchart TB
-    subgraph Desktop["Desktop App — AegisPC v1.2.1"]
+    subgraph Desktop["Desktop App — AegisPC v1.2.2"]
         UI["React 19 + TypeScript + Vite<br/>Dark Smoked / Light Frost glass UI<br/>Inter sans stack"]
         Core["Tauri v2 + Rust core"]
         DBLocal[("SQLite WAL<br/>%APPDATA%\\AegisPC\\aegis.db")]
@@ -106,7 +106,7 @@ The desktop includes live telemetry, grouped processes, network usage, startup a
 
 Fleet uses LAN discovery, a 12-digit join code, and signed requests. Remote control starts **off**. Remote Phone Monitor can use a QR code, a 6-digit PIN, and an optional Cloudflare Quick Tunnel.
 
-UI language is `en-US` or `id-ID`. `node scripts/verify-i18n.mjs` currently checks **829** keys in each language and requires zero leaks.
+UI language is `en-US` or `id-ID`. `node scripts/verify-i18n.mjs` currently checks **856** keys in each language and requires zero leaks.
 
 ## 3. Cloud AI Gateway and BYOK
 

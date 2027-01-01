@@ -402,7 +402,10 @@ function FloatingPillInner() {
     };
 
     void fetchTick();
-    const timer = window.setInterval(() => void fetchTick(), 2000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      void fetchTick();
+    }, 2000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);

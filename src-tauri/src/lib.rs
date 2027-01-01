@@ -14,6 +14,7 @@ pub mod privilege;
 pub mod remote;
 pub mod tools;
 pub mod updater;
+pub mod webview_memory;
 pub mod window_shell;
 
 use daemon::{LiveTelemetrySnapshot, ProcessEntry, TelemetryState};
@@ -196,7 +197,7 @@ async fn restart_as_admin(
 #[tauri::command]
 async fn close_to_tray(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        window.destroy().map_err(|err| err.to_string())?;
+        window_shell::hide_main_window_to_tray(&window);
     }
     Ok(())
 }
