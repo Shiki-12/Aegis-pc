@@ -62,7 +62,24 @@ pub fn decrypt_provider_key(state: &AppState, encrypted: &str) -> Result<String,
     decrypt_secret(&state.config.encryption_master_key, encrypted)
 }
 
+/// Keeps `last_error` in step with the latest admin action. A success only clears it when the
+/// provider is not currently marked down or cooling, where the stored reason is still relevant.
+fn sync_provider_last_error(state: &AppState, provider: &AiProviderRecord, error: Option<&str>) {
+    if error.is_some() || !matches!(provider.health_status.as_str(), "down" | "cooldown") {
+        let _ = state.db.set_provider_last_error(&provider.id, error);
+    }
+}
+
 pub async fn collect_models_from_provider(
+    state: &AppState,
+    provider: &AiProviderRecord,
+) -> Result<(i64, i64, i64), String> {
+    let result = import_models(state, provider).await;
+    sync_provider_last_error(state, provider, result.as_ref().err().map(String::as_str));
+    result
+}
+
+async fn import_models(
     state: &AppState,
     provider: &AiProviderRecord,
 ) -> Result<(i64, i64, i64), String> {
@@ -126,7 +143,7 @@ async fn collect_openai_models(
         .await
         .map_err(sanitize_http_error)?;
     if !resp.status().is_success() {
-        return Err(format!("Provider models HTTP {}", resp.status().as_u16()));
+        return Err(read_http_error(resp, api_key).await);
     }
     let body: Value = resp
         .json()
@@ -195,7 +212,7 @@ async fn collect_gemini_models(
             .await
             .map_err(sanitize_http_error)?;
         if !resp.status().is_success() {
-            return Err(format!("Gemini models HTTP {}", resp.status().as_u16()));
+            return Err(read_http_error(resp, api_key).await);
         }
         let body: Value = resp
             .json()
@@ -271,7 +288,7 @@ async fn collect_anthropic_models(
             .await
             .map_err(sanitize_http_error)?;
         if !resp.status().is_success() {
-            return Err(format!("Anthropic models HTTP {}", resp.status().as_u16()));
+            return Err(read_http_error(resp, api_key).await);
         }
         let body: Value = resp
             .json()
@@ -306,6 +323,90 @@ async fn collect_anthropic_models(
         }
     }
     Ok(out)
+}
+
+const MAX_ERROR_DETAIL_CHARS: usize = 220;
+
+/// Masks the provider's own key plus anything that looks like a credential, then flattens whitespace.
+fn redact_secrets(raw: &str, api_key: &str) -> String {
+    let mut text = raw.to_string();
+    if !api_key.is_empty() {
+        text = text.replace(api_key, "[redacted]");
+        text = text.replace(&urlencoding_lite(api_key), "[redacted]");
+    }
+    let is_token_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '*');
+    let mut out = String::with_capacity(text.len());
+    let mut token = String::new();
+    let flush = |token: &mut String, out: &mut String| {
+        let lower = token.to_ascii_lowercase();
+        let known_prefix = ["sk-", "xai-", "gsk_", "aiza", "eyj", "ghp_", "key-"]
+            .iter()
+            .any(|p| lower.starts_with(p) && token.len() >= 12);
+        let opaque = token.len() >= 32
+            && token.chars().any(|c| c.is_ascii_digit())
+            && token.chars().any(|c| c.is_ascii_alphabetic());
+        out.push_str(if known_prefix || opaque { "[redacted]" } else { token });
+        token.clear();
+    };
+    for ch in text.chars() {
+        if is_token_char(ch) {
+            token.push(ch);
+        } else {
+            flush(&mut token, &mut out);
+            out.push(ch);
+        }
+    }
+    flush(&mut token, &mut out);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `HTTP 400 — Incorrect API key provided...` from any provider's error body.
+fn describe_http_error(status: u16, body: &Value, api_key: &str) -> String {
+    let non_empty = |v: &Value| v.as_str().filter(|s| !s.trim().is_empty()).map(str::to_string);
+    // Gemini may wrap the error object in an array.
+    let root = body.get(0).unwrap_or(body);
+    let detail = root
+        .pointer("/error/message")
+        .and_then(non_empty)
+        .or_else(|| root.get("error").and_then(non_empty))
+        .or_else(|| root.get("message").and_then(non_empty))
+        .or_else(|| root.get("detail").and_then(non_empty))
+        .or_else(|| root.get("raw").and_then(non_empty))
+        .or_else(|| match root {
+            Value::Null => None,
+            Value::Object(map) if map.is_empty() || map.contains_key("raw") => None,
+            other => Some(other.to_string()),
+        })
+        .map(|raw| redact_secrets(&raw, api_key))
+        .filter(|s| !s.is_empty());
+    match detail {
+        Some(text) if text.chars().count() > MAX_ERROR_DETAIL_CHARS => {
+            let short: String = text.chars().take(MAX_ERROR_DETAIL_CHARS).collect();
+            format!("HTTP {status} \u{2014} {}...", short.trim_end())
+        }
+        Some(text) => format!("HTTP {status} \u{2014} {text}"),
+        None => format!("HTTP {status}"),
+    }
+}
+
+/// Same as `describe_http_error`, for callers that only hold the encrypted key.
+pub fn provider_error_message(
+    state: &AppState,
+    api_key_encrypted: &str,
+    status: u16,
+    body: &Value,
+) -> String {
+    match decrypt_provider_key(state, api_key_encrypted) {
+        Ok(key) => describe_http_error(status, body, &key),
+        Err(_) => format!("HTTP {status}"),
+    }
+}
+
+async fn read_http_error(resp: reqwest::Response, api_key: &str) -> String {
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    let body = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));
+    describe_http_error(status, &body, api_key)
 }
 
 fn sanitize_http_error(err: reqwest::Error) -> String {
@@ -380,7 +481,7 @@ pub async fn test_provider_connection(
             Ok((true, latency, None))
         }
         Ok(resp) => {
-            let err = format!("HTTP {}", resp.status().as_u16());
+            let err = read_http_error(resp, &api_key).await;
             let _ = state.db.update_provider_health(
                 &provider.id,
                 "down",
@@ -440,24 +541,21 @@ pub async fn probe_model(state: &AppState, model: &AiModelRecord) -> Result<(boo
     let result = dispatch_chat(state, &target, &payload).await;
     let latency = started.elapsed().as_millis() as i64;
     match result {
-        Ok((status, body)) if (200..300).contains(&status) => {
+        Ok((status, _)) if (200..300).contains(&status) => {
             let _ = state.db.update_model_probe(&model.id, "ok", Some(latency), None);
-            let _ = body;
+            sync_provider_last_error(state, &provider, None);
             Ok((true, latency, None))
         }
         Ok((status, body)) => {
-            let err = body
-                .get("error")
-                .and_then(|e| e.get("message").or(Some(e)))
-                .and_then(|v| v.as_str())
-                .map(|s| s.chars().take(180).collect::<String>())
-                .unwrap_or_else(|| format!("HTTP {status}"));
+            let err = provider_error_message(state, &provider.api_key_encrypted, status, &body);
+            sync_provider_last_error(state, &provider, Some(&err));
             let _ = state
                 .db
                 .update_model_probe(&model.id, "error", Some(latency), Some(&err));
             Ok((false, latency, Some(err)))
         }
         Err(e) => {
+            sync_provider_last_error(state, &provider, Some(&e));
             let _ = state
                 .db
                 .update_model_probe(&model.id, "error", Some(latency), Some(&e));
@@ -863,4 +961,37 @@ fn weighted_shuffle(targets: &mut Vec<AiRouteTarget>) {
 
 pub fn is_failover_status(code: u16) -> bool {
     matches!(code, 409 | 429 | 500 | 502 | 503 | 504) || code >= 500
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_errors_keep_the_reason_but_never_the_secret() {
+        let key = "abc+secret/123";
+        let cases = [
+            (json!({"error": {"message": "Incorrect API key provided"}}), "HTTP 400 \u{2014} Incorrect API key provided"),
+            (json!([{"error": {"message": "API key not valid"}}]), "HTTP 400 \u{2014} API key not valid"),
+            (json!({"error": "no credit"}), "HTTP 400 \u{2014} no credit"),
+            (json!({"raw": "<html>\n  Bad   gateway</html>"}), "HTTP 400 \u{2014} <html> Bad gateway</html>"),
+            (json!({"code": 7}), "HTTP 400 \u{2014} {\"code\":7}"),
+            (json!({"raw": ""}), "HTTP 400"),
+        ];
+        for (body, expected) in cases {
+            assert_eq!(describe_http_error(400, &body, key), expected);
+        }
+
+        let leaky = json!({"error": {"message": format!(
+            "Bad key {key} or abc%2Bsecret%2F123 or sk-proj-ABCDEF123456 or 0123456789abcdef0123456789abcdef"
+        )}});
+        assert_eq!(
+            describe_http_error(401, &leaky, key),
+            "HTTP 401 \u{2014} Bad key [redacted] or [redacted] or [redacted] or [redacted]"
+        );
+
+        let long = describe_http_error(500, &json!({"error": "word ".repeat(200)}), key);
+        assert!(long.chars().count() <= MAX_ERROR_DETAIL_CHARS + 15);
+        assert!(long.ends_with("..."));
+    }
 }

@@ -1,5 +1,5 @@
 //! Shared runtime enforcement for admin controls: IP rules, suspension,
-//! quota blocks, guest kill-switch, and live `system_settings` overrides.
+//! quota blocks, master + guest kill-switches, and live `system_settings` overrides.
 
 use crate::db::{quota_block_is_active, RuntimeControls, UserRecord};
 use crate::rate_limit::extract_client_ip;
@@ -113,6 +113,33 @@ pub fn guest_ai_disabled_response() -> Response {
         "GUEST_AI_DISABLED",
         "Guest AI is temporarily disabled. Sign in to continue.",
     )
+}
+
+/// Master kill-switch: applies to guests, verified users and admins alike.
+pub fn ai_gateway_disabled_response() -> Response {
+    json_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "AI_GATEWAY_DISABLED",
+        "Aegis Cloud AI Gateway is temporarily paused by the administrator.",
+    )
+}
+
+pub fn no_active_provider_response() -> Response {
+    json_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "AI_NO_ACTIVE_PROVIDER",
+        "No active AI provider or model is currently enabled on Aegis Cloud.",
+    )
+}
+
+/// True only when a chat request could actually be routed right now.
+pub fn ai_gateway_ready(state: &AppState) -> bool {
+    runtime_controls(state).ai_gateway_enabled
+        && state
+            .db
+            .list_active_route_targets("aegis-auto")
+            .map(|targets| !targets.is_empty())
+            .unwrap_or(false)
 }
 
 pub fn record_traffic(

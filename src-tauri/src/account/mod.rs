@@ -4,6 +4,8 @@
 //! - Refresh token encrypted with Windows DPAPI when available.
 //! - Privacy-safe sync payload: NEVER includes API keys, Fleet/Remote tokens, or personal files.
 
+pub mod client_attestation;
+
 use crate::db::DbState;
 use crate::i18n::{tr, tr_owned};
 use crate::preferences::{load_preferences, resolve_cloud_url, save_preferences, AppPreferences};
@@ -440,7 +442,7 @@ fn legacy_xor_unprotect(body: &str) -> Result<String, String> {
 
 /// Encrypts sensitive tokens bound to the current Windows user via native Win32 DPAPI.
 /// Output format: `v2:dpapi:<base64url>`.
-fn protect_secret(plain: &str) -> String {
+pub(crate) fn protect_secret(plain: &str) -> String {
     #[cfg(target_os = "windows")]
     {
         if let Ok(cipher) = dpapi_protect_bytes(plain.as_bytes()) {
@@ -458,7 +460,7 @@ fn protect_secret(plain: &str) -> String {
     format!("v1:{}", URL_SAFE_NO_PAD.encode(xored))
 }
 
-fn unprotect_secret_result(encoded: &str) -> Result<String, String> {
+pub(crate) fn unprotect_secret_result(encoded: &str) -> Result<String, String> {
     if let Some(body) = encoded.strip_prefix(DPAPI_PREFIX) {
         let raw = URL_SAFE_NO_PAD
             .decode(body)
@@ -481,7 +483,7 @@ fn unprotect_secret_result(encoded: &str) -> Result<String, String> {
     Err("Unrecognized secret encoding format.".to_string())
 }
 
-fn unprotect_secret(encoded: &str) -> Option<String> {
+pub(crate) fn unprotect_secret(encoded: &str) -> Option<String> {
     unprotect_secret_result(encoded).ok()
 }
 
@@ -1428,16 +1430,49 @@ pub async fn get_ai_quota_status() -> Result<Option<CloudQuotaInfo>, String> {
         .timeout(Duration::from_secs(8))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
-    let mut req = http.get(format!("{cloud_url}/v1/ai/quota"));
-    if let Some(jwt) = load_cloud_jwt() {
-        req = req.bearer_auth(jwt);
-    } else {
-        let device_id = load_preferences().device_id;
-        req = req.header("X-Aegis-Device-Id", device_id);
+    let prefs = load_preferences();
+    if client_attestation::ensure_attested_device(
+        &cloud_url,
+        &prefs.device_id,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .await
+    .is_err()
+    {
+        return Ok(None);
     }
-    let Ok(resp) = req.send().await else {
+    let send_quota = |http: &reqwest::Client| {
+        let mut req = http.get(format!("{cloud_url}/v1/ai/quota"));
+        if let Some(jwt) = load_cloud_jwt() {
+            req = req.bearer_auth(jwt);
+        }
+        match client_attestation::sign_cloud_request("GET", "/v1/ai/quota", &[]) {
+            Ok(headers) => client_attestation::apply_signed_headers(req, &headers),
+            Err(_) => req.header("X-Aegis-Device-Id", prefs.device_id.clone()),
+        }
+    };
+    let Ok(mut resp) = send_quota(&http).send().await else {
         return Ok(None);
     };
+    if resp.status() == reqwest::StatusCode::FORBIDDEN {
+        let body = resp.text().await.unwrap_or_default();
+        if client_attestation::is_invalid_client_signature(403, &body)
+            && client_attestation::force_reattest_device(
+                &cloud_url,
+                &prefs.device_id,
+                env!("CARGO_PKG_VERSION"),
+            )
+            .await
+            .is_ok()
+        {
+            let Ok(retried) = send_quota(&http).send().await else {
+                return Ok(None);
+            };
+            resp = retried;
+        } else {
+            return Ok(None);
+        }
+    }
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
         if load_cloud_jwt().is_some() {
             delete_session();

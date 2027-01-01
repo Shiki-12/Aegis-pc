@@ -48,8 +48,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "ok": true,
         "service": "aegis-cloud",
         "version": env!("CARGO_PKG_VERSION"),
-        "aiGatewayReady": state.config.ai_gateway_ready()
-            || state.db.count_ai_providers().unwrap_or(0) > 0,
+        "aiGatewayReady": controls::ai_gateway_ready(&state),
         "googleAuthReady": state.config.google_auth_ready(),
         "googleWebAuthReady": state.config.google_web_auth_ready(),
         "emailAuthReady": state.config.email_auth_ready(),
@@ -182,6 +181,7 @@ fn build_router(state: AppState) -> Router {
             HeaderName::from_static("x-aegis-timestamp"),
             HeaderName::from_static("x-aegis-nonce"),
             HeaderName::from_static("x-aegis-signature"),
+            HeaderName::from_static("x-aegis-app-version"),
         ])
         .expose_headers([
             HeaderName::from_static("x-aegis-quota-remaining"),
@@ -252,14 +252,6 @@ async fn main() {
         .parse()
         .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
     let addr = SocketAddr::new(bind_ip, config.port);
-    tracing::info!(
-        "Starting aegis-cloud v{} on http://{} (ai_ready={}, google_auth_ready={})",
-        env!("CARGO_PKG_VERSION"),
-        addr,
-        config.ai_gateway_ready(),
-        config.google_auth_ready()
-    );
-
     let state = AppState {
         config,
         db,
@@ -268,6 +260,13 @@ async fn main() {
         started_at: Instant::now(),
         attestation: attestation::AttestationStore::default(),
     };
+    tracing::info!(
+        "Starting aegis-cloud v{} on http://{} (ai_ready={}, google_auth_ready={})",
+        env!("CARGO_PKG_VERSION"),
+        addr,
+        controls::ai_gateway_ready(&state),
+        state.config.google_auth_ready()
+    );
     let app = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(addr)

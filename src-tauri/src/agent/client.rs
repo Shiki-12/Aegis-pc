@@ -7,7 +7,11 @@
 //! - **`custom` (OPTIONAL — Bring Your Own API Key / BYOK):**
 //!   Uses user-supplied `baseUrl`, `apiKey`, and `model` saved in `%APPDATA%\AegisPC\ai_config.json`.
 
-use crate::account::load_cloud_jwt;
+use crate::account::client_attestation::{
+    apply_signed_headers, classify_cloud_attestation_error, cloud_policy_message, ensure_attested_device,
+    force_reattest_device, is_invalid_client_signature, sign_cloud_request,
+};
+use crate::account::{load_cloud_jwt, protect_secret, unprotect_secret_result};
 use crate::i18n::tr;
 use crate::preferences::{load_preferences, resolve_cloud_url};
 use reqwest::{Client, StatusCode};
@@ -18,6 +22,7 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_AI_ENDPOINT: &str = "https://api.xkiro.com/v1/chat/completions";
 pub const DEFAULT_AI_MODEL: &str = "qwen/qwen3.8-max:free";
+pub const AEGIS_AUTO_MODEL: &str = "aegis-auto";
 pub const DEFAULT_TIMEOUT_SECS: u64 = 45;
 pub const DEFAULT_MAX_TOOL_ITERATIONS: u8 = 6;
 
@@ -83,6 +88,10 @@ pub struct AiProviderConfigView {
     pub cloud_url: Option<String>,
     pub timeout_secs: u64,
     pub max_tool_iterations: u8,
+    #[serde(default)]
+    pub stored_base_url: Option<String>,
+    #[serde(default)]
+    pub stored_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -174,10 +183,23 @@ pub fn mask_api_key(key: &str) -> String {
     format!("{prefix}****{suffix}")
 }
 
+fn decrypt_stored_api_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with("v2:dpapi:") || trimmed.starts_with("v1:") {
+        return unprotect_secret_result(trimmed).unwrap_or_default();
+    }
+    trimmed.to_string()
+}
+
 fn load_user_config_file() -> Option<AiProviderConfig> {
     let path = config_path()?;
     let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<AiProviderConfig>(&raw).ok()
+    let mut cfg = serde_json::from_str::<AiProviderConfig>(&raw).ok()?;
+    cfg.api_key = decrypt_stored_api_key(&cfg.api_key);
+    Some(cfg)
 }
 
 /// Pure deterministic resolver (testable without mutating disk):
@@ -219,7 +241,7 @@ pub fn resolve_ai_config_pure(
                 mode: AiConnectionMode::Managed,
                 base_url: format!("{url}/v1/ai/chat/completions"),
                 api_key: String::new(),
-                model: clean_env_model,
+                model: AEGIS_AUTO_MODEL.to_string(),
                 timeout_secs: DEFAULT_TIMEOUT_SECS,
                 max_tool_iterations: DEFAULT_MAX_TOOL_ITERATIONS,
             },
@@ -265,22 +287,41 @@ pub fn resolve_ai_config() -> (AiProviderConfig, &'static str) {
 }
 
 pub fn normalize_endpoint_url(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
+    let mut trimmed = raw.trim().trim_end_matches('/').to_string();
     if trimmed.is_empty() {
         return DEFAULT_AI_ENDPOINT.to_string();
     }
+    while trimmed.ends_with("/chat/completions/chat/completions") {
+        trimmed = trimmed
+            .trim_end_matches("/chat/completions")
+            .trim_end_matches('/')
+            .to_string();
+    }
     if trimmed.ends_with("/chat/completions") {
-        trimmed.to_string()
+        trimmed
     } else if trimmed.ends_with("/v1") {
         format!("{trimmed}/chat/completions")
     } else {
-        trimmed.to_string()
+        trimmed
+    }
+}
+
+pub fn normalize_models_url(raw: &str) -> String {
+    let chat = normalize_endpoint_url(raw);
+    if let Some(base) = chat.strip_suffix("/chat/completions") {
+        format!("{}/models", base.trim_end_matches('/'))
+    } else if chat.ends_with("/v1") {
+        format!("{chat}/models")
+    } else {
+        format!("{}/models", chat.trim_end_matches('/'))
     }
 }
 
 pub fn build_config_view() -> AiProviderConfigView {
     let (cfg, source) = resolve_ai_config();
-    let user_has_key = load_user_config_file()
+    let stored = load_user_config_file();
+    let user_has_key = stored
+        .as_ref()
         .map(|u| !u.api_key.trim().is_empty())
         .unwrap_or(false);
     AiProviderConfigView {
@@ -292,7 +333,7 @@ pub fn build_config_view() -> AiProviderConfigView {
         model: cfg.model,
         has_api_key: source == "aegis_cloud" || source == "env_direct" || user_has_key || !cfg.api_key.is_empty(),
         api_key_masked: if source == "aegis_cloud" {
-            "Managed Cloud".to_string()
+            "Aegis Auto".to_string()
         } else {
             mask_api_key(&cfg.api_key)
         },
@@ -300,6 +341,8 @@ pub fn build_config_view() -> AiProviderConfigView {
         cloud_url: resolve_cloud_url(),
         timeout_secs: cfg.timeout_secs,
         max_tool_iterations: cfg.max_tool_iterations,
+        stored_base_url: stored.as_ref().map(|u| u.base_url.clone()),
+        stored_model: stored.as_ref().map(|u| u.model.clone()),
     }
 }
 
@@ -315,32 +358,44 @@ pub fn save_user_ai_config(
     };
 
     let normalized_url = normalize_endpoint_url(&base_url);
-    if !(normalized_url.starts_with("https://") || normalized_url.starts_with("http://")) {
-        return Err(tr(
-            "Base URL must start with https:// or http://.",
-            "Base URL harus diawali https:// atau http://.",
-        )
-        .to_string());
-    }
-
     let trimmed_model = model.trim();
-    if trimmed_model.is_empty() {
-        return Err(tr("Model name cannot be empty.", "Nama model tidak boleh kosong.").to_string());
+    if parsed_mode == AiConnectionMode::Custom {
+        if !(normalized_url.starts_with("https://") || normalized_url.starts_with("http://")) {
+            return Err(tr(
+                "Base URL must start with https:// or http://.",
+                "Base URL harus diawali https:// atau http://.",
+            )
+            .to_string());
+        }
+        if trimmed_model.is_empty() {
+            return Err(tr("Model name cannot be empty.", "Nama model tidak boleh kosong.").to_string());
+        }
     }
 
     let existing = load_user_config_file().unwrap_or_default();
     let next_key = match api_key_opt {
         Some(ref raw) if !raw.trim().is_empty() => raw.trim().to_string(),
-        _ => existing.api_key,
+        _ => existing.api_key.clone(),
     };
 
-    let cfg = AiProviderConfig {
-        mode: parsed_mode,
-        base_url: normalized_url,
-        api_key: next_key,
-        model: trimmed_model.to_string(),
-        timeout_secs: existing.timeout_secs.clamp(10, 120),
-        max_tool_iterations: existing.max_tool_iterations.clamp(1, 10),
+    let cfg = if parsed_mode == AiConnectionMode::Managed {
+        AiProviderConfig {
+            mode: AiConnectionMode::Managed,
+            base_url: existing.base_url,
+            api_key: existing.api_key,
+            model: existing.model,
+            timeout_secs: existing.timeout_secs.clamp(10, 120),
+            max_tool_iterations: existing.max_tool_iterations.clamp(1, 10),
+        }
+    } else {
+        AiProviderConfig {
+            mode: parsed_mode,
+            base_url: normalized_url,
+            api_key: next_key,
+            model: trimmed_model.to_string(),
+            timeout_secs: existing.timeout_secs.clamp(10, 120),
+            max_tool_iterations: existing.max_tool_iterations.clamp(1, 10),
+        }
     };
 
     let path = config_path()
@@ -349,7 +404,11 @@ pub fn save_user_ai_config(
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create config directory: {e}"))?;
     }
-    let body = serde_json::to_string_pretty(&cfg)
+    let mut stored = cfg.clone();
+    if !stored.api_key.trim().is_empty() {
+        stored.api_key = protect_secret(stored.api_key.trim());
+    }
+    let body = serde_json::to_string_pretty(&stored)
         .map_err(|e| format!("Failed to serialize AI config: {e}"))?;
     std::fs::write(&path, body).map_err(|e| format!("Failed to write ai_config.json: {e}"))?;
 
@@ -405,6 +464,9 @@ pub fn format_friendly_ai_error(status: Option<u16>, raw: &str) -> String {
     if raw.contains("GUEST_QUOTA_EXCEEDED") || raw.contains("SESSION_EXPIRED") {
         return raw.to_string();
     }
+    if let Some(msg) = cloud_policy_message(raw) {
+        return msg;
+    }
 
     let code = status.or_else(|| parse_http_status_from_error(raw));
     match code {
@@ -455,8 +517,8 @@ fn is_retryable_ai_status(status: StatusCode) -> bool {
     matches!(status.as_u16(), 409 | 502 | 503 | 504)
 }
 
-/// Managed Cloud already retries 409/502/503/504 internally. Desktop must not stack another 3× loop
-/// on that path (3×3 = 9). Custom BYOK / Xkiro still retries those HTTP statuses here.
+/// Managed Cloud already fails over between providers. Desktop must not stack another 3× loop on that
+/// path. Custom BYOK / Xkiro still retries those HTTP statuses here.
 fn should_retry_http_status(source: &str, status: StatusCode) -> bool {
     source != "aegis_cloud" && is_retryable_ai_status(status)
 }
@@ -488,8 +550,13 @@ pub async fn send_chat_completion(
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
+    let request_model = if source == "aegis_cloud" {
+        AEGIS_AUTO_MODEL
+    } else {
+        cfg.model.as_str()
+    };
     let mut payload = json!({
-        "model": cfg.model,
+        "model": request_model,
         "messages": messages,
         "temperature": 0.2,
         "max_tokens": 2800,
@@ -500,21 +567,30 @@ pub async fn send_chat_completion(
             payload["tool_choice"] = json!("auto");
         }
     }
+    let body_bytes = serde_json::to_vec(&payload)
+        .map_err(|e| format!("Failed to serialize AI request: {e}"))?;
+
+    if source == "aegis_cloud" {
+        if let Some(cloud_url) = resolve_cloud_url() {
+            let device_id = load_preferences().device_id;
+            ensure_attested_device(&cloud_url, &device_id, env!("CARGO_PKG_VERSION")).await?;
+        }
+    }
 
     let mut last_err = String::new();
+    let mut reattested = false;
     for attempt in 0..=2u32 {
         let mut req = client
             .post(&cfg.base_url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .json(&payload);
+            .body(body_bytes.clone());
 
         if source == "aegis_cloud" {
             if let Some(jwt) = load_cloud_jwt() {
                 req = req.bearer_auth(jwt);
-            } else {
-                let device_id = load_preferences().device_id;
-                req = req.header("X-Aegis-Device-Id", device_id);
             }
+            let signed = sign_cloud_request("POST", "/v1/ai/chat/completions", &body_bytes)?;
+            req = apply_signed_headers(req, &signed);
         } else {
             req = req.bearer_auth(cfg.api_key.trim());
         }
@@ -531,6 +607,21 @@ pub async fn send_chat_completion(
 
                 let retryable = should_retry_http_status(source, status);
                 let body_snippet = r.text().await.unwrap_or_default();
+                if let Some(msg) = classify_cloud_attestation_error(status.as_u16(), &body_snippet) {
+                    return Err(msg);
+                }
+                if source == "aegis_cloud"
+                    && is_invalid_client_signature(status.as_u16(), &body_snippet)
+                    && !reattested
+                {
+                    if let Some(cloud_url) = resolve_cloud_url() {
+                        let device_id = load_preferences().device_id;
+                        force_reattest_device(&cloud_url, &device_id, env!("CARGO_PKG_VERSION"))
+                            .await?;
+                        reattested = true;
+                        continue;
+                    }
+                }
                 if status == StatusCode::UNAUTHORIZED && source == "aegis_cloud" && load_cloud_jwt().is_some() {
                     crate::account::clear_local_session();
                     return Err(tr(
@@ -836,6 +927,107 @@ pub fn save_ai_provider_config(
     save_user_ai_config(mode, base_url, api_key_opt, model)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchModelsResult {
+    pub ok: bool,
+    pub models: Vec<String>,
+    pub message: String,
+}
+
+pub fn byok_request_uses_user_bearer_only(source: &str) -> bool {
+    source == "user_config" || source == "env_direct"
+}
+
+#[tauri::command]
+pub async fn fetch_custom_ai_models(
+    base_url: Option<String>,
+    api_key_opt: Option<String>,
+) -> Result<FetchModelsResult, String> {
+    let stored = load_user_config_file().unwrap_or_default();
+    let api_key = api_key_opt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| stored.api_key.trim().to_string());
+    if api_key.is_empty() {
+        return Ok(FetchModelsResult {
+            ok: false,
+            models: Vec::new(),
+            message: tr(
+                "Enter a Custom API key first, then fetch models.",
+                "Isi API key Custom terlebih dahulu, lalu ambil daftar model.",
+            )
+            .to_string(),
+        });
+    }
+    let url_source = base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(stored.base_url.as_str());
+    let models_url = normalize_models_url(url_source);
+    let client = Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let resp = client
+        .get(&models_url)
+        .bearer_auth(api_key.trim())
+        .send()
+        .await
+        .map_err(|e| format_friendly_ai_error(None, &format!("AI network error: {e}")))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Ok(FetchModelsResult {
+            ok: false,
+            models: Vec::new(),
+            message: format_friendly_ai_error(Some(status.as_u16()), &body),
+        });
+    }
+    let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let mut models = Vec::new();
+    let items = parsed
+        .get("data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .or_else(|| parsed.get("models").and_then(|v| v.as_array()).cloned())
+        .or_else(|| parsed.as_array().cloned())
+        .unwrap_or_default();
+    for item in items {
+        if let Some(id) = item
+            .get("id")
+            .and_then(|v| v.as_str())
+            .or_else(|| item.as_str())
+        {
+            if !id.trim().is_empty() {
+                models.push(id.trim().to_string());
+            }
+        }
+    }
+    models.sort();
+    models.dedup();
+    Ok(FetchModelsResult {
+        ok: !models.is_empty(),
+        message: if models.is_empty() {
+            tr(
+                "The provider returned no models.",
+                "Provider tidak mengembalikan daftar model.",
+            )
+            .to_string()
+        } else {
+            tr(
+                "Model list loaded from your Custom API provider.",
+                "Daftar model dimuat dari provider Custom API Anda.",
+            )
+            .to_string()
+        },
+        models,
+    })
+}
+
 #[tauri::command]
 pub async fn test_ai_connection() -> Result<AiConnectionTestResult, String> {
     let (cfg, source) = resolve_ai_config();
@@ -860,20 +1052,31 @@ pub async fn test_ai_connection() -> Result<AiConnectionTestResult, String> {
     match send_chat_completion(&test_cfg, source, &messages, None).await {
         Ok(resp) => {
             let latency_ms = started.elapsed().as_millis() as u64;
-            let model_used = resp
-                .get("model")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&cfg.model)
-                .to_string();
+            let model_used = if source == "aegis_cloud" {
+                AEGIS_AUTO_MODEL.to_string()
+            } else {
+                resp.get("model")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&cfg.model)
+                    .to_string()
+            };
             Ok(AiConnectionTestResult {
                 ok: true,
                 latency_ms,
                 model_used,
-                message: tr(
-                    "Connection successful! Aegis AI is ready for autonomous tool calling.",
-                    "Koneksi berhasil! Aegis AI siap untuk tool calling otonom.",
-                )
-                .to_string(),
+                message: if source == "user_config" {
+                    tr(
+                        "Custom API connection successful. Your BYOK endpoint, key, and model responded.",
+                        "Koneksi Custom API berhasil. Endpoint, key, dan model BYOK Anda merespons.",
+                    )
+                    .to_string()
+                } else {
+                    tr(
+                        "Connection successful! Aegis AI is ready for autonomous tool calling.",
+                        "Koneksi berhasil! Aegis AI siap untuk tool calling otonom.",
+                    )
+                    .to_string()
+                },
             })
         }
         Err(err) => Ok(AiConnectionTestResult {
@@ -888,8 +1091,11 @@ pub async fn test_ai_connection() -> Result<AiConnectionTestResult, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_friendly_ai_error, is_retryable_ai_status, retry_backoff_ms, should_retry_http_status,
+        byok_request_uses_user_bearer_only, format_friendly_ai_error, is_retryable_ai_status,
+        normalize_endpoint_url, normalize_models_url, retry_backoff_ms, should_retry_http_status,
+        AEGIS_AUTO_MODEL,
     };
+    use crate::agent::client::{resolve_ai_config_pure, AiConnectionMode, AiProviderConfig};
     use crate::i18n::{set_active_lang, Lang};
     use reqwest::StatusCode;
 
@@ -919,6 +1125,25 @@ mod tests {
     }
 
     #[test]
+    fn friendly_error_explains_cloud_policy_codes_without_raw_json() {
+        let cases = [
+            (426, "UPGRADE_REQUIRED", "v1.1.0"),
+            (503, "AI_GATEWAY_DISABLED", "administrator"),
+            (503, "AI_NO_ACTIVE_PROVIDER", "model"),
+            (503, "GUEST_AI_DISABLED", "Aegis Cloud AI"),
+        ];
+        // `expected` appears in both languages, so this does not touch the shared active language.
+        for (status, code, expected) in cases {
+            let raw = format!(r#"{{"ok":false,"errorCode":"{code}","error":"x"}}"#);
+            let friendly = format_friendly_ai_error(Some(status), &raw);
+            assert!(friendly.contains(expected), "{code}: {friendly}");
+            assert!(!friendly.contains('{') && !friendly.contains(code));
+            // The chat loop formats the text a second time; it must survive unchanged.
+            assert!(format_friendly_ai_error(None, &friendly).contains(expected));
+        }
+    }
+
+    #[test]
     fn retry_guard_covers_conflict_and_gateway_failures() {
         assert!(is_retryable_ai_status(StatusCode::CONFLICT));
         assert!(is_retryable_ai_status(StatusCode::BAD_GATEWAY));
@@ -935,5 +1160,66 @@ mod tests {
         assert!(!should_retry_http_status("aegis_cloud", StatusCode::GATEWAY_TIMEOUT));
         assert!(should_retry_http_status("custom", StatusCode::CONFLICT));
         assert!(should_retry_http_status("xkiro", StatusCode::SERVICE_UNAVAILABLE));
+        assert!(should_retry_http_status("user_config", StatusCode::BAD_GATEWAY));
+    }
+
+    #[test]
+    fn byok_url_normalization_handles_v1_and_full_endpoint() {
+        assert_eq!(
+            normalize_endpoint_url("https://openrouter.ai/api/v1"),
+            "https://openrouter.ai/api/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_endpoint_url("https://openrouter.ai/api/v1/chat/completions"),
+            "https://openrouter.ai/api/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_endpoint_url("https://openrouter.ai/api/v1/chat/completions/"),
+            "https://openrouter.ai/api/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_models_url("https://openrouter.ai/api/v1"),
+            "https://openrouter.ai/api/v1/models"
+        );
+        assert_eq!(
+            normalize_models_url("https://openrouter.ai/api/v1/chat/completions"),
+            "https://openrouter.ai/api/v1/models"
+        );
+    }
+
+    #[test]
+    fn byok_mode_bypasses_cloud_and_sends_user_bearer_key() {
+        let custom = AiProviderConfig {
+            mode: AiConnectionMode::Custom,
+            base_url: "https://api.openai.com/v1".to_string(),
+            api_key: "sk-user-byok-key".to_string(),
+            model: "gpt-4o-mini".to_string(),
+            timeout_secs: 45,
+            max_tool_iterations: 6,
+        };
+        let (cfg, source) = resolve_ai_config_pure(
+            Some(custom),
+            Some("https://api.aegispc.web.id".to_string()),
+            None,
+            Some("sk-env-key".to_string()),
+            Some("qwen/qwen3.8-max:free".to_string()),
+        );
+        assert_eq!(source, "user_config");
+        assert_eq!(cfg.base_url, "https://api.openai.com/v1/chat/completions");
+        assert_eq!(cfg.api_key, "sk-user-byok-key");
+        assert_eq!(cfg.model, "gpt-4o-mini");
+        assert!(byok_request_uses_user_bearer_only(source));
+        assert!(!byok_request_uses_user_bearer_only("aegis_cloud"));
+
+        let (managed, managed_source) = resolve_ai_config_pure(
+            None,
+            Some("https://api.aegispc.web.id".to_string()),
+            None,
+            None,
+            Some("qwen/qwen3.8-max:free".to_string()),
+        );
+        assert_eq!(managed_source, "aegis_cloud");
+        assert_eq!(managed.model, AEGIS_AUTO_MODEL);
+        assert!(!managed.model.contains("qwen/"));
     }
 }

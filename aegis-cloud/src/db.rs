@@ -345,9 +345,12 @@ fn apply_ai_gateway_migrations(conn: &Connection) -> rusqlite::Result<()> {
         INSERT OR IGNORE INTO system_settings (key, value, updated_at, updated_by)
         VALUES
             ('auto_routing_strategy', 'failover', datetime('now'), 'system'),
-            ('strict_client_signing', 'false', datetime('now'), 'system'),
+            ('ai_gateway_enabled', 'true', datetime('now'), 'system'),
             ('circuit_breaker_threshold', '3', datetime('now'), 'system'),
             ('circuit_breaker_cooldown_secs', '120', datetime('now'), 'system');
+
+        -- Client attestation is permanently strict; the old toggle no longer exists.
+        DELETE FROM system_settings WHERE key = 'strict_client_signing';
         ",
     )
 }
@@ -1121,13 +1124,65 @@ impl Db {
         Ok(())
     }
 
+    /// Writes every setting plus its audit row in one transaction: either all of it is live, or none.
+    pub fn apply_settings_with_audit(
+        &self,
+        changes: &[(&str, String)],
+        admin_email: &str,
+        action: &str,
+        reason: Option<&str>,
+        details_json: &str,
+    ) -> Result<(), String> {
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Begin settings tx error: {e}"))?;
+        for (key, value) in changes {
+            tx.execute(
+                "INSERT INTO system_settings (key, value, updated_at, updated_by)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at,
+                    updated_by = excluded.updated_by",
+                params![key, value, now, admin_email],
+            )
+            .map_err(|e| format!("Upsert setting error: {e}"))?;
+        }
+        tx.execute(
+            "INSERT INTO admin_audit_logs (
+                id, admin_email, action, target_type, target_id, reason, details_json, created_at
+             ) VALUES (?1, ?2, ?3, 'settings', NULL, ?4, ?5, ?6)",
+            params![
+                Uuid::new_v4().to_string(),
+                admin_email,
+                action,
+                reason,
+                details_json,
+                now
+            ],
+        )
+        .map_err(|e| format!("Insert audit log error: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("Commit settings tx error: {e}"))
+    }
+
+    /// Kill-switches default to ON when never set, but fail closed if SQLite cannot be read.
+    fn switch_enabled(&self, key: &str) -> bool {
+        match self.get_setting(key) {
+            Ok(Some(v)) => v.trim().eq_ignore_ascii_case("true"),
+            Ok(None) => true,
+            Err(e) => {
+                tracing::error!("Cannot read kill-switch {key}, treating it as OFF: {e}");
+                false
+            }
+        }
+    }
+
     pub fn runtime_controls(&self, config: &crate::config::AppConfig) -> RuntimeControls {
-        let guest_ai_enabled = self
-            .get_setting("guest_ai_enabled")
-            .ok()
-            .flatten()
-            .map(|v| v.eq_ignore_ascii_case("true"))
-            .unwrap_or(true);
+        let ai_gateway_enabled = self.switch_enabled("ai_gateway_enabled");
+        let guest_ai_enabled = self.switch_enabled("guest_ai_enabled");
         let active_ai_model = self
             .get_setting("active_ai_model")
             .ok()
@@ -1161,12 +1216,6 @@ impl Db {
             .map(|v| v.trim().to_ascii_lowercase())
             .filter(|v| v == "weighted" || v == "failover")
             .unwrap_or_else(|| "failover".to_string());
-        let strict_client_signing = self
-            .get_setting("strict_client_signing")
-            .ok()
-            .flatten()
-            .map(|v| v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
         let circuit_breaker_threshold = self
             .get_setting("circuit_breaker_threshold")
             .ok()
@@ -1183,13 +1232,13 @@ impl Db {
             .unwrap_or(120);
 
         RuntimeControls {
+            ai_gateway_enabled,
             guest_ai_enabled,
             active_ai_model,
             guest_daily_limit,
             verified_daily_limit,
             anon_ip_daily_limit,
             auto_routing_strategy,
-            strict_client_signing,
             circuit_breaker_threshold,
             circuit_breaker_cooldown_secs,
         }
@@ -1430,13 +1479,13 @@ impl Db {
 
 #[derive(Debug, Clone)]
 pub struct RuntimeControls {
+    pub ai_gateway_enabled: bool,
     pub guest_ai_enabled: bool,
     pub active_ai_model: String,
     pub guest_daily_limit: i64,
     pub verified_daily_limit: i64,
     pub anon_ip_daily_limit: u32,
     pub auto_routing_strategy: String,
-    pub strict_client_signing: bool,
     pub circuit_breaker_threshold: u32,
     pub circuit_breaker_cooldown_secs: u64,
 }
@@ -2421,6 +2470,18 @@ impl Db {
         )
     }
 
+    /// Stores (or clears) the dashboard error without touching health status or the circuit breaker.
+    pub fn set_provider_last_error(&self, id: &str, error: Option<&str>) -> Result<(), String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "UPDATE ai_providers SET last_error = ?2, last_checked_at = ?3 WHERE id = ?1",
+            params![id, error, now],
+        )
+        .map_err(|e| format!("Set provider last_error error: {e}"))?;
+        Ok(())
+    }
+
     pub fn list_ai_models(
         &self,
         provider_id: &str,
@@ -2848,7 +2909,13 @@ impl Db {
         api_key: &str,
         model: &str,
     ) -> Result<bool, String> {
+        // One-time bootstrap: once it has run (or an admin already manages providers), deleting every
+        // provider must stay deleted across restarts and deploys.
+        if self.get_setting("default_provider_seeded")?.is_some() {
+            return Ok(false);
+        }
         if self.count_ai_providers()? > 0 {
+            self.upsert_setting("default_provider_seeded", "true", "system")?;
             return Ok(false);
         }
         let encrypted = crate::crypto::encrypt_secret(master_key, api_key)?;
@@ -2894,6 +2961,7 @@ impl Db {
             created_at: now,
         })?;
         self.insert_route_target("aegis-auto", &provider_id, &model_id, 100, 100)?;
+        self.upsert_setting("default_provider_seeded", "true", "system")?;
         tracing::info!("Seeded default Xkiro provider into aegis-auto route pool.");
         Ok(true)
     }

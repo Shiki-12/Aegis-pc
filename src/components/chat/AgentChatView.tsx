@@ -71,7 +71,7 @@ export function AgentChatView({
   const [busyPlanId, setBusyPlanId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [hwProfile, setHwProfile] = useState<HardwareProfile | null>(null);
-  const [aiModeLabel, setAiModeLabel] = useState<string>("Aegis Cloud");
+  const [aiModeLabel, setAiModeLabel] = useState<string>(t.chat.modeCloud);
   const [aiSource, setAiSource] = useState<string>("aegis_cloud");
   const [quotaHit, setQuotaHit] = useState<boolean>(false);
 
@@ -134,8 +134,9 @@ export function AgentChatView({
       .getAiProviderConfig()
       .then((cfg) => {
         setAiSource(cfg.source);
-        if (cfg.source === "user_config") setAiModeLabel(t.chat.modeCustom);
-        else if (cfg.source === "aegis_cloud") setAiModeLabel(t.chat.modeCloud);
+        if (cfg.source === "user_config") {
+          setAiModeLabel(`${t.chat.modeCustom} · ${cfg.model}`);
+        } else if (cfg.source === "aegis_cloud") setAiModeLabel(t.chat.modeCloud);
         else if (cfg.source === "env_direct") setAiModeLabel(t.chat.modeEnv);
         else setAiModeLabel(t.chat.modeOffline);
       })

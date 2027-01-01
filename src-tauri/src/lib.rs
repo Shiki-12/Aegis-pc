@@ -486,6 +486,7 @@ pub fn run() {
             agent::client::get_ai_provider_config,
             agent::client::save_ai_provider_config,
             agent::client::test_ai_connection,
+            agent::client::fetch_custom_ai_models,
             agent::get_agent_session_state,
             agent::start_agent_audit,
             agent::approve_and_execute_plan,
