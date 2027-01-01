@@ -2869,6 +2869,30 @@ impl Db {
         Ok(affected > 0)
     }
 
+    /// Never removes a revoked device: the block lives in this row, so deleting it would let the
+    /// same PC register again as active.
+    pub fn delete_client_attestation(&self, device_id: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let affected = conn
+            .execute(
+                "DELETE FROM client_attestations WHERE device_id = ?1 AND revoked = 0",
+                params![device_id],
+            )
+            .map_err(|e| format!("Delete client error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    /// Removes non-revoked devices last seen more than `inactive_days` days ago.
+    pub fn delete_inactive_client_attestations(&self, inactive_days: i64) -> Result<usize, String> {
+        let cutoff = (Utc::now() - Duration::days(inactive_days)).to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "DELETE FROM client_attestations WHERE revoked = 0 AND last_seen_at < ?1",
+            params![cutoff],
+        )
+        .map_err(|e| format!("Clean up clients error: {e}"))
+    }
+
     pub fn list_client_attestations(
         &self,
         search: &str,
