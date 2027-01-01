@@ -626,6 +626,7 @@ mod tests {
                 google_client_id: None,
                 google_client_secret: None,
                 google_web_client_id: None,
+                google_oauth_redirect_uri: "https://api.aegispc.web.id/v1/auth/google/callback".to_string(),
                 resend_api_key: None,
                 email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
                 otp_ttl_minutes: 10,
@@ -647,6 +648,9 @@ mod tests {
             started_at: std::time::Instant::now(),
             attestation: crate::attestation::AttestationStore::default(),
             quota_reservations: crate::quota_guard::QuotaReservations::default(),
+            relay: crate::relay::RelayHub::default(),
+            snapshots: crate::relay::SnapshotCache::default(),
+            mobile_oauth: crate::auth::MobileOAuthStore::default(),
         }
     }
 

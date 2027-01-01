@@ -11,9 +11,9 @@ use crate::rate_limit::{extract_client_ip, short_ip_hash};
 use crate::AppState;
 use argon2::password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
@@ -21,12 +21,122 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration as StdDuration, Instant};
 
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GOOGLE_USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v3/userinfo";
 const GOOGLE_TOKENINFO_URL: &str = "https://oauth2.googleapis.com/tokeninfo";
 const JWT_EXPIRY_DAYS: i64 = 30;
+const MOBILE_OAUTH_TTL: StdDuration = StdDuration::from_secs(600);
+const MOBILE_DEEP_LINK: &str = "aegispc://auth/callback";
+
+#[derive(Clone, Default)]
+pub struct MobileOAuthStore {
+    inner: Arc<Mutex<MobileOAuthInner>>,
+}
+
+#[derive(Default)]
+struct MobileOAuthInner {
+    pending: HashMap<String, PendingMobileOAuth>,
+    exchanges: HashMap<String, MobileExchange>,
+}
+
+struct PendingMobileOAuth {
+    client_state: String,
+    expires_at: Instant,
+}
+
+struct MobileExchange {
+    user_id: String,
+    client_state: String,
+    expires_at: Instant,
+}
+
+impl MobileOAuthStore {
+    fn prune(inner: &mut MobileOAuthInner) {
+        let now = Instant::now();
+        inner.pending.retain(|_, v| v.expires_at > now);
+        inner.exchanges.retain(|_, v| v.expires_at > now);
+    }
+
+    pub fn insert_pending(&self, server_state: String, client_state: String) {
+        if let Ok(mut inner) = self.inner.lock() {
+            Self::prune(&mut inner);
+            inner.pending.insert(
+                server_state,
+                PendingMobileOAuth {
+                    client_state,
+                    expires_at: Instant::now() + MOBILE_OAUTH_TTL,
+                },
+            );
+        }
+    }
+
+    pub fn take_pending(&self, server_state: &str) -> Option<String> {
+        let mut inner = self.inner.lock().ok()?;
+        Self::prune(&mut inner);
+        inner.pending.remove(server_state).map(|v| v.client_state)
+    }
+
+    pub fn insert_exchange(&self, code: String, user_id: String, client_state: String) {
+        if let Ok(mut inner) = self.inner.lock() {
+            Self::prune(&mut inner);
+            inner.exchanges.insert(
+                code,
+                MobileExchange {
+                    user_id,
+                    client_state,
+                    expires_at: Instant::now() + MOBILE_OAUTH_TTL,
+                },
+            );
+        }
+    }
+
+    pub fn take_exchange(&self, code: &str, state: Option<&str>) -> Option<String> {
+        let mut inner = self.inner.lock().ok()?;
+        Self::prune(&mut inner);
+        let entry = inner.exchanges.remove(code)?;
+        if let Some(expected) = state.map(str::trim).filter(|s| !s.is_empty()) {
+            if expected != entry.client_state {
+                return None;
+            }
+        }
+        Some(entry.user_id)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GoogleStartQuery {
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GoogleCallbackQuery {
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+pub fn mobile_callback_redirect(code: &str, state: &str) -> String {
+    format!(
+        "{MOBILE_DEEP_LINK}?code={}&state={}",
+        urlencoding_lite(code),
+        urlencoding_lite(state)
+    )
+}
+
+fn urlencoding_lite(raw: &str) -> String {
+    url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
+}
 pub const OTP_MAX_ATTEMPTS: i64 = 5;
 pub const OTP_HOURLY_LIMIT_PER_EMAIL: i64 = 5;
 pub const PURPOSE_VERIFY_EMAIL: &str = "verify_email";
@@ -45,8 +155,12 @@ pub struct Claims {
 #[serde(rename_all = "camelCase")]
 pub struct GoogleExchangeRequest {
     pub code: String,
+    #[serde(default)]
     pub code_verifier: String,
+    #[serde(default)]
     pub redirect_uri: String,
+    #[serde(default)]
+    pub state: Option<String>,
     #[serde(default)]
     pub device_id: Option<String>,
     #[serde(default)]
@@ -1360,6 +1474,10 @@ pub async fn exchange_google_code(
             .into_response();
     };
 
+    if payload.code_verifier.trim().is_empty() {
+        return exchange_mobile_one_time_code(&state, &headers, &payload);
+    }
+
     if payload.code.trim().is_empty() || payload.code_verifier.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -1497,6 +1615,192 @@ pub async fn exchange_google_code(
     build_auth_success_response(&state, &user)
 }
 
+fn exchange_mobile_one_time_code(
+    state: &AppState,
+    headers: &HeaderMap,
+    payload: &GoogleExchangeRequest,
+) -> Response {
+    let Some(user_id) = state
+        .mobile_oauth
+        .take_exchange(payload.code.trim(), payload.state.as_deref())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "errorCode": "INVALID_EXCHANGE_CODE",
+                "error": "Mobile exchange code is missing, expired, or already used."
+            })),
+        )
+            .into_response();
+    };
+    let user = match state.db.get_user_by_id(&user_id) {
+        Ok(Some(user)) => user,
+        _ => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "ok": false, "error": "Account not found." })),
+            )
+                .into_response();
+        }
+    };
+    if let Err(resp) = upsert_optional_device(
+        &state.db,
+        headers,
+        &user.id,
+        payload.device_id.as_deref(),
+        payload.device_name.as_deref(),
+        payload.os_version.as_deref(),
+        payload.app_version.as_deref(),
+    ) {
+        return resp;
+    }
+    build_auth_success_response(state, &user)
+}
+
+/// `GET /v1/auth/google/start?platform=mobile`
+pub async fn google_oauth_start(
+    State(state): State<AppState>,
+    Query(query): Query<GoogleStartQuery>,
+) -> Response {
+    let platform = query.platform.as_deref().unwrap_or("").trim();
+    if platform != "mobile" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": "platform=mobile is required for the hosted Google start flow. Desktop continues to use loopback PKCE."
+            })),
+        )
+            .into_response();
+    }
+    let Some(client_id) = state.config.google_client_id.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "Google OAuth2 is not configured on this server." })),
+        )
+            .into_response();
+    };
+    let client_state = query
+        .state
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .map(str::to_string)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let server_state = uuid::Uuid::new_v4().to_string();
+    state
+        .mobile_oauth
+        .insert_pending(server_state.clone(), client_state);
+    let mut url = match url::Url::parse("https://accounts.google.com/o/oauth2/v2/auth") {
+        Ok(u) => u,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": "Unable to build Google authorization URL." })),
+            )
+                .into_response();
+        }
+    };
+    url.query_pairs_mut()
+        .append_pair("client_id", client_id)
+        .append_pair("redirect_uri", &state.config.google_oauth_redirect_uri)
+        .append_pair("response_type", "code")
+        .append_pair("scope", "openid email profile")
+        .append_pair("state", &server_state)
+        .append_pair("access_type", "online")
+        .append_pair("prompt", "select_account");
+    Redirect::temporary(url.as_str()).into_response()
+}
+
+/// `GET /v1/auth/google/callback` — Google returns here; mobile apps receive a one-time code on the deep link.
+pub async fn google_oauth_callback(
+    State(state): State<AppState>,
+    Query(query): Query<GoogleCallbackQuery>,
+) -> Response {
+    let fail = |reason: &str| {
+        Redirect::temporary(&format!(
+            "{MOBILE_DEEP_LINK}?error={}",
+            urlencoding_lite(reason)
+        ))
+        .into_response()
+    };
+    if query.error.is_some() {
+        return fail("google_denied");
+    }
+    let Some(server_state) = query.state.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return fail("missing_state");
+    };
+    let Some(client_state) = state.mobile_oauth.take_pending(server_state) else {
+        return fail("invalid_state");
+    };
+    let Some(code) = query.code.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return fail("missing_code");
+    };
+    let (Some(client_id), Some(client_secret)) = (
+        state.config.google_client_id.as_ref(),
+        state.config.google_client_secret.as_ref(),
+    ) else {
+        return fail("oauth_unconfigured");
+    };
+    let form_body = encode_form_body(&[
+        ("code", code),
+        ("client_id", client_id.as_str()),
+        ("client_secret", client_secret.as_str()),
+        ("grant_type", "authorization_code"),
+        ("redirect_uri", state.config.google_oauth_redirect_uri.as_str()),
+    ]);
+    let token_resp = match state
+        .http
+        .post(GOOGLE_TOKEN_URL)
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(form_body)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r,
+        _ => return fail("token_exchange_failed"),
+    };
+    let tokens: GoogleTokenResponse = match token_resp.json().await {
+        Ok(t) => t,
+        Err(_) => return fail("token_payload_invalid"),
+    };
+    let info_resp = match state
+        .http
+        .get(GOOGLE_USERINFO_URL)
+        .bearer_auth(&tokens.access_token)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r,
+        _ => return fail("userinfo_failed"),
+    };
+    let info: GoogleUserInfo = match info_resp.json().await {
+        Ok(u) => u,
+        Err(_) => return fail("userinfo_invalid"),
+    };
+    let email = normalize_email(&info.email.unwrap_or_default());
+    if info.verified_email != Some(true) || !is_valid_email(&email) || info.sub.trim().is_empty() {
+        return fail("email_unverified");
+    }
+    let name = info.name.unwrap_or_else(|| "AegisPC User".to_string());
+    let user = match state
+        .db
+        .upsert_google_user(&info.sub, &email, &name, info.picture.as_deref())
+    {
+        Ok(u) => u,
+        Err(_) => return fail("account_upsert_failed"),
+    };
+    let exchange_code = uuid::Uuid::new_v4().to_string();
+    state
+        .mobile_oauth
+        .insert_exchange(exchange_code.clone(), user.id, client_state.clone());
+    Redirect::temporary(&mobile_callback_redirect(&exchange_code, &client_state)).into_response()
+}
+
 /// `POST /v1/auth/google/web-signin` — Verifies a Google Identity Services `id_token`
 /// against Google's official `tokeninfo` endpoint and issues an AegisPC JWT.
 pub async fn google_web_signin(
@@ -1608,4 +1912,52 @@ pub async fn google_web_signin(
     };
 
     build_auth_success_response(&state, &user)
+}
+
+#[cfg(test)]
+mod mobile_oauth_tests {
+    use super::*;
+
+    #[test]
+    fn mobile_attestation_and_oauth_deep_link_contract() {
+        assert_eq!(
+            crate::attestation::normalize_client_platform(None),
+            "windows"
+        );
+        assert_eq!(
+            crate::attestation::normalize_client_platform(Some("android")),
+            "android"
+        );
+        assert_eq!(
+            crate::attestation::normalize_client_platform(Some("WINDOWS")),
+            "windows"
+        );
+        let link = mobile_callback_redirect("exchange-code-1", "client-state-9");
+        assert!(link.starts_with("aegispc://auth/callback?"));
+        assert!(link.contains("code=exchange-code-1"));
+        assert!(link.contains("state=client-state-9"));
+        assert!(!link.contains("jwt"));
+        assert!(!link.to_ascii_lowercase().contains("bearer"));
+
+        let store = MobileOAuthStore::default();
+        store.insert_pending("server-state".to_string(), "client-state-9".to_string());
+        assert_eq!(
+            store.take_pending("server-state").as_deref(),
+            Some("client-state-9")
+        );
+        store.insert_exchange(
+            "exchange-code-1".to_string(),
+            "user-1".to_string(),
+            "client-state-9".to_string(),
+        );
+        assert_eq!(
+            store
+                .take_exchange("exchange-code-1", Some("client-state-9"))
+                .as_deref(),
+            Some("user-1")
+        );
+        assert!(store
+            .take_exchange("exchange-code-1", Some("client-state-9"))
+            .is_none());
+    }
 }

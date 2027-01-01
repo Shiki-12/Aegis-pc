@@ -23,6 +23,7 @@ pub struct AppConfig {
     pub google_client_id: Option<String>,
     pub google_client_secret: Option<String>,
     pub google_web_client_id: Option<String>,
+    pub google_oauth_redirect_uri: String,
     pub resend_api_key: Option<String>,
     pub email_from: String,
     pub otp_ttl_minutes: i64,
@@ -68,6 +69,8 @@ impl AppConfig {
         let google_client_id = non_empty_env("GOOGLE_CLIENT_ID");
         let google_client_secret = non_empty_env("GOOGLE_CLIENT_SECRET");
         let google_web_client_id = non_empty_env("GOOGLE_WEB_CLIENT_ID");
+        let google_oauth_redirect_uri = non_empty_env("GOOGLE_OAUTH_REDIRECT_URI")
+            .unwrap_or_else(|| "https://api.aegispc.web.id/v1/auth/google/callback".to_string());
 
         let resend_api_key = non_empty_env("RESEND_API_KEY");
         let email_from =
@@ -137,6 +140,7 @@ impl AppConfig {
             google_client_id,
             google_client_secret,
             google_web_client_id,
+            google_oauth_redirect_uri,
             resend_api_key,
             email_from,
             otp_ttl_minutes,
@@ -201,6 +205,7 @@ mod tests {
             google_client_id: None,
             google_client_secret: None,
             google_web_client_id: None,
+            google_oauth_redirect_uri: "https://api.aegispc.web.id/v1/auth/google/callback".to_string(),
             resend_api_key: None,
             email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
             otp_ttl_minutes: 10,

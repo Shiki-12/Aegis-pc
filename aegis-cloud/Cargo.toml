@@ -5,8 +5,9 @@ description = "Lightweight Managed AI Gateway, Google OAuth2 Broker & Cloud Sync
 edition = "2021"
 
 [dependencies]
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "query", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "query", "ws"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

@@ -6,6 +6,7 @@ mod admin;
 mod ai_gateway;
 mod attestation;
 mod auth;
+mod chat_sync;
 mod config;
 mod controls;
 mod crypto;
@@ -14,6 +15,7 @@ mod mailer;
 mod providers;
 mod quota_guard;
 mod rate_limit;
+mod relay;
 mod ssrf;
 
 use axum::http::{header, HeaderName, Method};
@@ -46,6 +48,9 @@ pub struct AppState {
     pub started_at: Instant,
     pub attestation: attestation::AttestationStore,
     pub quota_reservations: quota_guard::QuotaReservations,
+    pub relay: relay::RelayHub,
+    pub snapshots: relay::SnapshotCache,
+    pub mobile_oauth: auth::MobileOAuthStore,
 }
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
@@ -64,8 +69,29 @@ fn build_router(state: AppState) -> Router {
     let default_routes = Router::new()
         .route("/health", get(health))
         .route("/v1/auth/config", get(auth::get_auth_config))
+        .route("/v1/auth/google/start", get(auth::google_oauth_start))
+        .route("/v1/auth/google/callback", get(auth::google_oauth_callback))
         .route("/v1/auth/google/exchange", post(auth::exchange_google_code))
         .route("/v1/auth/google/web-signin", post(auth::google_web_signin))
+        .route("/v1/devices", get(relay::list_devices))
+        .route("/v1/devices/register", post(relay::register_device))
+        .route(
+            "/v1/devices/{device_id}",
+            patch(relay::patch_device).delete(relay::delete_device),
+        )
+        .route("/v1/relay/pair/init", post(relay::pair_init))
+        .route("/v1/relay/pair/claim", post(relay::pair_claim))
+        .route("/v1/relay/pair/{pairing_id}", delete(relay::pair_revoke))
+        .route("/v1/relay/snapshot", post(relay::put_snapshot))
+        .route(
+            "/v1/relay/snapshot/{desktop_device_id}",
+            get(relay::get_snapshot),
+        )
+        .route(
+            "/v1/relay/status/{desktop_device_id}",
+            get(relay::get_status),
+        )
+        .route("/v1/relay/ws", get(relay::relay_ws))
         .route("/v1/auth/register", post(auth::register_email))
         .route("/v1/auth/verify-email", post(auth::verify_email_otp))
         .route("/v1/auth/resend-otp", post(auth::resend_otp))
@@ -170,6 +196,22 @@ fn build_router(state: AppState) -> Router {
         .layer(DefaultBodyLimit::max(MAX_SYNC_BODY_BYTES))
         .layer(RequestBodyLimitLayer::new(MAX_SYNC_BODY_BYTES));
 
+    let chat_routes = Router::new()
+        .route(
+            "/v1/chat/sessions",
+            get(chat_sync::list_sessions).post(chat_sync::upsert_session),
+        )
+        .route(
+            "/v1/chat/sessions/{id}",
+            patch(chat_sync::patch_session).delete(chat_sync::delete_session),
+        )
+        .route(
+            "/v1/chat/sessions/{id}/messages",
+            get(chat_sync::list_messages).post(chat_sync::append_messages),
+        )
+        .layer(DefaultBodyLimit::max(MAX_SYNC_BODY_BYTES))
+        .layer(RequestBodyLimitLayer::new(MAX_SYNC_BODY_BYTES));
+
     let ai_routes = Router::new()
         .route(
             "/v1/ai/chat/completions",
@@ -205,13 +247,22 @@ fn build_router(state: AppState) -> Router {
     Router::new()
         .merge(default_routes)
         .merge(sync_routes)
+        .merge(chat_routes)
         .merge(ai_routes)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             client_gate,
         ))
         .layer(cors)
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
+                tracing::info_span!(
+                    "request",
+                    method = %request.method(),
+                    path = %request.uri().path()
+                )
+            }),
+        )
         .with_state(state)
 }
 
@@ -235,12 +286,14 @@ async fn client_gate(
     }
     let path = request.uri().path().to_string();
     let sync = path == "/v1/account/sync" || path == "/v1/sync";
+    let chat = path.starts_with("/v1/chat/")
+        && request.headers().contains_key(header::AUTHORIZATION);
     // Desktop sign-in may carry a device id; the signature is checked here, before the JSON handler.
     let signed_auth = path == "/v1/auth/google/exchange"
         || (matches!(path.as_str(), "/v1/auth/login" | "/v1/auth/verify-email")
             && attestation::has_attestation_headers(request.headers()));
-    if sync || signed_auth {
-        let limit = if sync {
+    if sync || chat || signed_auth {
+        let limit = if sync || chat {
             MAX_SYNC_BODY_BYTES
         } else {
             MAX_DEFAULT_BODY_BYTES
@@ -337,6 +390,9 @@ async fn main() {
         started_at: Instant::now(),
         attestation: attestation::AttestationStore::default(),
         quota_reservations: quota_guard::QuotaReservations::default(),
+        relay: relay::RelayHub::default(),
+        snapshots: relay::SnapshotCache::default(),
+        mobile_oauth: auth::MobileOAuthStore::default(),
     };
 
     // Periodic retention: traffic events older than 30 days are dropped once a day.
@@ -849,6 +905,7 @@ mod tests {
                 google_client_id: Some("desktop-client-id.apps.googleusercontent.com".to_string()),
                 google_client_secret: Some("desktop-secret".to_string()),
                 google_web_client_id: web_id.map(|s| s.to_string()),
+                google_oauth_redirect_uri: "https://api.aegispc.web.id/v1/auth/google/callback".to_string(),
                 resend_api_key: None,
                 email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
                 otp_ttl_minutes: 10,
@@ -870,6 +927,9 @@ mod tests {
             started_at: Instant::now(),
             attestation: crate::attestation::AttestationStore::default(),
             quota_reservations: crate::quota_guard::QuotaReservations::default(),
+            relay: crate::relay::RelayHub::default(),
+            snapshots: crate::relay::SnapshotCache::default(),
+            mobile_oauth: crate::auth::MobileOAuthStore::default(),
         };
 
         let axum::Json(unset_val) = get_auth_config(State(make_state(None))).await;
@@ -907,6 +967,7 @@ mod tests {
                 google_client_id: None,
                 google_client_secret: None,
                 google_web_client_id: web_id.map(|s| s.to_string()),
+                google_oauth_redirect_uri: "https://api.aegispc.web.id/v1/auth/google/callback".to_string(),
                 resend_api_key: None,
                 email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
                 otp_ttl_minutes: 10,
@@ -928,6 +989,9 @@ mod tests {
             started_at: Instant::now(),
             attestation: crate::attestation::AttestationStore::default(),
             quota_reservations: crate::quota_guard::QuotaReservations::default(),
+            relay: crate::relay::RelayHub::default(),
+            snapshots: crate::relay::SnapshotCache::default(),
+            mobile_oauth: crate::auth::MobileOAuthStore::default(),
         };
 
         let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40000);
@@ -1005,6 +1069,7 @@ mod tests {
                 google_client_id: None,
                 google_client_secret: None,
                 google_web_client_id: None,
+                google_oauth_redirect_uri: "https://api.aegispc.web.id/v1/auth/google/callback".to_string(),
                 resend_api_key: None,
                 email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
                 otp_ttl_minutes: 10,
@@ -1026,6 +1091,9 @@ mod tests {
             started_at: Instant::now(),
             attestation: crate::attestation::AttestationStore::default(),
             quota_reservations: crate::quota_guard::QuotaReservations::default(),
+            relay: crate::relay::RelayHub::default(),
+            snapshots: crate::relay::SnapshotCache::default(),
+            mobile_oauth: crate::auth::MobileOAuthStore::default(),
         }
     }
 
@@ -1072,5 +1140,21 @@ mod tests {
         let (status, body) = call(app, browser).await;
         assert_eq!(status, 200);
         assert_eq!(body["ok"], true);
+    }
+
+    #[tokio::test]
+    async fn devices_require_jwt_and_chat_requires_attestation() {
+        let app = super::build_router(gate_state());
+        let devices = axum::http::Request::builder()
+            .uri("/v1/devices")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(call(app.clone(), devices).await.0, 401);
+
+        let chat = axum::http::Request::builder()
+            .uri("/v1/chat/sessions")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(call(app, chat).await.0, 401);
     }
 }

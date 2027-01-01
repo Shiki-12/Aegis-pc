@@ -456,7 +456,113 @@ fn apply_migrations(conn: &Connection) -> rusqlite::Result<()> {
         ",
     )?;
 
-    apply_admin_migrations(conn)
+    apply_admin_migrations(conn)?;
+    apply_relay_migrations(conn)
+}
+
+fn apply_relay_migrations(conn: &Connection) -> rusqlite::Result<()> {
+    ensure_column(
+        conn,
+        "user_devices",
+        "device_type",
+        "TEXT NOT NULL DEFAULT 'desktop_windows'",
+    )?;
+    ensure_column(conn, "user_devices", "os_info", "TEXT")?;
+    ensure_column(conn, "user_devices", "public_key_x25519", "TEXT")?;
+    ensure_column(
+        conn,
+        "user_devices",
+        "cloud_remote_enabled",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        conn,
+        "user_devices",
+        "allow_remote_control",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        conn,
+        "user_devices",
+        "created_at",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    conn.execute(
+        "UPDATE user_devices SET created_at = last_seen_at WHERE created_at = '' OR created_at IS NULL",
+        [],
+    )?;
+    conn.execute(
+        "UPDATE user_devices SET os_info = os_version WHERE os_info IS NULL OR os_info = ''",
+        [],
+    )?;
+    ensure_column(
+        conn,
+        "client_attestations",
+        "platform",
+        "TEXT NOT NULL DEFAULT 'windows'",
+    )?;
+
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS relay_pairings (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            desktop_device_id TEXT NOT NULL REFERENCES user_devices(id) ON DELETE CASCADE,
+            mobile_device_id TEXT NOT NULL REFERENCES user_devices(id) ON DELETE CASCADE,
+            desktop_public_key TEXT NOT NULL,
+            mobile_public_key TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            revoked_at TEXT,
+            UNIQUE(desktop_device_id, mobile_device_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_relay_pairings_user
+            ON relay_pairings(user_id, revoked_at);
+
+        CREATE TABLE IF NOT EXISTS relay_pair_codes (
+            code TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            desktop_device_id TEXT NOT NULL,
+            desktop_public_key TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            used_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_relay_pair_codes_user
+            ON relay_pair_codes(user_id, expires_at);
+
+        CREATE TABLE IF NOT EXISTS chat_sessions (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            title_encrypted TEXT NOT NULL,
+            target_device_id TEXT,
+            status TEXT NOT NULL DEFAULT 'idle',
+            pending_task_encrypted TEXT,
+            origin_device_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            deleted_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_chat_sessions_user_updated
+            ON chat_sessions(user_id, updated_at);
+
+        CREATE TABLE IF NOT EXISTS chat_messages (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content_encrypted TEXT NOT NULL,
+            metadata_encrypted TEXT,
+            origin_device_id TEXT,
+            seq INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_chat_messages_session_seq
+            ON chat_messages(session_id, seq);
+
+        INSERT OR IGNORE INTO system_settings (key, value, updated_at, updated_by)
+        VALUES ('cloud_relay_enabled', 'true', datetime('now'), 'system');
+        ",
+    )?;
+    Ok(())
 }
 
 fn map_user_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserRecord> {
@@ -1302,6 +1408,7 @@ impl Db {
             auto_routing_strategy,
             circuit_breaker_threshold,
             circuit_breaker_cooldown_secs,
+            cloud_relay_enabled: self.switch_enabled("cloud_relay_enabled"),
         }
     }
 
@@ -1549,6 +1656,7 @@ pub struct RuntimeControls {
     pub auto_routing_strategy: String,
     pub circuit_breaker_threshold: u32,
     pub circuit_breaker_cooldown_secs: u64,
+    pub cloud_relay_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2302,6 +2410,7 @@ pub struct ClientAttestationRecord {
     pub secret_encrypted: String,
     pub app_version: Option<String>,
     pub os_info: Option<String>,
+    pub platform: String,
     pub revoked: bool,
     pub revoked_reason: Option<String>,
     pub first_seen_at: String,
@@ -2855,7 +2964,7 @@ impl Db {
         let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
         conn.query_row(
             "SELECT device_id, secret_encrypted, app_version, os_info, revoked, revoked_reason,
-                    first_seen_at, last_seen_at, request_count
+                    first_seen_at, last_seen_at, request_count, COALESCE(platform, 'windows')
              FROM client_attestations WHERE device_id = ?1",
             params![device_id],
             |row| {
@@ -2869,6 +2978,7 @@ impl Db {
                     first_seen_at: row.get(6)?,
                     last_seen_at: row.get(7)?,
                     request_count: row.get(8)?,
+                    platform: row.get(9)?,
                 })
             },
         )
@@ -2883,19 +2993,38 @@ impl Db {
         app_version: Option<&str>,
         os_info: Option<&str>,
     ) -> Result<(), String> {
+        self.upsert_client_attestation_with_platform(
+            device_id,
+            secret_encrypted,
+            app_version,
+            os_info,
+            "windows",
+        )
+    }
+
+    pub fn upsert_client_attestation_with_platform(
+        &self,
+        device_id: &str,
+        secret_encrypted: &str,
+        app_version: Option<&str>,
+        os_info: Option<&str>,
+        platform: &str,
+    ) -> Result<(), String> {
         let now = Utc::now().to_rfc3339();
+        let platform = if platform == "android" { "android" } else { "windows" };
         let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
         conn.execute(
             "INSERT INTO client_attestations (
-                device_id, secret_encrypted, app_version, os_info, revoked, revoked_reason,
+                device_id, secret_encrypted, app_version, os_info, platform, revoked, revoked_reason,
                 first_seen_at, last_seen_at, request_count
-             ) VALUES (?1, ?2, ?3, ?4, 0, NULL, ?5, ?5, 0)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 0, NULL, ?6, ?6, 0)
              ON CONFLICT(device_id) DO UPDATE SET
                 secret_encrypted = excluded.secret_encrypted,
                 app_version = excluded.app_version,
                 os_info = excluded.os_info,
+                platform = excluded.platform,
                 last_seen_at = excluded.last_seen_at",
-            params![device_id, secret_encrypted, app_version, os_info, now],
+            params![device_id, secret_encrypted, app_version, os_info, platform, now],
         )
         .map_err(|e| format!("Upsert client attestation error: {e}"))?;
         Ok(())
@@ -2963,7 +3092,7 @@ impl Db {
         let mut stmt = conn
             .prepare(
                 "SELECT device_id, secret_encrypted, app_version, os_info, revoked, revoked_reason,
-                        first_seen_at, last_seen_at, request_count
+                        first_seen_at, last_seen_at, request_count, COALESCE(platform, 'windows')
                  FROM client_attestations
                  WHERE (?1 = '%%' OR LOWER(device_id) LIKE ?1 OR LOWER(COALESCE(app_version, '')) LIKE ?1)
                  ORDER BY last_seen_at DESC",
@@ -2981,10 +3110,734 @@ impl Db {
                     first_seen_at: row.get(6)?,
                     last_seen_at: row.get(7)?,
                     request_count: row.get(8)?,
+                    platform: row.get(9)?,
                 })
             })
             .map_err(|e| format!("Read client devices error: {e}"))?;
         Ok(rows.flatten().collect())
     }
 
+    pub fn count_user_devices(&self) -> Result<i64, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.query_row("SELECT COUNT(*) FROM user_devices", [], |row| row.get(0))
+            .map_err(|e| format!("Count user devices error: {e}"))
+    }
+
+    pub fn get_relay_device(
+        &self,
+        user_id: &str,
+        device_id: &str,
+    ) -> Result<Option<RelayDeviceRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.query_row(
+            "SELECT id, user_id, device_type, device_name, COALESCE(os_info, os_version), app_version,
+                    public_key_x25519, cloud_remote_enabled, allow_remote_control, last_seen_at, created_at
+             FROM user_devices WHERE id = ?1 AND user_id = ?2",
+            params![device_id, user_id],
+            map_relay_device_row,
+        )
+        .optional()
+        .map_err(|e| format!("Get relay device error: {e}"))
+    }
+
+    pub fn list_relay_devices(&self, user_id: &str) -> Result<Vec<RelayDeviceRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, user_id, device_type, device_name, COALESCE(os_info, os_version), app_version,
+                        public_key_x25519, cloud_remote_enabled, allow_remote_control, last_seen_at, created_at
+                 FROM user_devices WHERE user_id = ?1 ORDER BY last_seen_at DESC",
+            )
+            .map_err(|e| format!("Prepare relay devices error: {e}"))?;
+        let rows = stmt
+            .query_map(params![user_id], map_relay_device_row)
+            .map_err(|e| format!("Read relay devices error: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    /// Registers or updates a device. New devices are rejected when the account already has 3.
+    pub fn register_relay_device(
+        &self,
+        user_id: &str,
+        input: &RelayDeviceInput,
+    ) -> Result<DeviceRegisterOutcome, String> {
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Begin device tx error: {e}"))?;
+
+        let owner: Option<String> = tx
+            .query_row(
+                "SELECT user_id FROM user_devices WHERE id = ?1",
+                params![input.device_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Lookup device owner error: {e}"))?;
+        if let Some(owner) = owner.as_deref() {
+            if owner != user_id {
+                return Ok(DeviceRegisterOutcome::OwnedByAnotherAccount);
+            }
+        } else {
+            let count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM user_devices WHERE user_id = ?1",
+                    params![user_id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("Count devices error: {e}"))?;
+            if count >= 3 {
+                let devices = list_relay_devices_locked(&tx, user_id)?;
+                return Ok(DeviceRegisterOutcome::LimitReached(devices));
+            }
+        }
+
+        tx.execute(
+            "INSERT INTO user_devices (
+                id, user_id, device_name, os_version, app_version, last_seen_at,
+                device_type, os_info, public_key_x25519, cloud_remote_enabled,
+                allow_remote_control, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?4, ?8, ?9, ?10, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                device_name = excluded.device_name,
+                os_version = excluded.os_version,
+                app_version = excluded.app_version,
+                last_seen_at = excluded.last_seen_at,
+                device_type = excluded.device_type,
+                os_info = excluded.os_info,
+                public_key_x25519 = COALESCE(excluded.public_key_x25519, user_devices.public_key_x25519),
+                cloud_remote_enabled = excluded.cloud_remote_enabled,
+                allow_remote_control = excluded.allow_remote_control
+             WHERE user_devices.user_id = excluded.user_id",
+            params![
+                input.device_id,
+                user_id,
+                input.device_name,
+                input.os_info,
+                input.app_version,
+                now,
+                input.device_type,
+                input.public_key_x25519,
+                input.cloud_remote_enabled as i64,
+                input.allow_remote_control as i64,
+            ],
+        )
+        .map_err(|e| format!("Register device error: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("Commit device tx error: {e}"))?;
+        drop(conn);
+        let device = self
+            .get_relay_device(user_id, &input.device_id)?
+            .ok_or_else(|| "Registered device was not stored.".to_string())?;
+        Ok(DeviceRegisterOutcome::Saved(device))
+    }
+
+    pub fn patch_relay_device(
+        &self,
+        user_id: &str,
+        device_id: &str,
+        patch: &RelayDevicePatch,
+    ) -> Result<Option<RelayDeviceRecord>, String> {
+        let Some(current) = self.get_relay_device(user_id, device_id)? else {
+            return Ok(None);
+        };
+        let now = Utc::now().to_rfc3339();
+        let device_name = patch
+            .device_name
+            .clone()
+            .unwrap_or(current.device_name);
+        let public_key = patch
+            .public_key_x25519
+            .clone()
+            .or(current.public_key_x25519);
+        let cloud_remote = patch
+            .cloud_remote_enabled
+            .unwrap_or(current.cloud_remote_enabled);
+        let allow_control = patch
+            .allow_remote_control
+            .unwrap_or(current.allow_remote_control);
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "UPDATE user_devices
+             SET device_name = ?3, public_key_x25519 = ?4, cloud_remote_enabled = ?5,
+                 allow_remote_control = ?6, last_seen_at = ?7
+             WHERE id = ?1 AND user_id = ?2",
+            params![
+                device_id,
+                user_id,
+                device_name,
+                public_key,
+                cloud_remote as i64,
+                allow_control as i64,
+                now
+            ],
+        )
+        .map_err(|e| format!("Patch device error: {e}"))?;
+        drop(conn);
+        self.get_relay_device(user_id, device_id)
+    }
+
+    pub fn delete_relay_device(&self, user_id: &str, device_id: &str) -> Result<bool, String> {
+        let mut conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Begin delete device tx error: {e}"))?;
+        tx.execute(
+            "DELETE FROM relay_pairings WHERE user_id = ?1 AND (desktop_device_id = ?2 OR mobile_device_id = ?2)",
+            params![user_id, device_id],
+        )
+        .map_err(|e| format!("Delete device pairings error: {e}"))?;
+        tx.execute(
+            "DELETE FROM relay_pair_codes WHERE user_id = ?1 AND desktop_device_id = ?2",
+            params![user_id, device_id],
+        )
+        .map_err(|e| format!("Delete device pair codes error: {e}"))?;
+        let affected = tx
+            .execute(
+                "DELETE FROM user_devices WHERE id = ?1 AND user_id = ?2",
+                params![device_id, user_id],
+            )
+            .map_err(|e| format!("Delete relay device error: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("Commit delete device error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    pub fn insert_pair_code(
+        &self,
+        code: &str,
+        user_id: &str,
+        desktop_device_id: &str,
+        desktop_public_key: &str,
+        expires_at: &str,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "INSERT INTO relay_pair_codes (code, user_id, desktop_device_id, desktop_public_key, expires_at, used_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
+            params![code, user_id, desktop_device_id, desktop_public_key, expires_at],
+        )
+        .map_err(|e| format!("Insert pair code error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn get_pair_code(&self, code: &str) -> Result<Option<PairCodeRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.query_row(
+            "SELECT code, user_id, desktop_device_id, desktop_public_key, expires_at, used_at
+             FROM relay_pair_codes WHERE code = ?1",
+            params![code],
+            |row| {
+                Ok(PairCodeRecord {
+                    code: row.get(0)?,
+                    user_id: row.get(1)?,
+                    desktop_device_id: row.get(2)?,
+                    desktop_public_key: row.get(3)?,
+                    expires_at: row.get(4)?,
+                    used_at: row.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| format!("Get pair code error: {e}"))
+    }
+
+    pub fn claim_pair_code(
+        &self,
+        code: &str,
+        user_id: &str,
+        mobile_device_id: &str,
+        mobile_public_key: &str,
+    ) -> Result<ClaimPairOutcome, String> {
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Begin pair claim tx error: {e}"))?;
+        let record: Option<PairCodeRecord> = tx
+            .query_row(
+                "SELECT code, user_id, desktop_device_id, desktop_public_key, expires_at, used_at
+                 FROM relay_pair_codes WHERE code = ?1",
+                params![code],
+                |row| {
+                    Ok(PairCodeRecord {
+                        code: row.get(0)?,
+                        user_id: row.get(1)?,
+                        desktop_device_id: row.get(2)?,
+                        desktop_public_key: row.get(3)?,
+                        expires_at: row.get(4)?,
+                        used_at: row.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("Read pair code error: {e}"))?;
+        let Some(record) = record else {
+            return Ok(ClaimPairOutcome::Invalid);
+        };
+        if record.user_id != user_id {
+            return Ok(ClaimPairOutcome::WrongAccount);
+        }
+        if record.used_at.is_some() || record.expires_at <= now {
+            return Ok(ClaimPairOutcome::Invalid);
+        }
+        let pairing_id = Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO relay_pairings (
+                id, user_id, desktop_device_id, mobile_device_id, desktop_public_key,
+                mobile_public_key, created_at, revoked_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
+             ON CONFLICT(desktop_device_id, mobile_device_id) DO UPDATE SET
+                desktop_public_key = excluded.desktop_public_key,
+                mobile_public_key = excluded.mobile_public_key,
+                revoked_at = NULL,
+                created_at = excluded.created_at",
+            params![
+                pairing_id,
+                user_id,
+                record.desktop_device_id,
+                mobile_device_id,
+                record.desktop_public_key,
+                mobile_public_key,
+                now
+            ],
+        )
+        .map_err(|e| format!("Insert pairing error: {e}"))?;
+        tx.execute(
+            "UPDATE relay_pair_codes SET used_at = ?2 WHERE code = ?1",
+            params![code, now],
+        )
+        .map_err(|e| format!("Consume pair code error: {e}"))?;
+        let stored_id: String = tx
+            .query_row(
+                "SELECT id FROM relay_pairings WHERE desktop_device_id = ?1 AND mobile_device_id = ?2",
+                params![record.desktop_device_id, mobile_device_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Read pairing id error: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("Commit pair claim error: {e}"))?;
+        Ok(ClaimPairOutcome::Paired {
+            pairing_id: stored_id,
+            desktop_device_id: record.desktop_device_id,
+            desktop_public_key: record.desktop_public_key,
+        })
+    }
+
+    pub fn list_active_pairings(&self, user_id: &str) -> Result<Vec<RelayPairingRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, user_id, desktop_device_id, mobile_device_id, desktop_public_key,
+                        mobile_public_key, created_at, revoked_at
+                 FROM relay_pairings WHERE user_id = ?1 AND revoked_at IS NULL
+                 ORDER BY created_at DESC",
+            )
+            .map_err(|e| format!("Prepare pairings error: {e}"))?;
+        let rows = stmt
+            .query_map(params![user_id], map_pairing_row)
+            .map_err(|e| format!("Read pairings error: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn devices_are_paired(
+        &self,
+        user_id: &str,
+        a: &str,
+        b: &str,
+    ) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM relay_pairings
+                 WHERE user_id = ?1 AND revoked_at IS NULL
+                   AND ((desktop_device_id = ?2 AND mobile_device_id = ?3)
+                     OR (desktop_device_id = ?3 AND mobile_device_id = ?2))",
+                params![user_id, a, b],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Pairing lookup error: {e}"))?;
+        Ok(found.is_some())
+    }
+
+    pub fn revoke_pairing(&self, user_id: &str, pairing_id: &str) -> Result<bool, String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let affected = conn
+            .execute(
+                "UPDATE relay_pairings SET revoked_at = ?3
+                 WHERE id = ?1 AND user_id = ?2 AND revoked_at IS NULL",
+                params![pairing_id, user_id, now],
+            )
+            .map_err(|e| format!("Revoke pairing error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    pub fn upsert_chat_session(&self, row: &ChatSessionRow) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "INSERT INTO chat_sessions (
+                id, user_id, title_encrypted, target_device_id, status, pending_task_encrypted,
+                origin_device_id, created_at, updated_at, deleted_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                title_encrypted = excluded.title_encrypted,
+                target_device_id = excluded.target_device_id,
+                status = excluded.status,
+                pending_task_encrypted = excluded.pending_task_encrypted,
+                origin_device_id = COALESCE(excluded.origin_device_id, chat_sessions.origin_device_id),
+                updated_at = excluded.updated_at,
+                deleted_at = excluded.deleted_at
+             WHERE chat_sessions.user_id = excluded.user_id",
+            params![
+                row.id,
+                row.user_id,
+                row.title_encrypted,
+                row.target_device_id,
+                row.status,
+                row.pending_task_encrypted,
+                row.origin_device_id,
+                row.created_at,
+                row.updated_at,
+                row.deleted_at
+            ],
+        )
+        .map_err(|e| format!("Upsert chat session error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn get_chat_session(
+        &self,
+        user_id: &str,
+        session_id: &str,
+    ) -> Result<Option<ChatSessionRow>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.query_row(
+            "SELECT id, user_id, title_encrypted, target_device_id, status, pending_task_encrypted,
+                    origin_device_id, created_at, updated_at, deleted_at
+             FROM chat_sessions WHERE id = ?1 AND user_id = ?2",
+            params![session_id, user_id],
+            map_chat_session_row,
+        )
+        .optional()
+        .map_err(|e| format!("Get chat session error: {e}"))
+    }
+
+    pub fn get_chat_session_any(&self, session_id: &str) -> Result<Option<ChatSessionRow>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.query_row(
+            "SELECT id, user_id, title_encrypted, target_device_id, status, pending_task_encrypted,
+                    origin_device_id, created_at, updated_at, deleted_at
+             FROM chat_sessions WHERE id = ?1",
+            params![session_id],
+            map_chat_session_row,
+        )
+        .optional()
+        .map_err(|e| format!("Get chat session error: {e}"))
+    }
+
+    pub fn list_chat_sessions(
+        &self,
+        user_id: &str,
+        since: Option<&str>,
+        include_deleted: bool,
+    ) -> Result<Vec<ChatSessionRow>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, user_id, title_encrypted, target_device_id, status, pending_task_encrypted,
+                        origin_device_id, created_at, updated_at, deleted_at
+                 FROM chat_sessions
+                 WHERE user_id = ?1
+                   AND (?2 IS NULL OR updated_at > ?2)
+                   AND (?3 = 1 OR deleted_at IS NULL)
+                 ORDER BY updated_at DESC",
+            )
+            .map_err(|e| format!("Prepare chat sessions error: {e}"))?;
+        let rows = stmt
+            .query_map(
+                params![user_id, since, include_deleted as i64],
+                map_chat_session_row,
+            )
+            .map_err(|e| format!("Read chat sessions error: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn soft_delete_chat_session(&self, user_id: &str, session_id: &str) -> Result<bool, String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let affected = conn
+            .execute(
+                "UPDATE chat_sessions SET deleted_at = ?3, updated_at = ?3
+                 WHERE id = ?1 AND user_id = ?2 AND deleted_at IS NULL",
+                params![session_id, user_id, now],
+            )
+            .map_err(|e| format!("Delete chat session error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    pub fn next_chat_seq(&self, session_id: &str) -> Result<i64, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let max: Option<i64> = conn
+            .query_row(
+                "SELECT MAX(seq) FROM chat_messages WHERE session_id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Read chat seq error: {e}"))?;
+        Ok(max.unwrap_or(0) + 1)
+    }
+
+    pub fn insert_chat_message(&self, row: &ChatMessageRow) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT id FROM chat_messages WHERE id = ?1",
+                params![row.id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Lookup chat message error: {e}"))?;
+        if existing.is_some() {
+            return Ok(false);
+        }
+        conn.execute(
+            "INSERT INTO chat_messages (
+                id, session_id, user_id, role, content_encrypted, metadata_encrypted,
+                origin_device_id, seq, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                row.id,
+                row.session_id,
+                row.user_id,
+                row.role,
+                row.content_encrypted,
+                row.metadata_encrypted,
+                row.origin_device_id,
+                row.seq,
+                row.created_at
+            ],
+        )
+        .map_err(|e| format!("Insert chat message error: {e}"))?;
+        conn.execute(
+            "UPDATE chat_sessions SET updated_at = ?2 WHERE id = ?1",
+            params![row.session_id, row.created_at],
+        )
+        .map_err(|e| format!("Touch chat session error: {e}"))?;
+        Ok(true)
+    }
+
+    pub fn list_chat_messages(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        after_seq: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatMessageRow>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, session_id, user_id, role, content_encrypted, metadata_encrypted,
+                        origin_device_id, seq, created_at
+                 FROM chat_messages
+                 WHERE session_id = ?1 AND user_id = ?2 AND seq > ?3
+                 ORDER BY seq ASC LIMIT ?4",
+            )
+            .map_err(|e| format!("Prepare chat messages error: {e}"))?;
+        let rows = stmt
+            .query_map(params![session_id, user_id, after_seq, limit], map_chat_message_row)
+            .map_err(|e| format!("Read chat messages error: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    #[cfg(test)]
+    pub fn raw_chat_title_ciphertext(&self, session_id: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.query_row(
+            "SELECT title_encrypted FROM chat_sessions WHERE id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("Read raw chat title error: {e}"))
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayDeviceRecord {
+    pub id: String,
+    pub user_id: String,
+    pub device_type: String,
+    pub device_name: String,
+    pub os_info: Option<String>,
+    pub app_version: String,
+    pub public_key_x25519: Option<String>,
+    pub cloud_remote_enabled: bool,
+    pub allow_remote_control: bool,
+    pub last_seen_at: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RelayDeviceInput {
+    pub device_id: String,
+    pub device_type: String,
+    pub device_name: String,
+    pub os_info: String,
+    pub app_version: String,
+    pub public_key_x25519: Option<String>,
+    pub cloud_remote_enabled: bool,
+    pub allow_remote_control: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RelayDevicePatch {
+    pub device_name: Option<String>,
+    pub public_key_x25519: Option<String>,
+    pub cloud_remote_enabled: Option<bool>,
+    pub allow_remote_control: Option<bool>,
+}
+
+pub enum DeviceRegisterOutcome {
+    Saved(RelayDeviceRecord),
+    LimitReached(Vec<RelayDeviceRecord>),
+    OwnedByAnotherAccount,
+}
+
+#[derive(Debug, Clone)]
+pub struct PairCodeRecord {
+    pub code: String,
+    pub user_id: String,
+    pub desktop_device_id: String,
+    pub desktop_public_key: String,
+    pub expires_at: String,
+    pub used_at: Option<String>,
+}
+
+pub enum ClaimPairOutcome {
+    Paired {
+        pairing_id: String,
+        desktop_device_id: String,
+        desktop_public_key: String,
+    },
+    Invalid,
+    WrongAccount,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayPairingRecord {
+    pub id: String,
+    pub user_id: String,
+    pub desktop_device_id: String,
+    pub mobile_device_id: String,
+    pub desktop_public_key: String,
+    pub mobile_public_key: String,
+    pub created_at: String,
+    pub revoked_at: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatSessionRow {
+    pub id: String,
+    pub user_id: String,
+    pub title_encrypted: String,
+    pub target_device_id: Option<String>,
+    pub status: String,
+    pub pending_task_encrypted: Option<String>,
+    pub origin_device_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub deleted_at: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatMessageRow {
+    pub id: String,
+    pub session_id: String,
+    pub user_id: String,
+    pub role: String,
+    pub content_encrypted: String,
+    pub metadata_encrypted: Option<String>,
+    pub origin_device_id: Option<String>,
+    pub seq: i64,
+    pub created_at: String,
+}
+
+fn map_relay_device_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RelayDeviceRecord> {
+    Ok(RelayDeviceRecord {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        device_type: row.get(2)?,
+        device_name: row.get(3)?,
+        os_info: row.get(4)?,
+        app_version: row.get(5)?,
+        public_key_x25519: row.get(6)?,
+        cloud_remote_enabled: row.get::<_, i64>(7)? != 0,
+        allow_remote_control: row.get::<_, i64>(8)? != 0,
+        last_seen_at: row.get(9)?,
+        created_at: row.get(10)?,
+    })
+}
+
+fn list_relay_devices_locked(
+    tx: &rusqlite::Transaction<'_>,
+    user_id: &str,
+) -> Result<Vec<RelayDeviceRecord>, String> {
+    let mut stmt = tx
+        .prepare(
+            "SELECT id, user_id, device_type, device_name, COALESCE(os_info, os_version), app_version,
+                    public_key_x25519, cloud_remote_enabled, allow_remote_control, last_seen_at, created_at
+             FROM user_devices WHERE user_id = ?1 ORDER BY last_seen_at DESC",
+        )
+        .map_err(|e| format!("Prepare limit devices error: {e}"))?;
+    let rows = stmt
+        .query_map(params![user_id], map_relay_device_row)
+        .map_err(|e| format!("Read limit devices error: {e}"))?;
+    Ok(rows.flatten().collect())
+}
+
+fn map_pairing_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RelayPairingRecord> {
+    Ok(RelayPairingRecord {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        desktop_device_id: row.get(2)?,
+        mobile_device_id: row.get(3)?,
+        desktop_public_key: row.get(4)?,
+        mobile_public_key: row.get(5)?,
+        created_at: row.get(6)?,
+        revoked_at: row.get(7)?,
+    })
+}
+
+fn map_chat_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSessionRow> {
+    Ok(ChatSessionRow {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        title_encrypted: row.get(2)?,
+        target_device_id: row.get(3)?,
+        status: row.get(4)?,
+        pending_task_encrypted: row.get(5)?,
+        origin_device_id: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+        deleted_at: row.get(9)?,
+    })
+}
+
+fn map_chat_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessageRow> {
+    Ok(ChatMessageRow {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        user_id: row.get(2)?,
+        role: row.get(3)?,
+        content_encrypted: row.get(4)?,
+        metadata_encrypted: row.get(5)?,
+        origin_device_id: row.get(6)?,
+        seq: row.get(7)?,
+        created_at: row.get(8)?,
+    })
 }

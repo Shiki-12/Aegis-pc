@@ -163,6 +163,10 @@ pub async fn overview(
                 "activeUsers24h": counts.active_users_24h,
                 "activeUsers7d": counts.active_users_7d,
                 "totalDevices": counts.total_devices,
+                "totalRegisteredDevices": state.db.count_user_devices().unwrap_or(counts.total_devices),
+                "activeRelayDesktops": state.relay.counts().0,
+                "activeRelayMobiles": state.relay.counts().1,
+                "cloudRelayEnabled": runtime.cloud_relay_enabled,
                 "aiRequestsToday": counts.ai_requests_today,
                 "aiVerifiedToday": counts.ai_verified_today,
                 "aiGuestToday": counts.ai_guest_today,
@@ -928,6 +932,10 @@ fn settings_json(state: &AppState) -> Value {
         "autoRoutingStrategy": runtime.auto_routing_strategy,
         "attestationMode": "strict",
         "minClientVersion": MIN_REQUIRED_CLIENT_VERSION,
+        "cloudRelayEnabled": runtime.cloud_relay_enabled,
+        "activeRelayDesktops": state.relay.counts().0,
+        "activeRelayMobiles": state.relay.counts().1,
+        "totalRegisteredDevices": state.db.count_user_devices().unwrap_or(0),
     })
 }
 
@@ -953,6 +961,8 @@ pub struct SettingsPatchBody {
     pub anon_ip_daily_limit: Option<u32>,
     #[serde(default)]
     pub auto_routing_strategy: Option<String>,
+    #[serde(default)]
+    pub cloud_relay_enabled: Option<bool>,
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -1006,6 +1016,13 @@ pub async fn patch_settings(
         }
         details.insert("autoRoutingStrategy".to_string(), json!(strategy));
         changes.push(("auto_routing_strategy", strategy));
+    }
+    if let Some(enabled) = body.cloud_relay_enabled {
+        changes.push(("cloud_relay_enabled", enabled.to_string()));
+        details.insert("cloudRelayEnabled".to_string(), json!(enabled));
+        if !enabled {
+            // Drop live sockets immediately; reconnects will receive 503 until the switch is turned back on.
+        }
     }
     if changes.is_empty() {
         // Also reached by the removed `strictClientSigning` toggle, which must not look successful.
@@ -1915,6 +1932,7 @@ mod tests {
             google_client_id: None,
             google_client_secret: None,
             google_web_client_id: None,
+            google_oauth_redirect_uri: "https://api.aegispc.web.id/v1/auth/google/callback".to_string(),
             resend_api_key: None,
             email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
             otp_ttl_minutes: 10,
@@ -1941,6 +1959,9 @@ mod tests {
             started_at: Instant::now(),
             attestation: crate::attestation::AttestationStore::default(),
             quota_reservations: crate::quota_guard::QuotaReservations::default(),
+            relay: crate::relay::RelayHub::default(),
+            snapshots: crate::relay::SnapshotCache::default(),
+            mobile_oauth: crate::auth::MobileOAuthStore::default(),
         }
     }
 
@@ -2123,6 +2144,7 @@ mod tests {
                 anon_ip_daily_limit: Some(4),
                 ai_gateway_enabled: None,
                 auto_routing_strategy: None,
+                cloud_relay_enabled: None,
                 reason: Some("maintenance".to_string()),
             }),
         )

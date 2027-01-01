@@ -195,6 +195,16 @@ pub struct RegisterRequest {
     /// Hex HMAC-SHA256 keyed with `CLIENT_APP_SECRET` over `REGISTER\nchallengeId\ndeviceId\npowNonce\nappVersion`.
     #[serde(default)]
     pub proof: String,
+    /// `windows` (default, desktop v1.2.1) or `android`.
+    #[serde(default)]
+    pub platform: Option<String>,
+}
+
+pub fn normalize_client_platform(raw: Option<&str>) -> &'static str {
+    match raw.map(str::trim).unwrap_or("").to_ascii_lowercase().as_str() {
+        "android" => "android",
+        _ => "windows",
+    }
 }
 
 /// `POST /v1/client/challenge`
@@ -328,11 +338,12 @@ pub async fn register_client(
         Ok(v) => v,
         Err(e) => return internal_error("encrypt device secret", &e),
     };
-    if let Err(e) = state.db.upsert_client_attestation(
+    if let Err(e) = state.db.upsert_client_attestation_with_platform(
         &device_id,
         &encrypted,
         payload.app_version.as_deref().map(str::trim),
         os_info.as_deref(),
+        normalize_client_platform(payload.platform.as_deref()),
     ) {
         return internal_error("store client attestation", &e);
     }
@@ -342,6 +353,7 @@ pub async fn register_client(
         Json(json!({
             "deviceId": device_id,
             "deviceSecret": device_secret,
+            "platform": normalize_client_platform(payload.platform.as_deref()),
         })),
     )
         .into_response()
@@ -546,6 +558,7 @@ mod tests {
                 google_client_id: None,
                 google_client_secret: None,
                 google_web_client_id: None,
+                google_oauth_redirect_uri: "https://api.aegispc.web.id/v1/auth/google/callback".to_string(),
                 resend_api_key: None,
                 email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
                 otp_ttl_minutes: 10,
@@ -567,6 +580,9 @@ mod tests {
             started_at: Instant::now(),
             attestation: AttestationStore::default(),
             quota_reservations: crate::quota_guard::QuotaReservations::default(),
+            relay: crate::relay::RelayHub::default(),
+            snapshots: crate::relay::SnapshotCache::default(),
+            mobile_oauth: crate::auth::MobileOAuthStore::default(),
         }
     }
 
@@ -609,6 +625,7 @@ mod tests {
                 app_version: Some("1.2.0".to_string()),
                 os_info: Some("Windows".to_string()),
                 proof: String::new(),
+                platform: None,
             }),
         )
         .await;
@@ -636,6 +653,7 @@ mod tests {
                 app_version: Some("1.2.0".to_string()),
                 os_info: Some("Windows".to_string()),
                 proof,
+                platform: None,
             }),
         )
         .await;
