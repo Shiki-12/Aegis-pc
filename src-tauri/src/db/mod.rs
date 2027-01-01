@@ -207,6 +207,20 @@ fn apply_pragmas_and_migrations(conn: &Connection) -> rusqlite::Result<()> {
 
         CREATE INDEX IF NOT EXISTS idx_chat_messages_session
             ON chat_messages(session_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS relay_messages (
+            message_id TEXT PRIMARY KEY,
+            direction TEXT NOT NULL,
+            mobile_device_id TEXT NOT NULL,
+            sender_name TEXT NOT NULL,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            urgent INTEGER NOT NULL DEFAULT 0,
+            timestamp_ms INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_relay_messages_ts
+            ON relay_messages(timestamp_ms DESC);
         ",
     )?;
 
@@ -1133,6 +1147,87 @@ impl DbState {
             .map_err(|e| format!("Failed to update chat message plan: {e}"))?;
         Ok(changed > 0)
     }
+
+    pub fn insert_relay_message(&self, msg: &DbRelayMessage) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let Some(ref conn) = *guard else {
+            return Err("Database unavailable".to_string());
+        };
+        conn.execute(
+            "INSERT OR REPLACE INTO relay_messages (
+                message_id, direction, mobile_device_id, sender_name, title, body, urgent, timestamp_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                msg.message_id,
+                msg.direction,
+                msg.mobile_device_id,
+                msg.sender_name,
+                msg.title,
+                msg.body,
+                if msg.urgent { 1 } else { 0 },
+                msg.timestamp_ms,
+            ],
+        )
+        .map_err(|e| format!("Failed to store relay message: {e}"))?;
+
+        let _ = conn.execute(
+            "DELETE FROM relay_messages WHERE message_id NOT IN (
+                SELECT message_id FROM relay_messages ORDER BY timestamp_ms DESC LIMIT 50
+            )",
+            [],
+        );
+        Ok(())
+    }
+
+    pub fn list_relay_messages(&self, limit: usize) -> Result<Vec<DbRelayMessage>, String> {
+        let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let Some(ref conn) = *guard else {
+            return Ok(Vec::new());
+        };
+        let lim = (limit.clamp(1, 50)) as i64;
+        let mut stmt = conn
+            .prepare(
+                "SELECT message_id, direction, mobile_device_id, sender_name, title, body, urgent, timestamp_ms
+                 FROM relay_messages
+                 ORDER BY timestamp_ms DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| format!("Failed to prepare relay_messages query: {e}"))?;
+        let rows = stmt
+            .query_map(params![lim], |row| {
+                let urgent_int: i64 = row.get(6)?;
+                Ok(DbRelayMessage {
+                    message_id: row.get(0)?,
+                    direction: row.get(1)?,
+                    mobile_device_id: row.get(2)?,
+                    sender_name: row.get(3)?,
+                    title: row.get(4)?,
+                    body: row.get(5)?,
+                    urgent: urgent_int != 0,
+                    timestamp_ms: row.get(7)?,
+                })
+            })
+            .map_err(|e| format!("Failed to query relay_messages: {e}"))?;
+
+        let mut out = Vec::new();
+        for row in rows.flatten() {
+            out.push(row);
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbRelayMessage {
+    pub message_id: String,
+    pub direction: String,
+    pub mobile_device_id: String,
+    pub sender_name: String,
+    pub title: String,
+    pub body: String,
+    pub urgent: bool,
+    pub timestamp_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

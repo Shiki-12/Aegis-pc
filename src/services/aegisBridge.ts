@@ -2533,6 +2533,49 @@ class AegisBridgeService {
     return previewRelayStatus();
   }
 
+  async cloudSendDeviceMessage(
+    mobileDeviceId: string,
+    title: string,
+    body: string,
+    urgent: boolean,
+  ): Promise<RelayDeviceMessage> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<RelayDeviceMessage>("cloud_send_device_message", {
+        mobileDeviceId,
+        title,
+        body,
+        urgent,
+      });
+    }
+    return {
+      messageId: `preview-${Date.now()}`,
+      direction: "outgoing",
+      mobileDeviceId,
+      senderName: "PREVIEW-PC",
+      title: title.trim() || "Message from PC",
+      body: body.trim(),
+      urgent,
+      timestampMs: Date.now(),
+    };
+  }
+
+  async cloudListDeviceMessages(): Promise<RelayDeviceMessage[]> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<RelayDeviceMessage[]>("cloud_list_device_messages");
+    }
+    return [];
+  }
+
+  async listenRelayMessage(
+    handler: (message: RelayDeviceMessage) => void,
+  ): Promise<(() => void) | undefined> {
+    if (!this.state.isTauriRuntime) return undefined;
+    const unlisten = await listen<RelayDeviceMessage>("aegis://relay-message-received", (ev) => {
+      if (ev.payload) handler(ev.payload);
+    });
+    return unlisten;
+  }
+
   async listenRelayState(handler: (status: CloudRelayStatus) => void): Promise<(() => void) | undefined> {
     if (!this.state.isTauriRuntime) return undefined;
     const unlisten = await listen<CloudRelayStatus>("aegis://relay-state-changed", (ev) => {
@@ -2842,6 +2885,17 @@ export interface PairingCodeView {
   code: string;
   expiresAt: string;
   qrPayload: string;
+}
+
+export interface RelayDeviceMessage {
+  messageId: string;
+  direction: "incoming" | "outgoing";
+  mobileDeviceId: string;
+  senderName: string;
+  title: string;
+  body: string;
+  urgent: boolean;
+  timestampMs: number;
 }
 
 function previewRelayStatus(): CloudRelayStatus {

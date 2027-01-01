@@ -3,18 +3,25 @@
 
 pub mod e2ee;
 pub mod keys;
+pub mod messages;
 pub mod rpc;
 
 use crate::account::load_cloud_jwt;
+use crate::db::DbState;
 use crate::preferences::{load_preferences, resolve_cloud_url, save_preferences};
 use crate::relay::e2ee::{
     decode_public_key, decrypt_envelope, derive_session_key, encrypt_envelope, unix_ms_now,
     ReplayGuard,
 };
 use crate::relay::keys::{load_or_create_keys, pairing_for_mobile, remove_pairing, upsert_pairing, PairedPhone};
+use crate::relay::messages::{
+    build_outgoing_device_message_payload, validate_outgoing_device_message, RelayMessage,
+    MAX_STORED_MESSAGES,
+};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,6 +33,7 @@ use tokio_tungstenite::tungstenite::Message;
 pub const EVENT_RELAY_STATE: &str = "aegis://relay-state-changed";
 pub const EVENT_DEVICE_LIMIT: &str = "aegis://device-limit-reached";
 pub const EVENT_CLOUD_CHAT: &str = "aegis://cloud-chat-updated";
+pub const EVENT_RELAY_MESSAGE: &str = "aegis://relay-message-received";
 
 #[derive(Clone)]
 pub struct CloudRelayState {
@@ -43,6 +51,7 @@ struct RelayInner {
     last_limit: Mutex<Option<Value>>,
     outbound: Mutex<Option<mpsc::UnboundedSender<String>>>,
     replay: Mutex<ReplayGuard>,
+    messages: Mutex<VecDeque<RelayMessage>>,
     loop_running: AtomicBool,
 }
 
@@ -60,6 +69,7 @@ impl Default for CloudRelayState {
                 last_limit: Mutex::new(None),
                 outbound: Mutex::new(None),
                 replay: Mutex::new(ReplayGuard::default()),
+                messages: Mutex::new(VecDeque::with_capacity(MAX_STORED_MESSAGES)),
                 loop_running: AtomicBool::new(false),
             }),
         }
@@ -173,6 +183,34 @@ impl CloudRelayState {
             *guard = None;
         }
         self.emit_state();
+    }
+
+    pub fn record_message(&self, app: &AppHandle, msg: RelayMessage) {
+        if let Some(db) = app.try_state::<DbState>() {
+            let _ = db.insert_relay_message(&(&msg).into());
+        }
+        if let Ok(mut guard) = self.inner.messages.lock() {
+            guard.retain(|m| m.message_id != msg.message_id);
+            guard.push_front(msg);
+            while guard.len() > MAX_STORED_MESSAGES {
+                guard.pop_back();
+            }
+        }
+    }
+
+    pub fn list_messages(&self, app: &AppHandle) -> Vec<RelayMessage> {
+        if let Some(db) = app.try_state::<DbState>() {
+            if let Ok(rows) = db.list_relay_messages(MAX_STORED_MESSAGES) {
+                if !rows.is_empty() {
+                    return rows.into_iter().map(RelayMessage::from).collect();
+                }
+            }
+        }
+        self.inner
+            .messages
+            .lock()
+            .map(|g| g.iter().cloned().collect())
+            .unwrap_or_default()
     }
 }
 
@@ -422,12 +460,17 @@ fn urlencoding_lite(raw: &str) -> String {
         .collect()
 }
 
-fn send_frame(state: &CloudRelayState, frame: &Value) {
-    if let Ok(guard) = state.inner.outbound.lock() {
-        if let Some(tx) = guard.as_ref() {
-            let _ = tx.send(frame.to_string());
-        }
-    }
+fn send_frame_checked(state: &CloudRelayState, frame: &Value) -> Result<(), String> {
+    let guard = state
+        .inner
+        .outbound
+        .lock()
+        .map_err(|_| "Relay channel lock poisoned.".to_string())?;
+    let Some(tx) = guard.as_ref() else {
+        return Err("Cloud Remote WebSocket is not connected.".to_string());
+    };
+    tx.send(frame.to_string())
+        .map_err(|_| "Cloud Remote WebSocket connection dropped while sending.".to_string())
 }
 
 fn next_seq(state: &CloudRelayState) -> u64 {
@@ -448,13 +491,19 @@ async fn send_encrypted(
     body: &Value,
     request_id: Option<&str>,
 ) {
-    let Ok(key) = session_key_for(&mobile.mobile_device_id, &mobile.mobile_public_key_b64) else {
-        return;
-    };
+    let _ = send_encrypted_checked(state, frame_type, mobile, body, request_id).await;
+}
+
+async fn send_encrypted_checked(
+    state: &CloudRelayState,
+    frame_type: &str,
+    mobile: &PairedPhone,
+    body: &Value,
+    request_id: Option<&str>,
+) -> Result<(), String> {
+    let key = session_key_for(&mobile.mobile_device_id, &mobile.mobile_public_key_b64)?;
     let seq = next_seq(state);
-    let Ok(env) = encrypt_envelope(&key, seq, body, unix_ms_now(), None) else {
-        return;
-    };
+    let env = encrypt_envelope(&key, seq, body, unix_ms_now(), None)?;
     let prefs = load_preferences();
     let mut frame = json!({
         "type": frame_type,
@@ -467,7 +516,7 @@ async fn send_encrypted(
     if let Some(id) = request_id {
         frame["requestId"] = json!(id);
     }
-    send_frame(state, &frame);
+    send_frame_checked(state, &frame)
 }
 
 fn build_telemetry_body(app: &AppHandle, allow_remote_control: bool) -> Value {
@@ -509,9 +558,8 @@ fn build_telemetry_body(app: &AppHandle, allow_remote_control: bool) -> Value {
         .as_ref()
         .and_then(|(_, _, thermal)| thermal.as_ref())
         .and_then(|t| t.cpu_temp_c.or(t.gpu_temp_c));
-    let pill_active = app
-        .get_webview_window(crate::pill_window::PILL_WINDOW_LABEL)
-        .is_some();
+    let pill_active = crate::pill_window::is_pill_active(app);
+    let (battery_pct, battery_charging) = crate::monitor::thermal::read_battery_telemetry();
     json!({
         "healthScore": telemetry.as_ref().map(|t| t.health_score).unwrap_or(0),
         "cpuPct": telemetry.as_ref().map(|t| t.cpu_percent).unwrap_or(0),
@@ -521,6 +569,8 @@ fn build_telemetry_body(app: &AppHandle, allow_remote_control: bool) -> Value {
         "diskPct": telemetry.as_ref().map(|t| 100u8.saturating_sub(t.disk_free_percent)).unwrap_or(0),
         "diskFreeGb": telemetry.as_ref().map(|t| t.disk_free_gb).unwrap_or(0.0),
         "tempC": temp_c,
+        "batteryPct": battery_pct,
+        "batteryCharging": battery_charging,
         "netDownMbps": net_down,
         "netUpMbps": net_up,
         "topApps": top_apps,
@@ -648,12 +698,22 @@ async fn handle_rpc_request(state: &CloudRelayState, frame: &Value) {
     let params = plain.body.get("params").cloned().unwrap_or(plain.body.clone());
     let Some(app) = state.app() else { return };
     let allow = load_preferences().allow_remote_control;
-    let mut result = rpc::execute_rpc(&app, action, &params, allow).await;
+    let mut result = rpc::execute_rpc(&app, action, &params, allow, Some(&phone)).await;
     if let Some(obj) = result.as_object_mut() {
         obj.insert("requestId".to_string(), json!(request_id));
-        obj.insert("action".to_string(), json!(action));
+        obj.entry("action".to_string()).or_insert_with(|| json!(action));
     }
     send_encrypted(state, "e2ee_rpc_response", &phone, &result, Some(&request_id)).await;
+
+    let is_toggle_pill = action == "control_action"
+        && params
+            .get("name")
+            .or_else(|| params.get("action"))
+            .and_then(|v| v.as_str())
+            == Some("toggle_pill");
+    if is_toggle_pill && state.inner.viewer_active.load(Ordering::SeqCst) {
+        send_telemetry(state).await;
+    }
 }
 
 pub async fn emit_approval_needed(app: &AppHandle, payload: Value) {
@@ -831,6 +891,61 @@ pub async fn cloud_register_device(app: AppHandle) -> Result<RelayStatusView, St
         .ok_or_else(|| "Cloud relay state is unavailable.".to_string())?;
     register_this_device(state.inner()).await?;
     Ok(state.status_view())
+}
+
+#[tauri::command]
+pub async fn cloud_send_device_message(
+    app: AppHandle,
+    mobile_device_id: String,
+    title: String,
+    body: String,
+    urgent: bool,
+) -> Result<RelayMessage, String> {
+    let state = app
+        .try_state::<CloudRelayState>()
+        .ok_or_else(|| "Cloud relay state is unavailable.".to_string())?;
+    let prefs = load_preferences();
+    if !prefs.cloud_remote_enabled || !state.inner.connected.load(Ordering::SeqCst) {
+        return Err(
+            "Cloud Remote is not connected. Enable Cloud Monitoring and wait until connected."
+                .to_string(),
+        );
+    }
+    let phone = pairing_for_mobile(mobile_device_id.trim())
+        .ok_or_else(|| "Target phone is not paired with this PC.".to_string())?;
+    let validated = validate_outgoing_device_message(&title, &body, urgent)?;
+    let sent_at = unix_ms_now();
+    let sender_name =
+        std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".to_string());
+    let payload = build_outgoing_device_message_payload(
+        &validated.message_id,
+        &validated.title,
+        &validated.body,
+        validated.urgent,
+        &sender_name,
+        sent_at,
+    );
+    send_encrypted_checked(state.inner(), "e2ee_event", &phone, &payload, None).await?;
+    let record = RelayMessage {
+        message_id: validated.message_id,
+        direction: "outgoing".to_string(),
+        mobile_device_id: phone.mobile_device_id,
+        sender_name,
+        title: validated.title,
+        body: validated.body,
+        urgent: validated.urgent,
+        timestamp_ms: sent_at,
+    };
+    state.record_message(&app, record.clone());
+    Ok(record)
+}
+
+#[tauri::command]
+pub fn cloud_list_device_messages(app: AppHandle) -> Result<Vec<RelayMessage>, String> {
+    let state = app
+        .try_state::<CloudRelayState>()
+        .ok_or_else(|| "Cloud relay state is unavailable.".to_string())?;
+    Ok(state.list_messages(&app))
 }
 
 pub fn bootstrap(app: &AppHandle) {

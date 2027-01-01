@@ -83,6 +83,7 @@ pub struct PillWindowState {
     pub config: Mutex<PillConfig>,
     pub last_collapsed_size: Mutex<(f64, f64)>,
     pub watcher_running: Arc<AtomicBool>,
+    pub pill_active: AtomicBool,
 }
 
 impl Default for PillWindowState {
@@ -91,7 +92,17 @@ impl Default for PillWindowState {
             config: Mutex::new(PillConfig::default()),
             last_collapsed_size: Mutex::new((PILL_COLLAPSED_WIDTH, PILL_COLLAPSED_HEIGHT)),
             watcher_running: Arc::new(AtomicBool::new(false)),
+            pill_active: AtomicBool::new(false),
         }
+    }
+}
+
+pub fn is_pill_active(app: &AppHandle) -> bool {
+    let window_exists = app.get_webview_window(PILL_WINDOW_LABEL).is_some();
+    if let Some(state) = app.try_state::<PillWindowState>() {
+        window_exists && state.pill_active.load(Ordering::SeqCst)
+    } else {
+        window_exists
     }
 }
 
@@ -298,8 +309,9 @@ fn attach_pill_events(window: &WebviewWindow) {
                 }
             }
         }
-        WindowEvent::CloseRequested { .. } => {
+        WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
             if let Some(state) = win_clone.app_handle().try_state::<PillWindowState>() {
+                state.pill_active.store(false, Ordering::SeqCst);
                 if let Ok(mut cfg) = state.config.lock() {
                     cfg.enabled = false;
                 }
@@ -352,6 +364,14 @@ fn build_or_show_pill(app: &AppHandle) -> Result<WebviewWindow, String> {
         let _ = existing.set_size(Size::Logical(LogicalSize::new(init_w, init_h)));
         let _ = existing.set_position(Position::Logical(LogicalPosition::new(x, y)));
         let _ = existing.show();
+        if let Some(state) = app.try_state::<PillWindowState>() {
+            state.pill_active.store(true, Ordering::SeqCst);
+            if let Ok(mut cfg) = state.config.lock() {
+                cfg.enabled = true;
+            }
+        }
+        let _ = app.emit(EVENT_PILL_STATE_CHANGED, true);
+        spawn_fullscreen_autohide_watcher(app);
         return Ok(existing);
     }
 
@@ -380,6 +400,7 @@ fn build_or_show_pill(app: &AppHandle) -> Result<WebviewWindow, String> {
     attach_pill_events(&window);
 
     if let Some(state) = app.try_state::<PillWindowState>() {
+        state.pill_active.store(true, Ordering::SeqCst);
         if let Ok(mut cfg) = state.config.lock() {
             cfg.enabled = true;
         }
@@ -391,12 +412,16 @@ fn build_or_show_pill(app: &AppHandle) -> Result<WebviewWindow, String> {
 }
 
 pub fn destroy_floating_pill(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(PILL_WINDOW_LABEL) {
-        let _ = window.destroy();
-    }
     if let Some(state) = app.try_state::<PillWindowState>() {
+        state.pill_active.store(false, Ordering::SeqCst);
         if let Ok(mut cfg) = state.config.lock() {
             cfg.enabled = false;
+        }
+    }
+    if let Some(window) = app.get_webview_window(PILL_WINDOW_LABEL) {
+        let _ = window.hide();
+        if window.destroy().is_err() {
+            let _ = window.close();
         }
     }
     let _ = app.emit(EVENT_PILL_STATE_CHANGED, false);
@@ -407,7 +432,7 @@ pub async fn toggle_floating_pill(
     app: AppHandle,
     enabled: Option<bool>,
 ) -> Result<bool, String> {
-    let currently_open = app.get_webview_window(PILL_WINDOW_LABEL).is_some();
+    let currently_open = is_pill_active(&app);
     let target = enabled.unwrap_or(!currently_open);
 
     if target {
@@ -421,7 +446,7 @@ pub async fn toggle_floating_pill(
 
 #[tauri::command]
 pub fn get_pill_status(app: AppHandle) -> bool {
-    app.get_webview_window(PILL_WINDOW_LABEL).is_some()
+    is_pill_active(&app)
 }
 
 #[tauri::command]

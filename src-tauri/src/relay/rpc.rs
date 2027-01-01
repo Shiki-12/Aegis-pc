@@ -13,6 +13,12 @@ use crate::monitor::processes::{
     run_safe_ram_trim_impl, terminate_app_group_impl, terminate_process_safe_impl,
 };
 use crate::preferences::load_preferences;
+use crate::relay::e2ee::unix_ms_now;
+use crate::relay::keys::PairedPhone;
+use crate::relay::messages::{
+    show_device_message_toast, validate_incoming_send_message, RelayMessage,
+};
+use crate::relay::{CloudRelayState, EVENT_RELAY_MESSAGE};
 use crate::tools::denylist::is_protected_process;
 use crate::tools::tier1_readonly::{
     check_driver_health_impl, get_thermal_and_power_impl, read_windows_event_logs_impl,
@@ -67,6 +73,15 @@ pub fn is_whitelisted_control_action(action: &str) -> bool {
     CONTROL_ACTIONS.contains(&action)
 }
 
+/// Resolves the desired Floating Pill target state for `control_action` -> `toggle_pill`.
+/// If `params.enabled` is explicitly provided, honors that boolean; otherwise inverts `currently_open`.
+pub fn resolve_toggle_pill_target(params: &Value, currently_open: bool) -> bool {
+    match params.get("enabled").and_then(|v| v.as_bool()) {
+        Some(explicit) => explicit,
+        None => !currently_open,
+    }
+}
+
 pub fn process_is_blocked(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     is_protected_process(&lower)
@@ -80,6 +95,7 @@ pub async fn execute_rpc(
     action: &str,
     params: &Value,
     allow_remote_control: bool,
+    from_phone: Option<&PairedPhone>,
 ) -> Value {
     if let Some(denied) = reject_if_control_disabled(allow_remote_control, action) {
         return denied;
@@ -91,6 +107,7 @@ pub async fn execute_rpc(
         "approve_plan" => approve_plan(app, params).await,
         "reject_plan" => reject_plan_with_db(app, params),
         "control_action" => control_action(app, params).await,
+        "send_message" => handle_send_message(app, params, from_phone),
         "resync" => resync(app, allow_remote_control),
         _ => json!({
             "ok": false,
@@ -98,6 +115,50 @@ pub async fn execute_rpc(
             "error": "Unsupported remote action."
         }),
     }
+}
+
+fn handle_send_message(
+    app: &AppHandle,
+    params: &Value,
+    from_phone: Option<&PairedPhone>,
+) -> Value {
+    let prefs = load_preferences();
+    let default_sender = from_phone
+        .map(|p| p.mobile_name.as_str())
+        .unwrap_or("Phone");
+    let valid = match validate_incoming_send_message(params, default_sender, prefs.cloud_remote_enabled) {
+        Ok(v) => v,
+        Err(err_val) => return err_val,
+    };
+
+    let delivered_at = unix_ms_now();
+    let msg = RelayMessage {
+        message_id: valid.message_id.clone(),
+        direction: "incoming".to_string(),
+        mobile_device_id: from_phone
+            .map(|p| p.mobile_device_id.clone())
+            .unwrap_or_default(),
+        sender_name: valid.sender_name.clone(),
+        title: valid.title.clone(),
+        body: valid.body.clone(),
+        urgent: valid.urgent,
+        timestamp_ms: delivered_at,
+    };
+
+    if let Some(relay_state) = app.try_state::<CloudRelayState>() {
+        relay_state.record_message(app, msg.clone());
+    } else if let Some(db) = app.try_state::<DbState>() {
+        let _ = db.insert_relay_message(&(&msg).into());
+    }
+
+    let _ = app.emit(EVENT_RELAY_MESSAGE, msg.clone());
+    show_device_message_toast(app, &msg.sender_name, &msg.title, &msg.body, msg.urgent);
+
+    json!({
+        "ok": true,
+        "messageId": valid.message_id,
+        "deliveredAt": delivered_at
+    })
 }
 
 fn ping_sync(allow_remote_control: bool) -> Value {
@@ -136,6 +197,7 @@ fn remote_scan(app: &AppHandle, params: &Value) -> Value {
         .try_state::<crate::monitor::MonitorState>()
         .map(|m| m.sample_remote_details());
 
+    let (battery_pct, battery_charging) = crate::monitor::thermal::read_battery_telemetry();
     let mut out = json!({
         "ok": true,
         "scope": scope,
@@ -146,6 +208,8 @@ fn remote_scan(app: &AppHandle, params: &Value) -> Value {
         "ramTotalGb": telemetry.as_ref().map(|t| t.ram_total_gb).unwrap_or(0.0),
         "diskFreeGb": telemetry.as_ref().map(|t| t.disk_free_gb).unwrap_or(0.0),
         "diskPct": telemetry.as_ref().map(|t| 100u8.saturating_sub(t.disk_free_percent)).unwrap_or(0),
+        "batteryPct": battery_pct,
+        "batteryCharging": battery_charging,
     });
 
     if matches!(scope, "processes" | "full" | "quick") {
@@ -456,10 +520,20 @@ async fn control_action(app: &AppHandle, params: &Value) -> Value {
         "lock_screen" => lock_screen(),
         "sleep_pc" => sleep_pc(),
         "toggle_pill" => {
-            let enabled = params.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-            match crate::pill_window::toggle_floating_pill(app.clone(), Some(enabled)).await {
-                Ok(open) => json!({ "ok": true, "pillActive": open }),
-                Err(e) => json!({ "ok": false, "error": e }),
+            let currently_open = crate::pill_window::is_pill_active(app);
+            let target = resolve_toggle_pill_target(params, currently_open);
+            match crate::pill_window::toggle_floating_pill(app.clone(), Some(target)).await {
+                Ok(open) => json!({
+                    "ok": true,
+                    "action": "toggle_pill",
+                    "pillActive": open
+                }),
+                Err(e) => json!({
+                    "ok": false,
+                    "action": "toggle_pill",
+                    "pillActive": crate::pill_window::is_pill_active(app),
+                    "error": e
+                }),
             }
         }
         "deep_audit" => {
@@ -575,11 +649,57 @@ mod tests {
         let denied = reject_if_control_disabled(false, "approve_plan").expect("must deny");
         assert_eq!(denied["errorCode"], "REMOTE_CONTROL_DISABLED");
         assert!(reject_if_control_disabled(false, "ping_sync").is_none());
+        assert!(reject_if_control_disabled(false, "send_message").is_none());
         assert!(reject_if_control_disabled(true, "control_action").is_none());
         assert!(!is_whitelisted_control_action("run_pwsh_command"));
         assert!(is_whitelisted_control_action("flush_dns"));
         assert!(process_is_blocked("lsass.exe"));
         assert!(process_is_blocked("aegis-pc.exe"));
         assert!(!process_is_blocked("notepad.exe"));
+    }
+
+    #[test]
+    fn toggle_pill_honors_explicit_enabled_and_inverts_when_omitted() {
+        // Explicit true/false always wins regardless of current window state
+        assert!(resolve_toggle_pill_target(&json!({ "name": "toggle_pill", "enabled": true }), false));
+        assert!(resolve_toggle_pill_target(&json!({ "name": "toggle_pill", "enabled": true }), true));
+        assert!(!resolve_toggle_pill_target(&json!({ "name": "toggle_pill", "enabled": false }), true));
+        assert!(!resolve_toggle_pill_target(&json!({ "name": "toggle_pill", "enabled": false }), false));
+
+        // Omitted `enabled` inverts the actual current state of floating-pill
+        assert!(resolve_toggle_pill_target(&json!({ "name": "toggle_pill" }), false));
+        assert!(!resolve_toggle_pill_target(&json!({ "name": "toggle_pill" }), true));
+    }
+
+    #[test]
+    fn send_message_rpc_validation_enforces_limits_and_allows_without_remote_control() {
+        assert!(!control_requires_flag("send_message"));
+        assert!(reject_if_control_disabled(false, "send_message").is_none());
+
+        let ok = validate_incoming_send_message(
+            &json!({
+                "messageId": "m-42",
+                "title": "  Urgent Ping  ",
+                "body": "Check render progress",
+                "urgent": true,
+                "senderName": "Infinix X6873"
+            }),
+            "Fallback",
+            true,
+        )
+        .expect("valid send_message must pass");
+        assert_eq!(ok.message_id, "m-42");
+        assert_eq!(ok.title, "Urgent Ping");
+        assert_eq!(ok.body, "Check render progress");
+        assert!(ok.urgent);
+        assert_eq!(ok.sender_name, "Infinix X6873");
+
+        let err = validate_incoming_send_message(
+            &json!({ "messageId": "m-43", "title": "Hi", "body": "   " }),
+            "Phone",
+            true,
+        )
+        .expect_err("empty body must be rejected");
+        assert_eq!(err["errorCode"], "INVALID_MESSAGE");
     }
 }

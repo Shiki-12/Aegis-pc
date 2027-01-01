@@ -520,7 +520,9 @@ pub fn run() {
             relay::cloud_revoke_pairing,
             relay::cloud_get_relay_status,
             relay::cloud_sync_chat_now,
-            relay::cloud_register_device
+            relay::cloud_register_device,
+            relay::cloud_send_device_message,
+            relay::cloud_list_device_messages
         ])
         .build(tauri::generate_context!())
         .expect("error while building AegisPC application");

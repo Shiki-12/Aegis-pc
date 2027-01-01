@@ -643,6 +643,43 @@ fn build_thermal_insight(system_or_cpu: Option<f32>, disk: Option<f32>) -> Optio
     }
 }
 
+/// Parses Win32 `SYSTEM_POWER_STATUS` fields into `(batteryPct, batteryCharging)`.
+/// Returns `(None, None)` on desktop PCs without a battery or when status is unknown.
+pub fn parse_system_power_status(
+    ac_line_status: u8,
+    battery_flag: u8,
+    battery_life_percent: u8,
+) -> (Option<f32>, Option<bool>) {
+    let no_battery = (battery_flag & 128) != 0 || battery_flag == 255;
+    if no_battery || battery_life_percent > 100 {
+        return (None, None);
+    }
+    let pct = (battery_life_percent as f32).clamp(0.0, 100.0);
+    let charging = ac_line_status == 1 || (battery_flag & 8) != 0;
+    (Some(pct), Some(charging))
+}
+
+/// Ultra-lightweight native Win32 battery telemetry reader (0 process spawns).
+#[cfg(target_os = "windows")]
+pub fn read_battery_telemetry() -> (Option<f32>, Option<bool>) {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+    let mut status = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut status) }.is_err() {
+        return (None, None);
+    }
+    parse_system_power_status(
+        status.ACLineStatus,
+        status.BatteryFlag,
+        status.BatteryLifePercent,
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn read_battery_telemetry() -> (Option<f32>, Option<bool>) {
+    (None, None)
+}
+
 #[cfg(target_os = "windows")]
 fn read_power_status() -> PowerStatusInfo {
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
@@ -703,8 +740,23 @@ fn read_active_power_plan_name() -> String {
 mod tests {
     use super::{
         build_sensor_diagnostics, deduplicate_thermal_sensors, humanize_thermal_label,
-        parse_f32_locale_safe, PowerStatusInfo, ThermalSensor, ThermalSnapshot,
+        parse_f32_locale_safe, parse_system_power_status, PowerStatusInfo, ThermalSensor,
+        ThermalSnapshot,
     };
+
+    #[test]
+    fn parses_battery_telemetry_for_laptop_and_desktop() {
+        // Desktop without battery (BatteryFlag bit 128 set, percent 255)
+        assert_eq!(parse_system_power_status(1, 128, 255), (None, None));
+        // Unknown status
+        assert_eq!(parse_system_power_status(255, 255, 255), (None, None));
+        // Laptop plugged in and charging at 84%
+        assert_eq!(parse_system_power_status(1, 8, 84), (Some(84.0), Some(true)));
+        // Laptop on AC at 100% (charging flag cleared, AC online)
+        assert_eq!(parse_system_power_status(1, 1, 100), (Some(100.0), Some(true)));
+        // Laptop discharging on battery at 42%
+        assert_eq!(parse_system_power_status(0, 1, 42), (Some(42.0), Some(false)));
+    }
 
     #[test]
     fn parses_dot_and_indonesian_comma_decimals() {

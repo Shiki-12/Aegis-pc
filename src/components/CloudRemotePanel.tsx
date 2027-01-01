@@ -1,8 +1,24 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import QRCode from "qrcode";
-import { Copy, Laptop, ShieldCheck, Smartphone, Unplug } from "lucide-react";
+import {
+  BellRing,
+  CheckCircle2,
+  Copy,
+  Laptop,
+  Loader2,
+  MessageSquare,
+  Send,
+  ShieldCheck,
+  Smartphone,
+  Unplug,
+} from "lucide-react";
 import { useI18n } from "../i18n/I18nContext";
-import { aegisBridge, type CloudRelayStatus, type PairingCodeView } from "../services/aegisBridge";
+import {
+  aegisBridge,
+  type CloudRelayStatus,
+  type PairingCodeView,
+  type RelayDeviceMessage,
+} from "../services/aegisBridge";
 
 interface CloudRemotePanelProps {
   signedIn: boolean;
@@ -20,10 +36,20 @@ export function CloudRemotePanel({ signedIn, onOpenAccount }: CloudRemotePanelPr
   const [now, setNow] = useState(Date.now());
   const [deviceCount, setDeviceCount] = useState(0);
 
+  const [messages, setMessages] = useState<RelayDeviceMessage[]>([]);
+  const [targetMobileId, setTargetMobileId] = useState("");
+  const [msgTitle, setMsgTitle] = useState("");
+  const [msgBody, setMsgBody] = useState("");
+  const [msgUrgent, setMsgUrgent] = useState(false);
+  const [sendingMsg, setSendingMsg] = useState(false);
+  const [msgFeedback, setMsgFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
   const refresh = async () => {
     try {
       const next = await aegisBridge.cloudGetRelayStatus();
       setStatus(next);
+      const history = await aegisBridge.cloudListDeviceMessages();
+      setMessages(history);
       if (signedIn) {
         const devices = await aegisBridge.cloudListDevices();
         setDeviceCount(devices.length);
@@ -35,16 +61,69 @@ export function CloudRemotePanel({ signedIn, onOpenAccount }: CloudRemotePanelPr
 
   useEffect(() => {
     void refresh();
-    let unlisten: (() => void) | undefined;
+    let unlistenState: (() => void) | undefined;
+    let unlistenMsg: (() => void) | undefined;
     void aegisBridge.listenRelayState((next) => setStatus(next)).then((fn) => {
-      unlisten = fn;
+      unlistenState = fn;
     });
+    void aegisBridge
+      .listenRelayMessage((incoming) => {
+        setMessages((prev) => {
+          const filtered = prev.filter((m) => m.messageId !== incoming.messageId);
+          return [incoming, ...filtered].slice(0, 50);
+        });
+      })
+      .then((fn) => {
+        unlistenMsg = fn;
+      });
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => {
-      unlisten?.();
+      unlistenState?.();
+      unlistenMsg?.();
       window.clearInterval(timer);
     };
   }, [signedIn]);
+
+  useEffect(() => {
+    const pairings = status?.pairings ?? [];
+    if (pairings.length === 0) {
+      setTargetMobileId("");
+      return;
+    }
+    if (!pairings.some((p) => p.mobileDeviceId === targetMobileId)) {
+      setTargetMobileId(pairings[0].mobileDeviceId);
+    }
+  }, [status?.pairings, targetMobileId]);
+
+  const handleSendMessage = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!targetMobileId || !msgBody.trim() || sendingMsg) return;
+    setSendingMsg(true);
+    setMsgFeedback(null);
+    try {
+      const sent = await aegisBridge.cloudSendDeviceMessage(
+        targetMobileId,
+        msgTitle.trim(),
+        msgBody.trim(),
+        msgUrgent,
+      );
+      setMessages((prev) => {
+        const filtered = prev.filter((m) => m.messageId !== sent.messageId);
+        return [sent, ...filtered].slice(0, 50);
+      });
+      setMsgBody("");
+      setMsgTitle("");
+      setMsgUrgent(false);
+      setMsgFeedback({ kind: "ok", text: t.remote.messagesSentOk });
+    } catch (err) {
+      setMsgFeedback({
+        kind: "err",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSendingMsg(false);
+    }
+  };
 
   useEffect(() => {
     if (!pair?.qrPayload) {
@@ -277,6 +356,174 @@ export function CloudRemotePanel({ signedIn, onOpenAccount }: CloudRemotePanelPr
             ))}
           </div>
         )}
+      </section>
+
+      <section className="aegis-card space-y-4 rounded-[24px] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span className="aegis-subtle-surface flex h-8 w-8 items-center justify-center rounded-xl text-emerald-500">
+              <MessageSquare className="h-4 w-4" />
+            </span>
+            <div>
+              <h3 className="aegis-text-primary text-sm font-semibold">{t.remote.messagesTitle}</h3>
+              <p className="aegis-text-muted text-[11px]">{t.remote.messagesSubtitle}</p>
+            </div>
+          </div>
+          {messages.length > 0 && (
+            <span className="aegis-subtle-surface aegis-text-muted rounded-full px-2.5 py-0.5 text-[11px] font-medium">
+              {messages.length}
+            </span>
+          )}
+        </div>
+
+        <form onSubmit={(e) => void handleSendMessage(e)} className="space-y-2.5">
+          <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+            <select
+              aria-label={t.remote.messagesSelectPhone}
+              value={targetMobileId}
+              disabled={(status?.pairings.length ?? 0) === 0 || sendingMsg}
+              onChange={(e) => setTargetMobileId(e.target.value)}
+              className="aegis-subtle-surface aegis-text-primary rounded-2xl border border-zinc-500/20 px-3 py-2 text-xs outline-none focus:border-emerald-500/50 disabled:opacity-50"
+            >
+              {(status?.pairings.length ?? 0) === 0 ? (
+                <option value="">{t.remote.noPairedPhones}</option>
+              ) : (
+                status?.pairings.map((phone) => (
+                  <option key={phone.pairingId} value={phone.mobileDeviceId}>
+                    {phone.mobileName}
+                  </option>
+                ))
+              )}
+            </select>
+
+            <input
+              type="text"
+              maxLength={80}
+              value={msgTitle}
+              disabled={sendingMsg}
+              onChange={(e) => setMsgTitle(e.target.value)}
+              placeholder={t.remote.messagesTitlePlaceholder}
+              className="aegis-subtle-surface aegis-text-primary rounded-2xl border border-zinc-500/20 px-3 py-2 text-xs outline-none placeholder:text-zinc-500 focus:border-emerald-500/50"
+            />
+
+            <button
+              type="button"
+              onClick={() => setMsgUrgent((prev) => !prev)}
+              disabled={sendingMsg}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-2xl border px-3 py-2 text-xs font-medium transition ${
+                msgUrgent
+                  ? "border-rose-500/40 bg-rose-500/15 text-rose-500"
+                  : "aegis-subtle-surface aegis-text-muted border-zinc-500/20 hover:border-zinc-500/35"
+              }`}
+            >
+              <BellRing className="h-3.5 w-3.5" />
+              {t.remote.messagesUrgent}
+            </button>
+          </div>
+
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              type="text"
+              maxLength={500}
+              value={msgBody}
+              disabled={sendingMsg}
+              onChange={(e) => setMsgBody(e.target.value)}
+              placeholder={t.remote.messagesBodyPlaceholder}
+              className="aegis-subtle-surface aegis-text-primary min-w-0 flex-1 rounded-2xl border border-zinc-500/20 px-3.5 py-2 text-xs outline-none placeholder:text-zinc-500 focus:border-emerald-500/50"
+            />
+            <button
+              type="submit"
+              disabled={
+                sendingMsg ||
+                !status?.connected ||
+                !targetMobileId ||
+                msgBody.trim().length === 0
+              }
+              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full bg-[#141416] px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-50"
+            >
+              {sendingMsg ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  {t.remote.messagesSending}
+                </>
+              ) : (
+                <>
+                  <Send className="h-3.5 w-3.5" />
+                  {t.remote.messagesSendBtn}
+                </>
+              )}
+            </button>
+          </div>
+
+          {!status?.connected ? (
+            <p className="aegis-text-muted text-[11px]">{t.remote.messagesNeedOnline}</p>
+          ) : (status?.pairings.length ?? 0) === 0 ? (
+            <p className="aegis-text-muted text-[11px]">{t.remote.messagesNeedPair}</p>
+          ) : null}
+
+          {msgFeedback && (
+            <p
+              className={`flex items-center gap-1.5 rounded-2xl border px-3 py-2 text-xs ${
+                msgFeedback.kind === "ok"
+                  ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-500"
+                  : "border-rose-500/25 bg-rose-500/10 text-rose-500"
+              }`}
+            >
+              {msgFeedback.kind === "ok" && <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />}
+              <span>{msgFeedback.text}</span>
+            </p>
+          )}
+        </form>
+
+        <div className="aegis-scroll max-h-56 space-y-2 overflow-y-auto pr-1">
+          {messages.length === 0 ? (
+            <p className="aegis-text-muted text-xs">{t.remote.messagesEmpty}</p>
+          ) : (
+            messages.map((item) => {
+              const isIncoming = item.direction === "incoming";
+              const stamp = new Date(item.timestampMs).toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+              });
+              return (
+                <div
+                  key={item.messageId}
+                  className={`aegis-subtle-surface rounded-2xl border px-3.5 py-2.5 ${
+                    item.urgent ? "border-rose-500/35" : "border-transparent"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {isIncoming ? (
+                        <Smartphone className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                      ) : (
+                        <Laptop className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                      )}
+                      <span className="aegis-text-primary truncate text-xs font-semibold">
+                        {item.senderName}
+                      </span>
+                      <span className="aegis-text-muted text-[10.5px]">
+                        · {isIncoming ? t.remote.messagesIncoming : t.remote.messagesOutgoing}
+                      </span>
+                      {item.urgent && (
+                        <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-500">
+                          {t.remote.messagesUrgent}
+                        </span>
+                      )}
+                    </div>
+                    <span className="aegis-text-muted shrink-0 font-mono text-[10.5px]">
+                      {stamp}
+                    </span>
+                  </div>
+                  <p className="aegis-text-primary mt-1 text-xs font-medium">{item.title}</p>
+                  <p className="aegis-text-secondary mt-0.5 whitespace-pre-wrap break-words text-xs leading-relaxed">
+                    {item.body}
+                  </p>
+                </div>
+              );
+            })
+          )}
+        </div>
       </section>
 
       {errorMsg && (

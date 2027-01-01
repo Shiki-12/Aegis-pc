@@ -14,7 +14,8 @@ import { TitleBar } from "./components/TitleBar";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { UpdateModal } from "./components/UpdateModal";
 import { DeviceLimitModal } from "./components/DeviceLimitModal";
-import type { CloudRelayDevice } from "./services/aegisBridge";
+import { RelayMessageToast } from "./components/RelayMessageToast";
+import type { CloudRelayDevice, RelayDeviceMessage } from "./services/aegisBridge";
 
 const ActionPlanConsole = lazy(() =>
   import("./components/ActionPlanConsole").then((m) => ({ default: m.ActionPlanConsole })),
@@ -176,6 +177,7 @@ function AppShell() {
   const [remoteStatus, setRemoteStatus] = useState<RemoteMonitorStatus>(INITIAL_REMOTE_STATUS);
   const [fleetStatus, setFleetStatus] = useState<FleetStatusSnapshot>(INITIAL_FLEET_STATUS);
   const [adminNotice, setAdminNotice] = useState<FleetAdminNotice | null>(null);
+  const [relayMessageToast, setRelayMessageToast] = useState<RelayDeviceMessage | null>(null);
   const [autostartStatus, setAutostartStatus] =
     useState<AutoStartStatus>(INITIAL_AUTOSTART_STATUS);
   const [onboardingOpen, setOnboardingOpen] = useState<boolean>(false);
@@ -303,6 +305,12 @@ function AppShell() {
         pillUnlisteners.push(
           await listen<{ devices?: CloudRelayDevice[] }>("aegis://device-limit-reached", (ev) => {
             setDeviceLimitDevices(ev.payload?.devices ?? []);
+          }),
+        );
+        pillUnlisteners.push(
+          await listen<RelayDeviceMessage>("aegis://relay-message-received", (ev) => {
+            if (!ev.payload) return;
+            setRelayMessageToast(ev.payload);
           }),
         );
         pillUnlisteners.push(
@@ -1013,6 +1021,13 @@ function AppShell() {
   const shellRadiusClass = isWin11 && !isMaximized ? "rounded-[16px]" : "rounded-none";
 
   useEffect(() => {
+    if (!relayMessageToast) return;
+    const ms = relayMessageToast.urgent ? 12_000 : 8_000;
+    const timer = window.setTimeout(() => setRelayMessageToast(null), ms);
+    return () => window.clearTimeout(timer);
+  }, [relayMessageToast]);
+
+  useEffect(() => {
     setChatTabActive(activeView === "chat");
   }, [activeView, setChatTabActive]);
 
@@ -1063,7 +1078,7 @@ function AppShell() {
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 gap-4 p-4">
+      <div className="relative flex min-h-0 flex-1 gap-4 p-4">
         <input
           ref={importFileRef}
           type="file"
@@ -1097,7 +1112,11 @@ function AppShell() {
           chatRunIndicator={sidebarIndicator}
         />
 
-        <main className="aegis-scroll min-w-0 flex-1 overflow-y-auto px-1 pt-1 md:px-2">
+        <main
+          className={`aegis-scroll @container min-w-0 flex-1 px-1 pt-1 md:px-2 ${
+            activeView === "chat" ? "flex flex-col overflow-hidden" : "overflow-y-auto"
+          }`}
+        >
           <Suspense
             fallback={
               <div className="aegis-card flex min-h-[240px] items-center justify-center rounded-[24px] p-8 text-xs aegis-text-muted">
@@ -1265,12 +1284,14 @@ function AppShell() {
 
         {traceDrawerOpen && activeView !== "trace" && (
           <Suspense fallback={null}>
-            <ExecutionTrace
-              events={effectiveTraceEvents}
-              agentState={effectiveAgentState}
-              variant="drawer"
-              onClose={() => setTraceDrawerOpen(false)}
-            />
+            <div className="absolute bottom-4 right-4 top-4 z-30">
+              <ExecutionTrace
+                events={effectiveTraceEvents}
+                agentState={effectiveAgentState}
+                variant="drawer"
+                onClose={() => setTraceDrawerOpen(false)}
+              />
+            </div>
           </Suspense>
         )}
       </div>
@@ -1322,6 +1343,12 @@ function AppShell() {
         notice={adminNotice}
         onDismiss={() => setAdminNotice(null)}
         onOpenFleet={() => setActiveView("fleet")}
+      />
+
+      <RelayMessageToast
+        message={adminNotice ? null : relayMessageToast}
+        onDismiss={() => setRelayMessageToast(null)}
+        onOpenRemote={() => setActiveView("remote")}
       />
 
       <UpdateModal
