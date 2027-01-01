@@ -1,9 +1,9 @@
 # AegisPC Linux Support Plan
 
-> **Status:** Phase 4 In Progress (Phase 0-3 Complete)
+> **Status:** Phase 5 In Progress (Phase 0-3 Complete; Phase 4 packaging landed, signed release blocked on secrets)
 > **Scope:** Native Linux desktop support for AegisPC (Tauri v2 + Rust), while keeping Windows as the reference platform.
 > **Branch:** `linux-support`
-> **Next:** Phase 4 remaining — signed Linux release artifacts (`latest.json` with `linux-x86_64`), Fedora/Ubuntu package smoke test on Wayland & X11, optional eBPF / cgroup v2 evaluation
+> **Next:** Configure GitHub Actions signing/attestation secrets for `.github/workflows/linux-release.yml`; Ubuntu/Debian desktop smoke test; remaining product decisions in §9
 
 ## 1. Goals & Non-Goals
 
@@ -285,19 +285,36 @@ Done so far:
   - Live production signed-attestation smoke test remains on the user: install the v1.2.0 RPM/DEB (or run the AppImage) and retry Aegis Chat / Aegis Cloud AI. Signed updater artifacts still require the release signing key in CI.
 
 Remaining in Phase 4:
-- Signed Linux release workflow generating `latest.json` with `linux-x86_64` AppImage artifacts (requires signing key secrets in GitHub Actions).
-- User-side smoke tests: Fedora KDE Wayland RPM basic verification completed after the fix (clean launch with no new coredump, private `~/.config/AegisPC` and `~/.local/share/AegisPC`, `rpm -V` clean, clean `dnf remove`); remaining detailed UI/capability/keyring/polkit/rollback/language checklist and AppImage `chmod +x` + double-click test on Fedora. `.deb` live install/smoke test on Ubuntu/Debian is optional/deferred until a test host is available (static payload/control validation passed).
+- Signed Linux artifacts still need repository secrets `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and production `AEGIS_CLIENT_APP_SECRET`. The workflow is in `.github/workflows/linux-release.yml` and fails closed until those secrets exist. Unsigned local builds remain supported.
+- User-side smoke tests: Fedora KDE Wayland RPM basic verification completed after the fix (clean launch with no new coredump, private `~/.config/AegisPC` and `~/.local/share/AegisPC`, `rpm -V` clean, clean `dnf remove`); remaining detailed UI/capability/keyring/polkit/rollback/language checklist and AppImage `chmod +x` + double-click test on Fedora. Ubuntu CI now builds and `apt`-installs the `.deb`; live Ubuntu/Debian desktop smoke tests are still pending.
 - Live Secret Service account sign-in smoke test (GNOME Keyring / KWallet).
 - Decision/evaluation for optional eBPF per-app network accuracy and cgroup v2 `memory.reclaim` (currently kept on safe `/proc/<pid>/io` estimate and `ram_trim = false`).
 - Optional Arch/openSUSE distro support based on feedback.
 
 **Exit criteria:** Signed Linux artifacts install/run/update on Fedora and Ubuntu; updater verifies signature; release checklist includes Linux smoke test on Wayland and X11.
 
-### Phase 5 — Hardening, docs, release (TODO)
-- Security review of helper/polkit/argv runner, fuzzing/sanitizer tests for parsers, failure-mode tests (no polkit agent, no systemd user session, no tray, headless).
-- Performance/idle footprint check (maintain Windows idle target as reference).
-- Documentation: user install/runbook, differences from Windows, supported distros/DEs, troubleshooting (WebKit/AppIndicator/Wayland).
-- Update `README.md`, `docs/architecture.md`, `docs/PRD.md`, i18n strings, and CI matrix.
+### Phase 5 — Hardening, docs, release (IN PROGRESS)
+Done so far:
+- Security review of the helper, polkit client, argv runner, and parsers:
+  - Helper commands now time out after 20 seconds, reject caller UID 0, and keep `env_clear()` plus fixed absolute binaries.
+  - Helper/policy availability requires regular files (`is_file()`), not directories.
+  - Known Linux diagnostic binaries resolve from `/usr/bin`, `/bin`, and `/usr/sbin` via `platform::argv` so a poisoned `PATH` cannot redirect `journalctl`, `systemctl`, `ss`, or similar tools.
+  - `aegispc-helper.service` is a protected systemd unit.
+  - Malformed helper/D-Bus/polkit errors are collapsed through `describe_helper_failure()` without panicking.
+  - Tray/AppIndicator initialization is best-effort on Linux; missing tray support continues the desktop session and reports `capabilities.tray = false`.
+- Failure-mode and parser tests cover missing helper/policy, protected units and argument injection, malformed `/proc`/`ss`/dmidecode/journal/package/desktop/os-release input, headless vs Wayland vs X11 session classification, missing display or Wayland global-hotkey disable, missing XDG autostart directories, and tray capability toggling. Linux autostart uses XDG files and does not require a systemd user session.
+- Idle footprint on Fedora 45 KDE Wayland, installed production v1.2.0 RPM, window visible, 10 s sample after settle: total RSS 463.8 MB and CPU 13.90% across `aegis-pc` (172.9 MB / 4.20%), WebKitWebProcess (235.0 MB / 9.70%), WebKitNetworkProcess (51.6 MB), and the idle helper (4.2 MB / 0%). Windows reference remains tray RAM `< 40 MB` (ideal `< 25 MB`) and idle CPU `< 1.5%`. Linux window-visible WebKitGTK is above that reference. Tray-close sampling was not repeated after compositor window scripting proved unsafe for the desktop session. Safe idle reduction already landed: Secret Service availability is cached for 8 seconds. Daemon cadence stays 2 s with the window open and 5 s when closed, matching the Windows daemon. Crash probing stays at 30 s.
+- Linux Helper Ready UI: About Computer, Settings, and Startup/Services show helper-ready badges/notes when `capabilities.systemServices` or `powerProfileMutations` is true. Windows UAC copy and elevation buttons are unchanged. The interactive DMI load button was not added; startup DMI probes still use `interactive=false`.
+- Documentation: `docs/linux-user-runbook.md`, plus updates to `README.md`, `docs/architecture.md`, `docs/PRD.md`, `docs/README.md`, and `packaging/linux/README.md`.
+- CI: `linux.yml` runs cloud tests and an Ubuntu job that builds, statically validates, and `apt`-installs the `.deb`. `linux-ci.yml` runs helper and cloud tests. `linux-release.yml` builds signed AppImage artifacts and `latest.json` with `linux-x86_64` only when production attestation and Tauri signing secrets are present. CI compile/test still falls back to `ci-placeholder-not-for-release`. Unsigned local bundles keep working with `createUpdaterArtifacts: false`.
+- Verification with placeholder attestation secret: `node scripts/verify-i18n.mjs` EN=1152/ID=1152 with 0 leaks; `npx tsc --noEmit`; `npm run build`; `cargo check --lib --bins --tests`; `cargo test --lib` 147 passed; `cargo test --bin aegispc-helper --features linux-helper` 3 passed; `cargo test --manifest-path aegis-cloud/Cargo.toml` 42 passed; workflow YAML parse; `git diff --check`.
+
+Still open / blocked:
+- Signed Linux GitHub Release requires the user to configure `TAURI_SIGNING_PRIVATE_KEY`, optional key password, and production `AEGIS_CLIENT_APP_SECRET`. Do not invent signing keys.
+- Ubuntu/Debian live desktop smoke test (GNOME/KDE, keyring, tray, Wayland/X11).
+- Product decisions listed in §9: BYOK Custom AI provider, desktop AI route selection, eBPF bandwidth, cgroup RAM trim, Arch/openSUSE/X11 scope.
+- Optional explicit "Load detailed RAM/DMI" action using `interactive=true`. Confirm before adding UI.
+- Phase 5 source is verified locally and is not yet rebuilt into new production RPM/DEB/AppImage packages.
 
 ## 7. File-by-File Work Map
 
@@ -316,7 +333,7 @@ Remaining in Phase 4:
 | `src-tauri/src/updater.rs`, `Cargo.toml`, `tauri.linux.conf.json` | Linux artifacts/update manifest; target-specific deps; packaging assets (desktop/AppStream/polkit/helper systemd unit). |
 | `src/` frontend (`components`, `i18n`, `services`) | Capability-driven UI, dynamic platform labels/paths, hide unavailable actions, Linux copy in `en`/`id`; avoid `.exe` and `C:\` hardcoding. |
 | `.github/workflows/` | Linux CI build/test/packaging matrix; keep existing Windows release pipeline; add helper/polkit validation. |
-| `docs/` | Keep architecture/PRD/database docs updated; add Linux user runbook once Phase 4 lands. |
+| `docs/` | Keep architecture/PRD/database docs updated; Linux user runbook is `docs/linux-user-runbook.md`. |
 
 ## 8. Testing & Verification
 
@@ -329,7 +346,7 @@ Remaining in Phase 4:
 ## 9. Open Decisions
 
 1. Helper packaging: resolved as a separate `aegispc-helper` binary in the same Cargo package (so it shares the Tauri build), D-Bus/systemd activated, installed at `/usr/libexec/aegispc-helper`, and gated by opt-in `linux-helper` Cargo feature so Tauri does not auto-install it under `/usr/bin`.
-2. Initial distro/DE support matrix: propose Fedora KDE + Ubuntu GNOME systemd, x86_64 first; confirm whether Arch/openSUSE and X11 are required for v1.
+2. Initial distro/DE support matrix: Fedora KDE Wayland is verified. Ubuntu/Debian desktop smoke tests, Arch/openSUSE, and dedicated X11 sign-off remain open.
 3. Per-app bandwidth: accept `/proc/<pid>/io` estimate as v1 or require eBPF accuracy? Recommend shipping estimate with clear `source` label first.
 4. RAM trim: keep unavailable with explanation, or implement optional cgroup v2 reclaim? Recommend optional Phase 4, never `drop_caches` by default.
 5. Credentials: require Secret Service for account login (recommended) vs allow explicit insecure fallback; recommend fail-closed with user-visible explanation.
