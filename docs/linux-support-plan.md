@@ -274,6 +274,15 @@ Done so far:
   - Reconciled Linux regressions exposed by upstream tests: Linux cache cleanup still removes emptied child directories (`s == 0`) while Windows retains upstream `!is_root` behavior; rollback of unsupported categories returns an error as v1.2 requires, with repeat-guard coverage via an already rolled-back session; plan validation tests expect winget/PowerShell proposals to be blocked on Linux and allowed only on Windows.
   - Verification with placeholder attestation secret: `cargo check --lib --bins --tests` passed (29 pre-existing warnings, 0 errors), `cargo test --lib` 129 passed, `cargo test --bin aegispc-helper --features linux-helper` 1 passed, `cargo test --manifest-path aegis-cloud/Cargo.toml` 42 passed, `node scripts/verify-i18n.mjs` EN=1148/ID=1148 with 0 leaks, `npx tsc --noEmit`, `npm run build`, workflow YAML parse, shell syntax check, and `git diff --check` passed.
   - Rebuild Linux packages from v1.2.0 source with the matching production `CLIENT_APP_SECRET` (never commit it); stale v1.0.0 bundles under `src-tauri/target/release/bundle/` are not valid for production signed AI tests.
+- Rebuilt production v1.2.0 Linux packages after the matching `CLIENT_APP_SECRET` was provided via the gitignored repository-root `.env.build.local` (permissions tightened to `0600` alongside `.env`; no secret value logged or committed):
+  - Confirmed the release build script generated a 64-byte `CLIENT_SECRET_MASK` (production secret, not the test placeholder) and compiled both helper and desktop binary with it.
+  - Rebuilt release helper `src-tauri/target/release/aegispc-helper` SHA-256 `32f8cdd73fdd3a474b1b8fb99b77a55ab62e96f796518ca630f27305e73b9879`.
+  - Built unsigned bundles with `--config src-tauri/tauri.linux.conf.json --config '{"bundle":{"createUpdaterArtifacts":false}}'`:
+    - `src-tauri/target/release/bundle/rpm/AegisPC-1.2.0-1.x86_64.rpm` (8.94 MiB, SHA-256 `06d6e9cc3e7f0cc52150b8df6696338f58f8b7d93f88b1d17d8f6fb6e4460bb8`)
+    - `src-tauri/target/release/bundle/deb/AegisPC_1.2.0_amd64.deb` (8.93 MiB, SHA-256 `43c5a5457d4c86ad67a8cd5a5031231fff4edf1b7e3eb83a50e56367e49136fd`)
+    - `src-tauri/target/release/bundle/appimage/AegisPC_1.2.0_amd64.AppImage` (105.26 MiB, SHA-256 `a8279e9732a1e37de732bc700316fb1d8f2e5bb90f169cf82dc083b5a7e60016`)
+  - Validated RPM and DEB payloads contain `/usr/libexec/aegispc-helper` matching the rebuilt helper hash and contain no `.env` or `.env.build.local`; DEB control `Depends` has no duplicates; AppImage is executable, contains `AppRun`, and contains no `.env` files. Removed stale v1.0.0 bundles from `src-tauri/target/release/bundle/`.
+  - Live production signed-attestation smoke test remains on the user: install the v1.2.0 RPM/DEB (or run the AppImage) and retry Aegis Chat / Aegis Cloud AI. Signed updater artifacts still require the release signing key in CI.
 
 Remaining in Phase 4:
 - Signed Linux release workflow generating `latest.json` with `linux-x86_64` AppImage artifacts (requires signing key secrets in GitHub Actions).
