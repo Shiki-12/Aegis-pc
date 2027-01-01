@@ -1674,10 +1674,25 @@ pub async fn google_oauth_start(
         )
             .into_response();
     }
-    let Some(client_id) = state.config.google_client_id.as_ref() else {
+    if !state.config.google_mobile_oauth_ready() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "ok": false, "error": "Google OAuth2 is not configured on this server." })),
+            Json(json!({
+                "ok": false,
+                "errorCode": "GOOGLE_WEB_OAUTH_NOT_CONFIGURED",
+                "error": "Google mobile OAuth requires GOOGLE_WEB_CLIENT_ID and GOOGLE_WEB_CLIENT_SECRET."
+            })),
+        )
+            .into_response();
+    }
+    let Some(client_id) = state.config.google_web_client_id.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "ok": false,
+                "errorCode": "GOOGLE_WEB_OAUTH_NOT_CONFIGURED",
+                "error": "Google mobile OAuth requires GOOGLE_WEB_CLIENT_ID and GOOGLE_WEB_CLIENT_SECRET."
+            })),
         )
             .into_response();
     };
@@ -1738,8 +1753,8 @@ pub async fn google_oauth_callback(
         return fail("missing_code");
     };
     let (Some(client_id), Some(client_secret)) = (
-        state.config.google_client_id.as_ref(),
-        state.config.google_client_secret.as_ref(),
+        state.config.google_web_client_id.as_ref(),
+        state.config.google_web_client_secret.as_ref(),
     ) else {
         return fail("oauth_unconfigured");
     };

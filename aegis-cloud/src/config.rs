@@ -23,6 +23,7 @@ pub struct AppConfig {
     pub google_client_id: Option<String>,
     pub google_client_secret: Option<String>,
     pub google_web_client_id: Option<String>,
+    pub google_web_client_secret: Option<String>,
     pub google_oauth_redirect_uri: String,
     pub resend_api_key: Option<String>,
     pub email_from: String,
@@ -69,6 +70,7 @@ impl AppConfig {
         let google_client_id = non_empty_env("GOOGLE_CLIENT_ID");
         let google_client_secret = non_empty_env("GOOGLE_CLIENT_SECRET");
         let google_web_client_id = non_empty_env("GOOGLE_WEB_CLIENT_ID");
+        let google_web_client_secret = non_empty_env("GOOGLE_WEB_CLIENT_SECRET");
         let google_oauth_redirect_uri = non_empty_env("GOOGLE_OAUTH_REDIRECT_URI")
             .unwrap_or_else(|| "https://api.aegispc.web.id/v1/auth/google/callback".to_string());
 
@@ -140,6 +142,7 @@ impl AppConfig {
             google_client_id,
             google_client_secret,
             google_web_client_id,
+            google_web_client_secret,
             google_oauth_redirect_uri,
             resend_api_key,
             email_from,
@@ -163,6 +166,11 @@ impl AppConfig {
 
     pub fn google_web_auth_ready(&self) -> bool {
         self.google_web_client_id.is_some()
+    }
+
+    /// Mobile hosted OAuth needs the Web client pair. Desktop loopback stays on `GOOGLE_CLIENT_*`.
+    pub fn google_mobile_oauth_ready(&self) -> bool {
+        self.google_web_client_id.is_some() && self.google_web_client_secret.is_some()
     }
 
     pub fn email_auth_ready(&self) -> bool {
@@ -205,6 +213,7 @@ mod tests {
             google_client_id: None,
             google_client_secret: None,
             google_web_client_id: None,
+            google_web_client_secret: None,
             google_oauth_redirect_uri: "https://api.aegispc.web.id/v1/auth/google/callback".to_string(),
             resend_api_key: None,
             email_from: "AegisPC <auth@aegispc.web.id>".to_string(),

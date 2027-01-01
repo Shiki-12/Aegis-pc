@@ -626,6 +626,7 @@ mod tests {
                 google_client_id: None,
                 google_client_secret: None,
                 google_web_client_id: None,
+                google_web_client_secret: None,
                 google_oauth_redirect_uri: "https://api.aegispc.web.id/v1/auth/google/callback".to_string(),
                 resend_api_key: None,
                 email_from: "AegisPC <auth@aegispc.web.id>".to_string(),

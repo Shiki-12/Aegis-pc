@@ -905,6 +905,7 @@ mod tests {
                 google_client_id: Some("desktop-client-id.apps.googleusercontent.com".to_string()),
                 google_client_secret: Some("desktop-secret".to_string()),
                 google_web_client_id: web_id.map(|s| s.to_string()),
+                google_web_client_secret: None,
                 google_oauth_redirect_uri: "https://api.aegispc.web.id/v1/auth/google/callback".to_string(),
                 resend_api_key: None,
                 email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
@@ -967,6 +968,7 @@ mod tests {
                 google_client_id: None,
                 google_client_secret: None,
                 google_web_client_id: web_id.map(|s| s.to_string()),
+                google_web_client_secret: None,
                 google_oauth_redirect_uri: "https://api.aegispc.web.id/v1/auth/google/callback".to_string(),
                 resend_api_key: None,
                 email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
@@ -1069,6 +1071,7 @@ mod tests {
                 google_client_id: None,
                 google_client_secret: None,
                 google_web_client_id: None,
+                google_web_client_secret: None,
                 google_oauth_redirect_uri: "https://api.aegispc.web.id/v1/auth/google/callback".to_string(),
                 resend_api_key: None,
                 email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
@@ -1156,5 +1159,90 @@ mod tests {
             .body(axum::body::Body::empty())
             .unwrap();
         assert_eq!(call(app, chat).await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn mobile_google_start_uses_web_client_id_not_desktop() {
+        use super::auth::{google_oauth_start, GoogleStartQuery};
+        use super::config::AppConfig;
+        use super::rate_limit::IpRateLimiter;
+        use super::AppState;
+        use axum::extract::{Query, State};
+        use axum::http::{header::LOCATION, StatusCode};
+        use reqwest::Client;
+
+        let make_state = |web_id: Option<&str>, web_secret: Option<&str>| AppState {
+            config: AppConfig {
+                bind_addr: "127.0.0.1".to_string(),
+                port: 0,
+                database_path: ":memory:".to_string(),
+                jwt_secret: "test-secret".to_string(),
+                google_client_id: Some("desktop-client-id.apps.googleusercontent.com".to_string()),
+                google_client_secret: Some("desktop-secret".to_string()),
+                google_web_client_id: web_id.map(|s| s.to_string()),
+                google_web_client_secret: web_secret.map(|s| s.to_string()),
+                google_oauth_redirect_uri: "https://api.aegispc.web.id/v1/auth/google/callback"
+                    .to_string(),
+                resend_api_key: None,
+                email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
+                otp_ttl_minutes: 10,
+                otp_resend_cooldown_secs: 60,
+                free_daily_ai_limit: 45,
+                anon_daily_ai_limit: 5,
+                ai_ip_per_minute_limit: 12,
+                ai_anon_ip_daily_limit: 10,
+                auth_ip_per_minute_limit: 10,
+                admin_emails: Vec::new(),
+                encryption_master_key: crate::crypto::sha256_bytes(b"test-secret"),
+                client_app_secret: "test-client-secret".to_string(),
+                allow_private_provider_urls: true,
+            },
+            db: Db::open_in_memory().expect("db"),
+            http: Client::new(),
+            provider_http: Client::new(),
+            rate_limiter: IpRateLimiter::default(),
+            started_at: Instant::now(),
+            attestation: crate::attestation::AttestationStore::default(),
+            quota_reservations: crate::quota_guard::QuotaReservations::default(),
+            relay: crate::relay::RelayHub::default(),
+            snapshots: crate::relay::SnapshotCache::default(),
+            mobile_oauth: crate::auth::MobileOAuthStore::default(),
+        };
+
+        let missing_secret = google_oauth_start(
+            State(make_state(
+                Some("web-client-id.apps.googleusercontent.com"),
+                None,
+            )),
+            Query(GoogleStartQuery {
+                platform: Some("mobile".to_string()),
+                state: Some("client-state".to_string()),
+            }),
+        )
+        .await;
+        assert_eq!(missing_secret.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let resp = google_oauth_start(
+            State(make_state(
+                Some("web-client-id.apps.googleusercontent.com"),
+                Some("web-secret"),
+            )),
+            Query(GoogleStartQuery {
+                platform: Some("mobile".to_string()),
+                state: Some("client-state".to_string()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+        let location = resp
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .expect("Location header");
+        assert!(location.contains("client_id=web-client-id.apps.googleusercontent.com"));
+        assert!(!location.contains("desktop-client-id.apps.googleusercontent.com"));
+        assert!(location.contains(
+            "redirect_uri=https%3A%2F%2Fapi.aegispc.web.id%2Fv1%2Fauth%2Fgoogle%2Fcallback"
+        ));
     }
 }
