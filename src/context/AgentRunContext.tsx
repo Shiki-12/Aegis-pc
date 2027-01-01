@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { useI18n } from "../i18n/I18nContext";
 import { agentBridge } from "../services/agentBridge";
 import type { ChatAttachmentInput, ChatEventPayload, ChatMessage, ChatSession } from "../types/agent";
@@ -198,6 +199,28 @@ export function AgentRunProvider({ children }: { children: ReactNode }) {
       if (unlisten) unlisten();
     };
   }, [patchRun, reloadSessionMessages]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let cancelled = false;
+    if (agentBridge.isDesktop()) {
+      void listen("aegis://cloud-chat-updated", () => {
+        void refreshSessions();
+        const sessionId = activeSessionRef.current;
+        if (sessionId) void reloadSessionMessages(sessionId);
+      }).then((fn) => {
+        if (cancelled) {
+          fn();
+          return;
+        }
+        unlisten = fn;
+      });
+    }
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [refreshSessions, reloadSessionMessages]);
 
   useEffect(() => {
     void refreshSessions();

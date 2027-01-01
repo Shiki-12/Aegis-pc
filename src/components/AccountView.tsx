@@ -29,9 +29,9 @@ import { agentBridge } from "../services/agentBridge";
 import type {
   AccountStatus,
   AiProviderConfigView,
-  CloudDeviceInfo,
   CloudQuotaInfo,
 } from "../types/agent";
+import type { CloudRelayDevice } from "../services/aegisBridge";
 
 interface AccountViewProps {
   account: AccountStatus;
@@ -68,7 +68,7 @@ export function AccountView({
 }: AccountViewProps) {
   const { t } = useI18n();
   const [aiCfg, setAiCfg] = useState<AiProviderConfigView | null>(null);
-  const [devices, setDevices] = useState<CloudDeviceInfo[]>([]);
+  const [devices, setDevices] = useState<CloudRelayDevice[]>([]);
   const [endpointOpen, setEndpointOpen] = useState(false);
   const [cloudUrlInput, setCloudUrlInput] = useState(account.cloudUrl || "");
   const [serverNote, setServerNote] = useState<string | null>(null);
@@ -108,7 +108,7 @@ export function AccountView({
       return;
     }
     void aegisBridge
-      .getCloudDevices()
+      .cloudListDevices()
       .then(setDevices)
       .catch(() => setDevices([]));
   }, [account.signedIn, account.provider, account.lastSyncedAt]);
@@ -138,9 +138,9 @@ export function AccountView({
 
   const handleRemoveDevice = async (deviceId: string) => {
     try {
-      const ok = await aegisBridge.removeCloudDevice(deviceId);
+      const ok = await aegisBridge.cloudDeleteDevice(deviceId);
       if (ok) {
-        setDevices((prev) => prev.filter((d) => d.id !== deviceId));
+        setDevices((prev) => prev.filter((d) => d.deviceId !== deviceId));
       }
     } catch {
       // Quietly ignore
@@ -935,7 +935,9 @@ export function AccountView({
         <div className="flex items-center gap-2.5">
           <Laptop className="aegis-text-primary h-4 w-4" />
           <div>
-            <h3 className="aegis-text-primary text-sm font-semibold">{t.account.devicesTitle}</h3>
+            <h3 className="aegis-text-primary text-sm font-semibold">
+              {t.account.devicesSlotTitle.replace("{count}", String(devices.length))}
+            </h3>
             <p className="aegis-text-muted font-mono text-[10.5px]">
               ID: {account.deviceId ? account.deviceId.slice(0, 13) : "local"}
             </p>
@@ -946,20 +948,30 @@ export function AccountView({
           <div className="space-y-2">
             {devices.map((dev) => (
               <div
-                key={dev.id}
+                key={dev.deviceId}
                 className="aegis-subtle-surface flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5"
               >
                 <div className="min-w-0">
                   <p className="aegis-text-primary truncate text-xs font-semibold">
                     {dev.deviceName}
+                    {dev.deviceId === account.deviceId ? ` · ${t.account.thisPcBadge}` : ""}
                   </p>
                   <p className="aegis-text-muted truncate text-[10.5px]">
-                    {dev.osVersion} • v{dev.appVersion}
+                    {(dev.osInfo || dev.deviceType) + " • v" + (dev.appVersion || "?")}
+                  </p>
+                  <p className="aegis-text-muted truncate text-[10.5px]">
+                    {dev.isOnline === "online"
+                      ? t.account.statusOnline
+                      : dev.isOnline === "standby"
+                        ? t.account.statusStandby
+                        : t.account.statusOffline}
+                    {" · "}
+                    {t.account.lastActive}: {dev.lastSeenAt || "—"}
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => void handleRemoveDevice(dev.id)}
+                  onClick={() => void handleRemoveDevice(dev.deviceId)}
                   className="rounded-full p-1.5 text-rose-500 transition hover:bg-rose-500/12"
                   title={t.account.removeDevice}
                 >

@@ -13,6 +13,8 @@ import { AgentRunProvider, useAgentRun } from "./context/AgentRunContext";
 import { TitleBar } from "./components/TitleBar";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { UpdateModal } from "./components/UpdateModal";
+import { DeviceLimitModal } from "./components/DeviceLimitModal";
+import type { CloudRelayDevice } from "./services/aegisBridge";
 
 const ActionPlanConsole = lazy(() =>
   import("./components/ActionPlanConsole").then((m) => ({ default: m.ActionPlanConsole })),
@@ -193,6 +195,8 @@ function AppShell() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState<boolean>(false);
   const [isMaximized, setIsMaximized] = useState<boolean>(false);
   const [account, setAccount] = useState<AccountStatus>(INITIAL_ACCOUNT_STATUS);
+  const [deviceLimitDevices, setDeviceLimitDevices] = useState<CloudRelayDevice[] | null>(null);
+  const [deviceLimitBusy, setDeviceLimitBusy] = useState(false);
   const [guestQuota, setGuestQuota] = useState<CloudQuotaInfo | null>(null);
   const [accountBusy, setAccountBusy] = useState<boolean>(false);
   const accountOpSeqRef = useRef<number>(0);
@@ -294,6 +298,11 @@ function AppShell() {
               setPillConfig(ev.payload);
               window.localStorage.setItem("aegis.pill.v1", JSON.stringify(ev.payload));
             }
+          }),
+        );
+        pillUnlisteners.push(
+          await listen<{ devices?: CloudRelayDevice[] }>("aegis://device-limit-reached", (ev) => {
+            setDeviceLimitDevices(ev.payload?.devices ?? []);
           }),
         );
         pillUnlisteners.push(
@@ -1191,6 +1200,8 @@ function AppShell() {
             <RemoteMonitorView
               status={remoteStatus}
               onStatusChange={setRemoteStatus}
+              signedIn={account.signedIn && account.provider === "aegis_cloud"}
+              onOpenAccount={() => setActiveView("account")}
             />
           )}
 
@@ -1269,6 +1280,23 @@ function AppShell() {
         latestTrace={effectiveTraceEvents[0]}
         onOpenActionPlan={() => setActiveView("plan")}
       />
+
+      {deviceLimitDevices && (
+        <DeviceLimitModal
+          devices={deviceLimitDevices}
+          busy={deviceLimitBusy}
+          onClose={() => setDeviceLimitDevices(null)}
+          onRemove={(deviceId) => {
+            setDeviceLimitBusy(true);
+            void aegisBridge
+              .cloudDeleteDevice(deviceId)
+              .then(() => aegisBridge.cloudRegisterDevice())
+              .then(() => setDeviceLimitDevices(null))
+              .catch(() => {})
+              .finally(() => setDeviceLimitBusy(false));
+          }}
+        />
+      )}
 
       <OnboardingConsentModal
         open={onboardingOpen}

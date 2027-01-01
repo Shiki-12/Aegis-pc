@@ -230,6 +230,31 @@ fn apply_pragmas_and_migrations(conn: &Connection) -> rusqlite::Result<()> {
             [],
         )?;
     }
+
+    ensure_column(conn, "chat_sessions", "target_device_id", "TEXT")?;
+    ensure_column(conn, "chat_sessions", "status", "TEXT NOT NULL DEFAULT 'idle'")?;
+    ensure_column(conn, "chat_sessions", "pending_task_json", "TEXT")?;
+    ensure_column(conn, "chat_sessions", "origin_device_id", "TEXT")?;
+    ensure_column(conn, "chat_sessions", "cloud_synced_seq", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "chat_sessions", "deleted_at", "TEXT")?;
+    ensure_column(conn, "chat_messages", "origin_device_id", "TEXT")?;
+    ensure_column(conn, "chat_messages", "cloud_seq", "INTEGER NOT NULL DEFAULT 0")?;
+    Ok(())
+}
+
+fn ensure_column(conn: &Connection, table: &str, column: &str, decl: &str) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut cols = stmt.query([])?;
+    while let Some(row) = cols.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(());
+        }
+    }
+    conn.execute(
+        &format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"),
+        [],
+    )?;
     Ok(())
 }
 
@@ -961,6 +986,134 @@ impl DbState {
             })
             .map_err(|e| format!("Failed to read chat_messages: {e}"))?;
         Ok(rows.flatten().collect())
+    }
+
+    pub fn upsert_synced_chat_session(
+        &self,
+        id: &str,
+        title: &str,
+        created_at: &str,
+        updated_at: &str,
+        target_device_id: Option<&str>,
+        status: &str,
+        pending_task_json: Option<&str>,
+        origin_device_id: Option<&str>,
+        deleted_at: Option<&str>,
+    ) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Err("Local SQLite database is not initialized yet.".to_string());
+        };
+        if deleted_at.is_some() {
+            conn.execute("DELETE FROM chat_sessions WHERE id = ?1", params![id])
+                .map_err(|e| format!("Failed to apply remote chat delete: {e}"))?;
+            return Ok(());
+        }
+        let clean_title: String = sanitize_user_path(title.trim()).chars().take(80).collect();
+        let final_title = if clean_title.is_empty() {
+            "New Chat".to_string()
+        } else {
+            clean_title
+        };
+        conn.execute(
+            "INSERT INTO chat_sessions (
+                id, title, created_at, updated_at, message_count, last_preview,
+                target_device_id, status, pending_task_json, origin_device_id, deleted_at
+            ) VALUES (?1, ?2, ?3, ?4, 0, '', ?5, ?6, ?7, ?8, NULL)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                updated_at = excluded.updated_at,
+                target_device_id = excluded.target_device_id,
+                status = excluded.status,
+                pending_task_json = excluded.pending_task_json,
+                origin_device_id = COALESCE(excluded.origin_device_id, chat_sessions.origin_device_id)",
+            params![
+                id,
+                final_title,
+                created_at,
+                updated_at,
+                target_device_id,
+                status,
+                pending_task_json,
+                origin_device_id
+            ],
+        )
+        .map_err(|e| format!("Failed to upsert synced chat session: {e}"))?;
+        Ok(())
+    }
+
+    pub fn insert_synced_chat_message_if_absent(
+        &self,
+        id: &str,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        created_at: &str,
+        origin_device_id: Option<&str>,
+        cloud_seq: i64,
+        metadata_json: Option<&str>,
+    ) -> Result<bool, String> {
+        let guard = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let Some(ref conn) = *guard else {
+            return Err("Local SQLite database is not initialized yet.".to_string());
+        };
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(1) FROM chat_messages WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if exists > 0 {
+            return Ok(false);
+        }
+        let clean_content = sanitize_user_path(content);
+        conn.execute(
+            "INSERT INTO chat_messages (
+                id, session_id, role, content, attachments_json, created_at, origin_device_id, cloud_seq
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                id,
+                session_id,
+                role,
+                clean_content,
+                metadata_json,
+                created_at,
+                origin_device_id,
+                cloud_seq
+            ],
+        )
+        .map_err(|e| format!("Failed to insert synced chat message: {e}"))?;
+        let preview: String = clean_content.replace('\n', " ").chars().take(100).collect();
+        conn.execute(
+            "UPDATE chat_sessions
+             SET message_count = (SELECT COUNT(1) FROM chat_messages WHERE session_id = ?1),
+                 last_preview = ?2,
+                 cloud_synced_seq = CASE WHEN ?3 > cloud_synced_seq THEN ?3 ELSE cloud_synced_seq END
+             WHERE id = ?1",
+            params![session_id, preview, cloud_seq],
+        )
+        .ok();
+        Ok(true)
+    }
+
+    pub fn chat_session_sync_seq(&self, session_id: &str) -> i64 {
+        let Ok(guard) = self.conn.lock() else {
+            return 0;
+        };
+        let Some(ref conn) = *guard else {
+            return 0;
+        };
+        conn.query_row(
+            "SELECT cloud_synced_seq FROM chat_sessions WHERE id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(0)
+    }
+
+    pub fn list_chat_messages_for_sync(&self, session_id: &str) -> Result<Vec<ChatMessageRow>, String> {
+        self.get_chat_messages(session_id)
     }
 
     pub fn update_chat_message_plan(

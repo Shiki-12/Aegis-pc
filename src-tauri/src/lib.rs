@@ -11,6 +11,7 @@ pub(crate) mod net_guard;
 pub mod pill_window;
 pub mod preferences;
 pub mod privilege;
+pub mod relay;
 pub mod remote;
 pub mod tools;
 pub mod updater;
@@ -343,6 +344,7 @@ pub fn run() {
         .manage(PillWindowState::default())
         .manage(agent::AgentStateStore::default())
         .manage(agent::chat::ChatRuntimeState::default())
+        .manage(relay::CloudRelayState::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -366,6 +368,8 @@ pub fn run() {
             if let Some(telemetry_state) = app.try_state::<TelemetryState>() {
                 telemetry_state.start_background_loop(handle.clone());
             }
+
+            relay::bootstrap(handle);
 
             if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 attach_close_to_tray_handler(&main_window);
@@ -508,7 +512,15 @@ pub fn run() {
             agent::chat::get_session_run_status,
             agent::chat::approve_chat_action_plan,
             agent::chat::reject_chat_action_plan,
-            agent::attachments::extract_chat_document
+            agent::attachments::extract_chat_document,
+            relay::cloud_list_devices,
+            relay::cloud_delete_device,
+            relay::cloud_set_relay_prefs,
+            relay::cloud_init_pairing,
+            relay::cloud_revoke_pairing,
+            relay::cloud_get_relay_status,
+            relay::cloud_sync_chat_now,
+            relay::cloud_register_device
         ])
         .build(tauri::generate_context!())
         .expect("error while building AegisPC application");
@@ -531,6 +543,9 @@ pub fn run() {
                 if let Some(fleet_state) = app_handle.try_state::<fleet::FleetState>() {
                     fleet_state.shutdown_cleanly();
                 }
+                if let Some(relay_state) = app_handle.try_state::<relay::CloudRelayState>() {
+                    relay_state.shutdown();
+                }
             }
         }
         RunEvent::Exit => {
@@ -541,6 +556,9 @@ pub fn run() {
             }
             if let Some(fleet_state) = app_handle.try_state::<fleet::FleetState>() {
                 fleet_state.shutdown_cleanly();
+            }
+            if let Some(relay_state) = app_handle.try_state::<relay::CloudRelayState>() {
+                relay_state.shutdown();
             }
         }
         _ => {}

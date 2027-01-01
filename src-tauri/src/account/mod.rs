@@ -4,6 +4,7 @@
 //! - Refresh token encrypted with Windows DPAPI when available.
 //! - Privacy-safe sync payload: NEVER includes API keys, Fleet/Remote tokens, or personal files.
 
+pub mod chat_sync;
 pub mod client_attestation;
 
 use crate::db::DbState;
@@ -1035,6 +1036,7 @@ pub async fn sign_in_with_google(app: tauri::AppHandle) -> Result<AccountStatus,
             auth_provider: user_obj.get("authProvider").and_then(|v| v.as_str()).unwrap_or("google").to_string(),
         };
         save_session(&sess)?;
+        crate::relay::after_cloud_login(app.clone()).await;
         return Ok(build_status_snapshot());
     }
 
@@ -1295,6 +1297,7 @@ pub async fn register_with_email(
 
 #[tauri::command]
 pub async fn verify_email_otp(
+    app: tauri::AppHandle,
     db: State<'_, DbState>,
     email: String,
     code: String,
@@ -1336,7 +1339,9 @@ pub async fn verify_email_otp(
     }
     let body: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("Invalid verify response JSON: {e}"))?;
-    finalize_cloud_auth_session(&http, &cloud_url, db.inner(), body).await
+    let status = finalize_cloud_auth_session(&http, &cloud_url, db.inner(), body).await?;
+    crate::relay::after_cloud_login(app).await;
+    Ok(status)
 }
 
 #[tauri::command]
@@ -1373,6 +1378,7 @@ pub async fn resend_email_otp(
 
 #[tauri::command]
 pub async fn sign_in_with_email(
+    app: tauri::AppHandle,
     db: State<'_, DbState>,
     email: String,
     password: String,
@@ -1414,7 +1420,9 @@ pub async fn sign_in_with_email(
     }
     let body: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("Invalid login response JSON: {e}"))?;
-    finalize_cloud_auth_session(&http, &cloud_url, db.inner(), body).await
+    let status = finalize_cloud_auth_session(&http, &cloud_url, db.inner(), body).await?;
+    crate::relay::after_cloud_login(app).await;
+    Ok(status)
 }
 
 #[tauri::command]
@@ -1549,7 +1557,8 @@ pub async fn get_ai_quota_status() -> Result<Option<CloudQuotaInfo>, String> {
 }
 
 #[tauri::command]
-pub async fn sign_out_account() -> Result<AccountStatus, String> {
+pub async fn sign_out_account(app: tauri::AppHandle) -> Result<AccountStatus, String> {
+    crate::relay::after_cloud_logout(&app);
     tokio::task::spawn_blocking(|| {
         delete_session();
         build_status_snapshot()
@@ -1918,6 +1927,8 @@ mod tests {
             telemetry_speed: "balanced".to_string(),
             extract_exe_icons: true,
             max_chart_points: 35,
+            cloud_remote_enabled: false,
+            allow_remote_control: false,
         };
         let bundle = build_safe_sync_bundle(&original, Vec::new());
         let restored = apply_imported_sync_bundle(AppPreferences::default(), &bundle);

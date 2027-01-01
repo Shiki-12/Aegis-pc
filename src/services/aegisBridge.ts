@@ -2474,6 +2474,83 @@ class AegisBridgeService {
     return true;
   }
 
+  async cloudListDevices(): Promise<CloudRelayDevice[]> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<CloudRelayDevice[]>("cloud_list_devices");
+    }
+    return [];
+  }
+
+  async cloudDeleteDevice(deviceId: string): Promise<boolean> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<boolean>("cloud_delete_device", { deviceId });
+    }
+    return true;
+  }
+
+  async cloudSetRelayPrefs(
+    cloudRemoteEnabled: boolean,
+    allowRemoteControl: boolean,
+  ): Promise<CloudRelayStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<CloudRelayStatus>("cloud_set_relay_prefs", {
+        cloudRemoteEnabled,
+        allowRemoteControl,
+      });
+    }
+    return previewRelayStatus();
+  }
+
+  async cloudInitPairing(): Promise<PairingCodeView> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<PairingCodeView>("cloud_init_pairing");
+    }
+    return {
+      code: "ABCD-EFGH",
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      qrPayload: JSON.stringify({ v: 1, code: "ABCD-EFGH", desktopId: "preview", desktopName: "Preview PC" }),
+    };
+  }
+
+  async cloudRevokePairing(pairingId: string): Promise<CloudRelayStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<CloudRelayStatus>("cloud_revoke_pairing", { pairingId });
+    }
+    return previewRelayStatus();
+  }
+
+  async cloudGetRelayStatus(): Promise<CloudRelayStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<CloudRelayStatus>("cloud_get_relay_status");
+    }
+    return previewRelayStatus();
+  }
+
+  async cloudRegisterDevice(): Promise<CloudRelayStatus> {
+    if (this.state.isTauriRuntime) {
+      return await invoke<CloudRelayStatus>("cloud_register_device");
+    }
+    return previewRelayStatus();
+  }
+
+  async listenRelayState(handler: (status: CloudRelayStatus) => void): Promise<(() => void) | undefined> {
+    if (!this.state.isTauriRuntime) return undefined;
+    const unlisten = await listen<CloudRelayStatus>("aegis://relay-state-changed", (ev) => {
+      if (ev.payload) handler(ev.payload);
+    });
+    return unlisten;
+  }
+
+  async listenDeviceLimit(
+    handler: (payload: { devices?: CloudRelayDevice[] }) => void,
+  ): Promise<(() => void) | undefined> {
+    if (!this.state.isTauriRuntime) return undefined;
+    const unlisten = await listen<{ devices?: CloudRelayDevice[] }>("aegis://device-limit-reached", (ev) => {
+      if (ev.payload) handler(ev.payload);
+    });
+    return unlisten;
+  }
+
   async deleteCloudAccount(): Promise<AccountStatus> {
     if (this.state.isTauriRuntime) {
       return await invoke<AccountStatus>("delete_cloud_account");
@@ -2724,6 +2801,62 @@ class AegisBridgeService {
     }
     return await this.getFleetStatus();
   }
+}
+
+export interface CloudRelayDevice {
+  deviceId: string;
+  deviceType: string;
+  deviceName: string;
+  osInfo?: string | null;
+  appVersion?: string | null;
+  cloudRemoteEnabled?: boolean;
+  allowRemoteControl?: boolean;
+  lastSeenAt?: string | null;
+  isOnline?: string | null;
+  pairings?: unknown[];
+}
+
+export interface PairedPhoneView {
+  pairingId: string;
+  mobileDeviceId: string;
+  mobileName: string;
+  mobilePublicKeyB64: string;
+}
+
+export interface CloudRelayStatus {
+  signedIn: boolean;
+  cloudRemoteEnabled: boolean;
+  allowRemoteControl: boolean;
+  connected: boolean;
+  viewerActive: boolean;
+  viewerCount: number;
+  status: string;
+  deviceId: string;
+  publicKeyX25519: string;
+  pairings: PairedPhoneView[];
+  lastError?: string | null;
+  deviceLimit?: { devices?: CloudRelayDevice[] } | null;
+}
+
+export interface PairingCodeView {
+  code: string;
+  expiresAt: string;
+  qrPayload: string;
+}
+
+function previewRelayStatus(): CloudRelayStatus {
+  return {
+    signedIn: false,
+    cloudRemoteEnabled: false,
+    allowRemoteControl: false,
+    connected: false,
+    viewerActive: false,
+    viewerCount: 0,
+    status: "offline",
+    deviceId: "preview-device",
+    publicKeyX25519: "",
+    pairings: [],
+  };
 }
 
 function sleep(ms: number): Promise<void> {

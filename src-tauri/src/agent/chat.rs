@@ -298,7 +298,7 @@ impl ChatRuntimeState {
         runs.get(session_id).cloned().map(sanitize_run_status)
     }
 
-    fn active_agent_runs(&self) -> Vec<SessionRunStatus> {
+    pub(crate) fn active_agent_runs(&self) -> Vec<SessionRunStatus> {
         let Ok(runs) = self.run_status.lock() else {
             return Vec::new();
         };
@@ -631,8 +631,10 @@ fn build_attached_context_block(
 
 #[tauri::command]
 pub async fn list_chat_sessions(
+    app: AppHandle,
     db: State<'_, DbState>,
 ) -> Result<Vec<ChatSessionRow>, String> {
+    let _ = crate::account::chat_sync::pull_cloud_chat(&app).await;
     let cloned = db.inner().clone();
     tokio::task::spawn_blocking(move || cloned.list_chat_sessions(80))
         .await
@@ -641,14 +643,17 @@ pub async fn list_chat_sessions(
 
 #[tauri::command]
 pub async fn create_chat_session(
+    app: AppHandle,
     db: State<'_, DbState>,
     title: Option<String>,
 ) -> Result<ChatSessionRow, String> {
     let cloned = db.inner().clone();
     let label = title.unwrap_or_else(|| tr("New Chat", "Chat Baru").to_string());
-    tokio::task::spawn_blocking(move || cloned.create_chat_session(&label))
+    let created = tokio::task::spawn_blocking(move || cloned.create_chat_session(&label))
         .await
-        .map_err(|e| format!("Create chat session task failed: {e}"))?
+        .map_err(|e| format!("Create chat session task failed: {e}"))??;
+    crate::account::chat_sync::spawn_push_session(app, created.id.clone());
+    Ok(created)
 }
 
 #[tauri::command]
@@ -668,14 +673,20 @@ pub async fn get_chat_messages(
 
 #[tauri::command]
 pub async fn rename_chat_session(
+    app: AppHandle,
     db: State<'_, DbState>,
     session_id: String,
     title: String,
 ) -> Result<bool, String> {
     let cloned = db.inner().clone();
-    tokio::task::spawn_blocking(move || cloned.rename_chat_session(&session_id, &title))
+    let sid = session_id.clone();
+    let renamed = tokio::task::spawn_blocking(move || cloned.rename_chat_session(&session_id, &title))
         .await
-        .map_err(|e| format!("Rename chat session task failed: {e}"))?
+        .map_err(|e| format!("Rename chat session task failed: {e}"))??;
+    if renamed {
+        crate::account::chat_sync::spawn_push_session(app, sid);
+    }
+    Ok(renamed)
 }
 
 #[tauri::command]
@@ -684,9 +695,14 @@ pub async fn delete_chat_session(
     session_id: String,
 ) -> Result<bool, String> {
     let cloned = db.inner().clone();
-    tokio::task::spawn_blocking(move || cloned.delete_chat_session(&session_id))
+    let sid = session_id.clone();
+    let deleted = tokio::task::spawn_blocking(move || cloned.delete_chat_session(&session_id))
         .await
-        .map_err(|e| format!("Delete chat session task failed: {e}"))?
+        .map_err(|e| format!("Delete chat session task failed: {e}"))??;
+    if deleted {
+        crate::account::chat_sync::spawn_push_delete(sid);
+    }
+    Ok(deleted)
 }
 
 #[tauri::command]
@@ -792,6 +808,7 @@ pub async fn send_chat_message(
         if let Err(err) = insert_res {
             return Err(err);
         }
+        crate::account::chat_sync::spawn_push_session(app.clone(), session_id.clone());
         existing_rows
     };
 
@@ -825,6 +842,7 @@ pub async fn send_chat_message(
         })
         .await
         .map_err(|e| format!("Save fallback error: {e}"))??;
+        crate::account::chat_sync::spawn_push_session(app.clone(), session_id.clone());
         let dto = row_to_dto(row);
         emit_chat(
             &app,
@@ -1094,6 +1112,16 @@ pub async fn send_chat_message(
                         let (tool_payload, summary, ok) = match parse_and_validate_proposed_plan(&call.arguments, is_fleet_server) {
                             Ok((card, blocked)) => {
                                 persist_plan_to_db(&db_cloned, &card.plan, "AWAITING_HUMAN_APPROVAL");
+                                let approval_app = app.clone();
+                                let approval_payload = json!({
+                                    "sessionId": session_id,
+                                    "planId": card.plan.id,
+                                    "title": card.plan.trigger_title,
+                                    "summary": card.plan.plain_summary
+                                });
+                                tauri::async_runtime::spawn(async move {
+                                    crate::relay::emit_approval_needed(&approval_app, approval_payload).await;
+                                });
                                 emit_chat(
                                     &app,
                                     ChatEventPayload {
@@ -1286,6 +1314,7 @@ pub async fn send_chat_message(
     })
     .await
     .map_err(|e| format!("Save assistant message error: {e}"))??;
+    crate::account::chat_sync::spawn_push_session(app.clone(), session_id.clone());
 
     let dto = row_to_dto(saved_row);
     emit_chat(

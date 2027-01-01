@@ -147,6 +147,10 @@ pub struct AppPreferences {
     pub extract_exe_icons: bool,
     #[serde(default = "default_max_chart_points")]
     pub max_chart_points: u32,
+    #[serde(default)]
+    pub cloud_remote_enabled: bool,
+    #[serde(default)]
+    pub allow_remote_control: bool,
 }
 
 impl Default for AppPreferences {
@@ -171,6 +175,8 @@ impl Default for AppPreferences {
             telemetry_speed: default_telemetry_speed(),
             extract_exe_icons: default_extract_exe_icons(),
             max_chart_points: default_max_chart_points(),
+            cloud_remote_enabled: false,
+            allow_remote_control: false,
         }
     }
 }
@@ -352,6 +358,8 @@ mod tests {
             telemetry_speed: "realtime".to_string(),
             extract_exe_icons: true,
             max_chart_points: 60,
+            cloud_remote_enabled: false,
+            allow_remote_control: false,
         };
         save_preferences_to_path(&file, &custom).expect("should write preferences.json");
         let loaded = load_preferences_from_path(&file);

@@ -17,16 +17,25 @@ import {
 import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import type { RemoteMonitorStatus } from "../types/agent";
+import { CloudRemotePanel } from "./CloudRemotePanel";
 
 interface RemoteMonitorViewProps {
   status: RemoteMonitorStatus;
   onStatusChange: (next: RemoteMonitorStatus) => void;
+  signedIn: boolean;
+  onOpenAccount: () => void;
 }
 
 const CLOUDFLARED_INSTALL_CMD = "winget install Cloudflare.cloudflared";
 
-export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewProps) {
+export function RemoteMonitorView({
+  status,
+  onStatusChange,
+  signedIn,
+  onOpenAccount,
+}: RemoteMonitorViewProps) {
   const { t } = useI18n();
+  const [remoteTab, setRemoteTab] = useState<"cloud" | "lan">("cloud");
   const [busy, setBusy] = useState(false);
   const [wantTunnel, setWantTunnel] = useState(
     status.tunnelState === "STARTING" || status.tunnelState === "CONNECTED",
@@ -189,6 +198,31 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
 
   return (
     <div className="flex flex-col gap-5 pb-6">
+      <div className="aegis-subtle-surface inline-flex w-fit rounded-full p-1">
+        <button
+          type="button"
+          onClick={() => setRemoteTab("cloud")}
+          className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
+            remoteTab === "cloud" ? "bg-[#141416] text-white" : "aegis-text-muted"
+          }`}
+        >
+          {t.remote.tabCloud}
+        </button>
+        <button
+          type="button"
+          onClick={() => setRemoteTab("lan")}
+          className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
+            remoteTab === "lan" ? "bg-[#141416] text-white" : "aegis-text-muted"
+          }`}
+        >
+          {t.remote.tabLan}
+        </button>
+      </div>
+
+      {remoteTab === "cloud" ? (
+        <CloudRemotePanel signedIn={signedIn} onOpenAccount={onOpenAccount} />
+      ) : (
+        <>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="aegis-glass-heading flex items-center gap-2 text-lg font-semibold tracking-tight">
@@ -565,6 +599,8 @@ export function RemoteMonitorView({ status, onStatusChange }: RemoteMonitorViewP
           )}
         </section>
       </div>
+        </>
+      )}
     </div>
   );
 }
