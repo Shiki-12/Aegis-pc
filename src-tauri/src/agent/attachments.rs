@@ -118,6 +118,34 @@ pub fn is_supported_document_extension(ext: &str) -> bool {
         || TEXT_EXTENSIONS.contains(&lower.as_str())
 }
 
+/// Returns a basename-only attachment name, rejecting path traversal and absolute/UNC paths.
+pub fn sanitize_attachment_file_name(file_name: &str) -> Result<String, String> {
+    let trimmed = file_name.trim();
+    if trimmed.is_empty() {
+        return Err("Attachment file name is empty.".to_string());
+    }
+    if trimmed.contains('\0') {
+        return Err("Attachment file name contains an illegal NUL byte.".to_string());
+    }
+    let normalized = trimmed.replace('/', "\\");
+    if normalized.contains("..")
+        || normalized.contains('\\')
+        || normalized.contains(':')
+        || normalized.starts_with("\\\\")
+    {
+        return Err("Attachment file name must not contain paths or traversal sequences.".to_string());
+    }
+    let base = std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .trim();
+    if base.is_empty() || base == "." || base == ".." {
+        return Err("Attachment file name is invalid.".to_string());
+    }
+    Ok(base.to_string())
+}
+
 fn extract_extension(file_name: &str) -> String {
     std::path::Path::new(file_name)
         .extension()
@@ -340,7 +368,8 @@ pub fn extract_document_bytes(file_name: &str, bytes: &[u8]) -> Result<Extracted
         ));
     }
 
-    let ext = extract_extension(file_name);
+    let safe_name = sanitize_attachment_file_name(file_name)?;
+    let ext = extract_extension(&safe_name);
     if !is_supported_document_extension(&ext) {
         return Err(format!(
             "Unsupported document format '.{ext}'. Supported: PDF, DOCX, XLSX, XLS, ODS, CSV, MD, TXT, LOG, JSON, YAML, XML, INI, TOML, and source code files."
@@ -367,7 +396,7 @@ pub fn extract_document_bytes(file_name: &str, bytes: &[u8]) -> Result<Extracted
     let preview = preview_raw.replace(['\r', '\n'], " ").trim().to_string();
 
     Ok(ExtractedDocumentDto {
-        file_name: sanitize_user_path(file_name),
+        file_name: sanitize_user_path(&safe_name),
         extension: ext,
         size_bytes: bytes.len(),
         text: truncated_text,
@@ -414,7 +443,9 @@ pub fn sanitize_attachment_for_db(input: &ChatAttachmentInput) -> ChatAttachment
     ChatAttachmentMeta {
         id: input.id.clone(),
         kind: input.kind.clone(),
-        file_name: sanitize_user_path(&input.file_name),
+        file_name: sanitize_attachment_file_name(&input.file_name)
+            .map(|n| sanitize_user_path(&n))
+            .unwrap_or_else(|_| "attachment".to_string()),
         mime_type: input.mime_type.clone(),
         size_bytes: input.size_bytes,
         preview_data_url,
@@ -616,7 +647,8 @@ pub async fn extract_chat_document(
         let bytes = BASE64_STD
             .decode(stripped)
             .map_err(|e| format!("Invalid base64 document payload: {e}"))?;
-        extract_document_bytes(&file_name, &bytes)
+        let safe_name = sanitize_attachment_file_name(&file_name)?;
+        extract_document_bytes(&safe_name, &bytes)
     })
     .await
     .map_err(|e| format!("Document extraction task failed: {e}"))?
@@ -677,6 +709,13 @@ mod tests {
 
         let err_ext = extract_document_bytes("malware.exe", b"MZ").unwrap_err();
         assert!(err_ext.contains("Unsupported"));
+
+        let traversal = extract_document_bytes(r"..\..\Windows\secret.txt", b"hello").unwrap_err();
+        assert!(traversal.to_ascii_lowercase().contains("path") || traversal.contains("traversal"));
+        let nested = extract_document_bytes(r"C:\Users\Alice\notes.md", b"hello").unwrap_err();
+        assert!(nested.to_ascii_lowercase().contains("path") || nested.contains("traversal"));
+        assert!(sanitize_attachment_file_name("report.md").is_ok());
+        assert!(sanitize_attachment_file_name("../.env").is_err());
     }
 
     #[test]

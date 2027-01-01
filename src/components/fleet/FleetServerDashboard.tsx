@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "../../i18n/I18nContext";
 import type { FleetNodeSnapshot, FleetStatusSnapshot } from "../../types/agent";
+import { formatJoinCode } from "../../utils/joinCode";
 import { FleetNodeCard } from "./FleetNodeCard";
 import { FleetNodeInspector } from "./FleetNodeInspector";
 
@@ -81,9 +82,7 @@ export function FleetServerDashboard({
     (n) => n.status === "ONLINE" && (n.flags.length > 0 || n.ramPercent >= 85 || n.cpuPercent >= 85),
   ).length;
 
-  const formattedCode = status.joinCode
-    ? `${status.joinCode.slice(0, 3)}-${status.joinCode.slice(3, 6)}`
-    : "------";
+  const formattedCode = formatJoinCode(status.joinCode);
 
   const copyCode = () => {
     if (!status.joinCode) return;

@@ -149,6 +149,7 @@ struct GoogleTokenResponse {
 struct GoogleUserInfo {
     sub: String,
     email: Option<String>,
+    verified_email: Option<bool>,
     name: Option<String>,
     picture: Option<String>,
 }
@@ -383,6 +384,42 @@ pub fn authenticate_request(headers: &HeaderMap, secret: &str) -> Result<Claims,
     })
 }
 
+/// JWT check plus server-side session state: the account must still exist and the token must have
+/// been issued after the last password reset.
+pub fn authenticate_session(state: &AppState, headers: &HeaderMap) -> Result<Claims, Response> {
+    let claims = authenticate_request(headers, &state.config.jwt_secret)?;
+    let cutoff = state.db.sessions_valid_after(&claims.sub).unwrap_or(i64::MAX);
+    if (claims.iat as i64) < cutoff {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "ok": false,
+                "errorCode": "SESSION_REVOKED",
+                "error": "Your session has ended. Please sign in again."
+            })),
+        )
+            .into_response());
+    }
+    Ok(claims)
+}
+
+/// Spends the same Argon2 work as a real check so unknown emails are not distinguishable by timing.
+fn burn_password_check(password: &str) {
+    static DUMMY_HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let hash = DUMMY_HASH.get_or_init(|| {
+        hash_password_argon2("aegis-timing-equalizer").unwrap_or_default()
+    });
+    let _ = verify_password_argon2(password, hash);
+}
+
+fn clip_field(raw: Option<&str>, max: usize) -> String {
+    raw.unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max)
+        .collect()
+}
+
 fn enforce_auth_rate_limit(state: &AppState, peer: SocketAddr, headers: &HeaderMap, tag: &str) -> Option<Response> {
     let client_ip = extract_client_ip(peer, headers);
     if let Some(resp) = reject_if_ip_blocked(state, client_ip) {
@@ -415,22 +452,65 @@ fn enforce_auth_rate_limit(state: &AppState, peer: SocketAddr, headers: &HeaderM
     None
 }
 
+/// Links a desktop device to the account. A device id is only accepted when this same request
+/// carried a valid attestation signature for it (checked by the client gate), so nobody can attach
+/// or rename someone else's device. Returns the rejection when the payload asks for a device
+/// without that proof.
 fn upsert_optional_device(
     db: &Db,
+    headers: &HeaderMap,
     user_id: &str,
     device_id: Option<&str>,
     device_name: Option<&str>,
     os_version: Option<&str>,
     app_version: Option<&str>,
-) {
-    if let Some(raw_dev_id) = device_id {
-        let dev_id = raw_dev_id.trim();
-        if !dev_id.is_empty() && dev_id.len() <= 128 {
-            let dev_name = device_name.unwrap_or("Windows PC");
-            let os_ver = os_version.unwrap_or("");
-            let app_ver = app_version.unwrap_or("");
-            let _ = db.upsert_device(user_id, dev_id, dev_name, os_ver, app_ver);
+) -> Result<(), Response> {
+    let Some(raw_dev_id) = device_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    if let Some(version) = app_version.map(str::trim).filter(|s| !s.is_empty()) {
+        if !crate::attestation::client_version_is_supported(Some(version)) {
+            return Err(crate::attestation::upgrade_required_response());
         }
+    }
+    let attested = headers
+        .extensions_attested_device()
+        .filter(|id| id == raw_dev_id);
+    let Some(dev_id) = attested else {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "errorCode": "CLIENT_ATTESTATION_REQUIRED",
+                "error": "Registering a device requires a signed AegisPC request."
+            })),
+        )
+            .into_response());
+    };
+    let dev_name = clip_field(device_name, 80);
+    let dev_name = if dev_name.is_empty() { "Windows PC".to_string() } else { dev_name };
+    let _ = db.upsert_device(
+        user_id,
+        &dev_id,
+        &dev_name,
+        &clip_field(os_version, 80),
+        &clip_field(app_version, 32),
+    );
+    Ok(())
+}
+
+/// Device id proven by the client gate for this request, stored in a request header copy.
+trait AttestedDevice {
+    fn extensions_attested_device(&self) -> Option<String>;
+}
+
+pub const ATTESTED_DEVICE_HEADER: &str = "x-aegis-attested-device";
+
+impl AttestedDevice for HeaderMap {
+    fn extensions_attested_device(&self) -> Option<String> {
+        self.get(ATTESTED_DEVICE_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
     }
 }
 
@@ -660,7 +740,7 @@ pub async fn register_email(
             )
                 .into_response();
         }
-        if let Err(e) = state.db.update_unverified_email_user(&user.id, name, &pw_hash) {
+        if let Err(e) = state.db.update_unverified_email_user(&user.id, name) {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "ok": false, "error": e })),
@@ -832,14 +912,17 @@ pub async fn verify_email_otp(
         }
     };
 
-    upsert_optional_device(
+    if let Err(resp) = upsert_optional_device(
         &state.db,
+        &headers,
         &verified_user.id,
         payload.device_id.as_deref(),
         payload.device_name.as_deref(),
         payload.os_version.as_deref(),
         payload.app_version.as_deref(),
-    );
+    ) {
+        return resp;
+    }
 
     build_auth_success_response(&state, &verified_user)
 }
@@ -973,6 +1056,7 @@ pub async fn login_email(
     }
 
     let Some(user) = state.db.get_user_by_email_lower(&email).ok().flatten() else {
+        burn_password_check(&payload.password);
         record_auth_fail(&state, Some(&client_ip_string(peer, &headers)));
         return (
             StatusCode::UNAUTHORIZED,
@@ -982,6 +1066,7 @@ pub async fn login_email(
     };
 
     let Some(ref pw_hash) = user.password_hash else {
+        burn_password_check(&payload.password);
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({
@@ -1053,14 +1138,17 @@ pub async fn login_email(
     }
 
     let _ = state.db.touch_user_login(&user.id);
-    upsert_optional_device(
+    if let Err(resp) = upsert_optional_device(
         &state.db,
+        &headers,
         &user.id,
         payload.device_id.as_deref(),
         payload.device_name.as_deref(),
         payload.os_version.as_deref(),
         payload.app_version.as_deref(),
-    );
+    ) {
+        return resp;
+    }
 
     build_auth_success_response(&state, &user)
 }
@@ -1086,14 +1174,14 @@ pub async fn forgot_password(
                 state.config.otp_resend_cooldown_secs,
             );
             if remaining == 0 {
+                // Silently skip when the hourly cap is hit: a distinct response would reveal that the email exists.
                 let hourly = state.db.count_recent_otps_for_email(&email, 60).unwrap_or(0);
                 if hourly >= OTP_HOURLY_LIMIT_PER_EMAIL {
                     return (
-                        StatusCode::TOO_MANY_REQUESTS,
+                        StatusCode::OK,
                         Json(json!({
-                            "ok": false,
-                            "errorCode": "OTP_HOURLY_LIMIT",
-                            "error": "Too many reset codes requested for this email. Please try again in an hour."
+                            "ok": true,
+                            "cooldownSecs": state.config.otp_resend_cooldown_secs,
                         })),
                     )
                         .into_response();
@@ -1237,6 +1325,9 @@ pub async fn reset_password(
         )
             .into_response();
     }
+    if let Err(e) = state.db.invalidate_user_sessions(&user.id) {
+        tracing::error!("Invalidate sessions after password reset: {e}");
+    }
 
     (
         StatusCode::OK,
@@ -1364,7 +1455,18 @@ pub async fn exchange_google_code(
         }
     };
 
-    let email = info.email.unwrap_or_default();
+    let email = normalize_email(&info.email.unwrap_or_default());
+    if info.verified_email != Some(true) || !is_valid_email(&email) || info.sub.trim().is_empty() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "ok": false,
+                "errorCode": "GOOGLE_EMAIL_UNVERIFIED",
+                "error": "Google did not confirm a verified email address for this account."
+            })),
+        )
+            .into_response();
+    }
     let name = info.name.unwrap_or_else(|| "AegisPC User".to_string());
     let user = match state
         .db
@@ -1380,14 +1482,17 @@ pub async fn exchange_google_code(
         }
     };
 
-    upsert_optional_device(
+    if let Err(resp) = upsert_optional_device(
         &state.db,
+        &headers,
         &user.id,
         payload.device_id.as_deref(),
         payload.device_name.as_deref(),
         payload.os_version.as_deref(),
         payload.app_version.as_deref(),
-    );
+    ) {
+        return resp;
+    }
 
     build_auth_success_response(&state, &user)
 }
@@ -1433,7 +1538,7 @@ pub async fn google_web_signin(
     let info_resp = match state.http.get(&verify_url).send().await {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!("Google tokeninfo request failed: {e}");
+            tracing::warn!("Google tokeninfo request failed: {}", e.without_url());
             return (
                 StatusCode::BAD_GATEWAY,
                 Json(json!({

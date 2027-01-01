@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openSafeExternalUrl } from "../utils/safeExternalUrl";
 import { CheckCircle2, Download, X } from "lucide-react";
 import { AegisLogo } from "./AegisLogo";
 import { useI18n } from "../i18n/I18nContext";
@@ -59,11 +59,7 @@ export function UpdateModal({
     if (!update.canAutoInstall) {
       const target = update.downloadUrl || update.releaseUrl;
       if (target) {
-        if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-          void openUrl(target);
-        } else {
-          window.open(target, "_blank", "noopener,noreferrer");
-        }
+        void openSafeExternalUrl(target);
       }
       onClose();
       return;

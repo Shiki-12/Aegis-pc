@@ -90,6 +90,9 @@ pub struct AppPreferences {
     pub cloud_url: String,
     #[serde(default = "default_auto_sync")]
     pub auto_sync: bool,
+    /// Set after the guided feature tour is finished or skipped. New installs start false.
+    #[serde(default)]
+    pub has_completed_tour: bool,
 }
 
 impl Default for AppPreferences {
@@ -107,6 +110,7 @@ impl Default for AppPreferences {
             device_id: default_device_id(),
             cloud_url: default_cloud_url(),
             auto_sync: default_auto_sync(),
+            has_completed_tour: false,
         }
     }
 }
@@ -268,6 +272,7 @@ mod tests {
             device_id: "test-device-uuid".to_string(),
             cloud_url: "https://api.example.com".to_string(),
             auto_sync: false,
+            has_completed_tour: false,
         };
         save_preferences_to_path(&file, &custom).expect("should write preferences.json");
         let loaded = load_preferences_from_path(&file);

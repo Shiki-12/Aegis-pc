@@ -1,6 +1,6 @@
 //! Authenticated Account Profile, Device Management & Cloud Sync endpoints.
 
-use crate::auth::authenticate_request;
+use crate::auth::authenticate_session as authenticate_request;
 use crate::controls::{reject_if_suspended, runtime_controls};
 use crate::db::effective_daily_limit;
 use crate::AppState;
@@ -74,7 +74,7 @@ fn reject_suspended_claims(state: &AppState, user_id: &str) -> Option<axum::resp
 
 /// `GET /v1/account/me` & `GET /v1/account/overview`
 pub async fn get_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let claims = match authenticate_request(&headers, &state.config.jwt_secret) {
+    let claims = match authenticate_request(&state, &headers) {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -142,6 +142,9 @@ pub async fn get_me(State(state): State<AppState>, headers: HeaderMap) -> Respon
             "sync": {
                 "revision": sync_revision,
                 "updatedAt": sync_updated_at,
+                // Browser account pages cannot sign device attestation, so the
+                // preference snapshot is included here. Secrets are never stored in sync.
+                "preferences": sync_meta.as_ref().map(|s| s.preferences.clone()).unwrap_or_else(|| json!({})),
             }
         })),
     )
@@ -155,7 +158,7 @@ pub async fn get_overview(State(state): State<AppState>, headers: HeaderMap) -> 
 
 /// `GET /v1/account/devices` — Lists devices linked to the authenticated account.
 pub async fn list_devices(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let claims = match authenticate_request(&headers, &state.config.jwt_secret) {
+    let claims = match authenticate_request(&state, &headers) {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -182,7 +185,7 @@ pub async fn list_devices(State(state): State<AppState>, headers: HeaderMap) -> 
 
 /// `GET /v1/account/sync`
 pub async fn get_sync(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let claims = match authenticate_request(&headers, &state.config.jwt_secret) {
+    let claims = match authenticate_request(&state, &headers) {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -216,7 +219,7 @@ pub async fn put_sync(
     headers: HeaderMap,
     Json(payload): Json<SyncPutRequest>,
 ) -> Response {
-    let claims = match authenticate_request(&headers, &state.config.jwt_secret) {
+    let claims = match authenticate_request(&state, &headers) {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -278,7 +281,7 @@ pub async fn put_sync(
 
 /// `DELETE /v1/account/me` — Permanently deletes user account (cascades sync profiles & devices).
 pub async fn delete_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let claims = match authenticate_request(&headers, &state.config.jwt_secret) {
+    let claims = match authenticate_request(&state, &headers) {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -311,7 +314,7 @@ pub async fn delete_device(
     headers: HeaderMap,
     Path(device_id): Path<String>,
 ) -> Response {
-    let claims = match authenticate_request(&headers, &state.config.jwt_secret) {
+    let claims = match authenticate_request(&state, &headers) {
         Ok(c) => c,
         Err(resp) => return resp,
     };

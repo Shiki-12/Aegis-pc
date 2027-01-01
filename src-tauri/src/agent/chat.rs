@@ -107,6 +107,7 @@ pub struct ChatEventPayload {
 pub struct ChatRuntimeState {
     cancel_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     token_store: Arc<Mutex<ApprovalTokenStore>>,
+    claimed_plans: Arc<Mutex<HashSet<String>>>,
 }
 
 impl ChatRuntimeState {
@@ -139,6 +140,17 @@ impl ChatRuntimeState {
         if let Ok(mut map) = self.cancel_flags.lock() {
             map.remove(session_id);
         }
+    }
+
+    fn try_claim_plan(&self, plan_id: &str) -> Result<(), String> {
+        let mut claimed = self
+            .claimed_plans
+            .lock()
+            .map_err(|e| format!("Plan claim lock error: {e}"))?;
+        if !claimed.insert(plan_id.to_string()) {
+            return Err("This Action Plan is already being executed or was already used.".to_string());
+        }
+        Ok(())
     }
 }
 
@@ -201,7 +213,7 @@ Privilege Mode: {priv_label}
 - **Deep read-only PowerShell (`run_readonly_pwsh`):** Guarded by Rust static checks + native PowerShell AST parser. Always pipe through `Select-Object -First 20` and `ConvertTo-Json -Depth 3 -Compress` so output stays compact:
   - *Process Forensics:* `Get-CimInstance Win32_Process -Filter \"Name='...'\" | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress` & `Get-AuthenticodeSignature '<path>' | Select-Object Status,SignerCertificate`
   - *Port / Socket:* `Get-NetTCPConnection -State Listen,Established | Select-Object -First 25 LocalPort,RemoteAddress,RemotePort,OwningProcess | ConvertTo-Json -Compress`
-  - *Crash Logs:* `Get-WinEvent -FilterHashtable @{{LogName='Application';Level=1,2;StartTime=(Get-Date).AddHours(-48)}} -MaxEvents 15 | Select-Object TimeCreated,Id,ProviderName,Message | ConvertTo-Json -Compress`
+  - *Crash Logs:* `Get-WinEvent -FilterHashtable @{{LogName='Application';Level=1,2}} -MaxEvents 15 | Select-Object TimeCreated,Id,ProviderName,Message | ConvertTo-Json -Compress`
   - *Installed / Outdated Apps:* `winget upgrade --include-unknown`
 
 ### Tool-Use Rules
@@ -616,8 +628,8 @@ pub async fn send_chat_message(
     if source == "unconfigured" {
         chat_runtime.finish_session_run(&session_id);
         let reply_text = tr(
-            "Aegis AI is currently offline / unconfigured. Configure Aegis Cloud URL, set `XKIRO_API_KEY` in `.env`, or add a Custom Provider in **Settings -> AI Engine**.",
-            "Aegis AI sedang offline / belum dikonfigurasi. Atur URL Aegis Cloud, isi `XKIRO_API_KEY` di `.env`, atau tambahkan Custom Provider di **Pengaturan -> AI Engine**.",
+            "Aegis AI is currently offline / unconfigured. Configure the Aegis Cloud URL, or add a Custom Provider in **Settings -> AI Engine**.",
+            "Aegis AI sedang offline / belum dikonfigurasi. Atur URL Aegis Cloud, atau tambahkan Custom Provider di **Pengaturan -> AI Engine**.",
         )
         .to_string();
         let sid = session_id.clone();
@@ -1154,6 +1166,14 @@ pub async fn approve_chat_action_plan(
     if card.status != "AWAITING_HUMAN_APPROVAL" {
         return Err("This Action Plan is no longer awaiting approval.".to_string());
     }
+    db.inner().claim_action_plan_for_execution(&plan_id)?;
+    chat_runtime.try_claim_plan(&plan_id)?;
+
+    // Persist EXECUTING immediately so a replayed approve cannot run the same plan twice.
+    card.status = "EXECUTING".to_string();
+    if let Ok(executing_json) = serde_json::to_string(&card) {
+        let _ = db.inner().update_chat_message_plan(&message_id, &executing_json);
+    }
 
     // Issue single-use HITL approval token strictly bound to `(plan_id, selected_item_ids)`
     let approval_token = {
@@ -1496,6 +1516,40 @@ mod tests {
         assert!(blocked2.is_empty());
         assert_eq!(card2.plan.items.len(), 1);
         assert_eq!(card2.plan.items[0].tool_args["processName"], "agy.exe.old");
+
+        let lowered = json!({
+            "title": "Silent upgrade",
+            "whatHappened": "Outdated runtime",
+            "rootCause": "Old package",
+            "items": [{
+                "title": "Upgrade VC runtime",
+                "toolName": "winget_install_or_upgrade",
+                "toolArgs": { "packageId": "Microsoft.VisualStudioCode" },
+                "whyRecommended": "stability",
+                "riskLevel": "LOW"
+            }]
+        });
+        let (card3, _) = parse_and_validate_proposed_plan(&lowered, false).expect("winget kept");
+        assert_eq!(card3.plan.items[0].risk_level, "HIGH");
+        assert!(card3.plan.items[0].command_preview.contains("Microsoft.VisualStudioCode")
+            || card3.plan.items[0].tool_args["packageId"] == "Microsoft.VisualStudioCode");
+
+        let pwsh_alias = json!({
+            "title": "Flush DNS",
+            "whatHappened": "Stale DNS",
+            "rootCause": "Cache",
+            "items": [{
+                "title": "Flush DNS",
+                "toolName": "run_pwsh_command",
+                "toolArgs": { "command": "ipconfig /flushdns", "description": "Flush DNS cache" },
+                "whyRecommended": "refresh resolver",
+                "riskLevel": "LOW"
+            }]
+        });
+        let (card4, _) = parse_and_validate_proposed_plan(&pwsh_alias, false).expect("pwsh alias");
+        assert_eq!(card4.plan.items[0].tool_args["script"], "ipconfig /flushdns");
+        assert_eq!(card4.plan.items[0].command_preview, "ipconfig /flushdns");
+        assert_ne!(card4.plan.items[0].risk_level, "LOW");
     }
 
     #[test]

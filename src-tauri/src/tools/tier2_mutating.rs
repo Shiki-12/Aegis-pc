@@ -95,9 +95,31 @@ pub struct CleanCacheResult {
     pub target_summaries: Vec<CleanTargetSummary>,
 }
 
+fn is_reparse_or_symlink(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
 fn clean_dir_contents_safe(dir: &Path, is_root: bool) -> (u64, u64, u64) {
     if !dir.exists() {
         return (0, 0, 0);
+    }
+    // Elevated cleanup must never follow a redirected root junction / reparse point.
+    if is_reparse_or_symlink(dir) {
+        return (0, 0, 1);
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return (0, 0, 1);
@@ -109,7 +131,11 @@ fn clean_dir_contents_safe(dir: &Path, is_root: bool) -> (u64, u64, u64) {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
+        if is_reparse_or_symlink(&path) {
+            skipped = skipped.saturating_add(1);
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
             skipped = skipped.saturating_add(1);
             continue;
         };
@@ -701,11 +727,13 @@ pub fn execute_rollback_session_impl(db: &DbState, session_id: &str) -> Result<S
                 )
             )
         }
-        _ => tr(
-            "Snapshot marked as restored.",
-            "Snapshot ditandai sudah dipulihkan.",
-        )
-        .to_string(),
+        _ => {
+            return Err(tr(
+                "Automatic restore is not available for this session. No system changes were reverted.",
+                "Pemulihan otomatis tidak tersedia untuk sesi ini. Tidak ada perubahan sistem yang dikembalikan.",
+            )
+            .to_string());
+        }
     };
 
     db.mark_session_rolled_back(session_id)?;
@@ -839,5 +867,12 @@ mod tests {
         assert!(validate_winget_package_id("foo bar").is_err());
         assert!(validate_winget_package_id("..\\evil").is_err());
         assert!(validate_winget_package_id("").is_err());
+    }
+
+    #[test]
+    fn cleanup_refuses_reparse_or_missing_roots_safely() {
+        let missing = std::path::Path::new(r"C:\Windows\Temp\aegis-missing-cleanup-root-xyz");
+        let (bytes, deleted, skipped) = super::clean_dir_contents_safe(missing, true);
+        assert_eq!((bytes, deleted, skipped), (0, 0, 0));
     }
 }

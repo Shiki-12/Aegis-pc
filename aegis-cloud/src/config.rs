@@ -5,8 +5,6 @@ use std::env;
 pub const DEFAULT_BIND_ADDR: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 8787;
 pub const DEFAULT_DB_PATH: &str = "./data/aegis-cloud.db";
-pub const DEFAULT_XKIRO_BASE_URL: &str = "https://api.xkiro.com/v1/chat/completions";
-pub const DEFAULT_XKIRO_MODEL: &str = "qwen/qwen3.8-max:free";
 pub const DEFAULT_EMAIL_FROM: &str = "AegisPC <auth@aegispc.web.id>";
 pub const DEFAULT_OTP_TTL_MINUTES: i64 = 10;
 pub const DEFAULT_OTP_RESEND_COOLDOWN_SECS: i64 = 60;
@@ -29,9 +27,6 @@ pub struct AppConfig {
     pub email_from: String,
     pub otp_ttl_minutes: i64,
     pub otp_resend_cooldown_secs: i64,
-    pub xkiro_base_url: String,
-    pub xkiro_api_key: Option<String>,
-    pub xkiro_model: String,
     pub free_daily_ai_limit: i64,
     pub anon_daily_ai_limit: i64,
     pub ai_ip_per_minute_limit: u32,
@@ -41,6 +36,8 @@ pub struct AppConfig {
     pub admin_emails: Vec<String>,
     pub encryption_master_key: [u8; 32],
     pub client_app_secret: String,
+    /// Local development only: lets admins point providers at loopback `http://` mock servers.
+    pub allow_private_provider_urls: bool,
 }
 
 fn non_empty_env(key: &str) -> Option<String> {
@@ -84,11 +81,14 @@ impl AppConfig {
             .filter(|&n| (10..=600).contains(&n))
             .unwrap_or(DEFAULT_OTP_RESEND_COOLDOWN_SECS);
 
-        let xkiro_base_url =
-            non_empty_env("XKIRO_BASE_URL").unwrap_or_else(|| DEFAULT_XKIRO_BASE_URL.to_string());
-        let xkiro_api_key = non_empty_env("XKIRO_API_KEY");
-        let xkiro_model =
-            non_empty_env("XKIRO_MODEL").unwrap_or_else(|| DEFAULT_XKIRO_MODEL.to_string());
+        let allow_private_provider_urls = non_empty_env("ALLOW_PRIVATE_PROVIDER_URLS")
+            .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+        if allow_private_provider_urls {
+            tracing::warn!(
+                "ALLOW_PRIVATE_PROVIDER_URLS is enabled — provider URLs may target loopback hosts. Never enable this in production."
+            );
+        }
 
         let free_daily_ai_limit = non_empty_env("FREE_DAILY_AI_LIMIT")
             .and_then(|v| v.parse::<i64>().ok())
@@ -123,6 +123,11 @@ impl AppConfig {
             );
             jwt_secret.clone()
         });
+        if bind_addr != "127.0.0.1" && bind_addr != "::1" && bind_addr != "localhost" {
+            tracing::warn!(
+                "BIND_ADDR is not loopback — proxy headers are only trusted from a loopback reverse proxy, so client IPs will be the direct peer."
+            );
+        }
 
         Self {
             bind_addr,
@@ -136,9 +141,6 @@ impl AppConfig {
             email_from,
             otp_ttl_minutes,
             otp_resend_cooldown_secs,
-            xkiro_base_url,
-            xkiro_api_key,
-            xkiro_model,
             free_daily_ai_limit,
             anon_daily_ai_limit,
             ai_ip_per_minute_limit,
@@ -147,6 +149,7 @@ impl AppConfig {
             admin_emails,
             encryption_master_key,
             client_app_secret,
+            allow_private_provider_urls,
         }
     }
 
@@ -202,9 +205,6 @@ mod tests {
             email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
             otp_ttl_minutes: 10,
             otp_resend_cooldown_secs: 60,
-            xkiro_base_url: "https://api.xkiro.com/v1/chat/completions".to_string(),
-            xkiro_api_key: None,
-            xkiro_model: "qwen/qwen3.8-max:free".to_string(),
             free_daily_ai_limit: 45,
             anon_daily_ai_limit: 5,
             ai_ip_per_minute_limit: 12,
@@ -213,6 +213,7 @@ mod tests {
             admin_emails: emails,
             encryption_master_key: crate::crypto::sha256_bytes(b"test-secret"),
             client_app_secret: "test-client-secret".to_string(),
+            allow_private_provider_urls: true,
         }
     }
 

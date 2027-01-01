@@ -3,6 +3,7 @@ import { Laptop, Radar, Server } from "lucide-react";
 import { useI18n } from "../i18n/I18nContext";
 import { aegisBridge } from "../services/aegisBridge";
 import type { DiscoveredFleetServer, FleetStatusSnapshot } from "../types/agent";
+import { isAcceptedJoinCode, joinCodeDigits } from "../utils/joinCode";
 import { FleetClientPanel } from "./fleet/FleetClientPanel";
 import { FleetServerDashboard } from "./fleet/FleetServerDashboard";
 
@@ -65,7 +66,7 @@ export function FleetView({ status, onStatusChange, onRunFleetAiAdvisor }: Fleet
     try {
       const next = await aegisBridge.connectFleetClient(
         serverAddr.trim(),
-        joinCode.trim(),
+        joinCodeDigits(joinCode),
         clientNameInput.trim() || undefined,
       );
       onStatusChange(next);
@@ -249,7 +250,10 @@ export function FleetView({ status, onStatusChange, onRunFleetAiAdvisor }: Fleet
               <input
                 type="text"
                 value={joinCode}
-                onChange={(e) => setJoinCode(e.target.value)}
+                onChange={(e) => setJoinCode(e.target.value.replace(/[^\d\s-]/g, "").slice(0, 14))}
+                inputMode="numeric"
+                maxLength={14}
+                autoComplete="one-time-code"
                 placeholder={t.fleet.joinCodePlaceholder}
                 className="aegis-subtle-surface aegis-text-primary w-full rounded-2xl px-3.5 py-2 text-xs font-mono outline-none"
               />
@@ -265,7 +269,7 @@ export function FleetView({ status, onStatusChange, onRunFleetAiAdvisor }: Fleet
 
           <button
             type="button"
-            disabled={busy || !serverAddr.trim() || joinCode.replace(/\D/g, "").length !== 6}
+            disabled={busy || !serverAddr.trim() || !isAcceptedJoinCode(joinCode)}
             onClick={() => void handleConnect()}
             className="w-full rounded-full bg-[#141416] px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-45"
           >

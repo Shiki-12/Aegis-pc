@@ -204,6 +204,8 @@ fn apply_admin_migrations(conn: &Connection) -> rusqlite::Result<()> {
     ensure_column(conn, "users", "custom_daily_limit", "INTEGER")?;
     ensure_column(conn, "users", "quota_reset_at", "TEXT")?;
     ensure_column(conn, "users", "quota_reset_date", "TEXT")?;
+    // JWTs issued before this Unix timestamp are rejected (password reset signs every session out).
+    ensure_column(conn, "users", "sessions_valid_after", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(
         conn,
         "ai_usage_logs",
@@ -363,12 +365,38 @@ fn prune_traffic_events_locked(conn: &Connection) -> rusqlite::Result<usize> {
     )
 }
 
+/// The database holds account and provider data; only the service user may read it.
+fn restrict_db_file_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for suffix in ["", "-wal", "-shm"] {
+            let file = if suffix.is_empty() {
+                path.to_path_buf()
+            } else {
+                let mut name = path.as_os_str().to_os_string();
+                name.push(suffix);
+                std::path::PathBuf::from(name)
+            };
+            if file.exists() {
+                let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 fn apply_migrations(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA foreign_keys = ON;
+        PRAGMA busy_timeout = 5000;
         ",
     )?;
 
@@ -468,9 +496,16 @@ impl Db {
         }
         let conn = Connection::open(p).map_err(|e| format!("Failed to open SQLite DB: {e}"))?;
         apply_migrations(&conn).map_err(|e| format!("Failed to run DB migrations: {e}"))?;
+        restrict_db_file_permissions(p);
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    /// Drops traffic events older than the 30-day retention window.
+    pub fn prune_traffic_events(&self) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        prune_traffic_events_locked(&conn).map_err(|e| format!("Prune traffic error: {e}"))
     }
 
     #[cfg(test)]
@@ -548,12 +583,17 @@ impl Db {
             } else {
                 "google"
             };
+            // An unverified password account may have been pre-created by someone else. Google has
+            // proven the real owner, so that unproven password is discarded.
+            let drop_password = !existing.email_verified && existing.password_hash.is_some();
+            let next_provider = if drop_password { "google" } else { next_provider };
             conn.execute(
                 "UPDATE users
                  SET google_sub = ?2, name = ?3, picture = COALESCE(?4, picture),
-                     email_verified = 1, auth_provider = ?5, last_login_at = ?6
+                     email_verified = 1, auth_provider = ?5, last_login_at = ?6,
+                     password_hash = CASE WHEN ?7 THEN NULL ELSE password_hash END
                  WHERE id = ?1",
-                params![existing.id, google_sub, name, picture, next_provider, now],
+                params![existing.id, google_sub, name, picture, next_provider, now, drop_password],
             )
             .map_err(|e| format!("Link google account error: {e}"))?;
             return Ok(UserRecord {
@@ -563,6 +603,7 @@ impl Db {
                 email_verified: true,
                 auth_provider: next_provider.to_string(),
                 last_login_at: now,
+                password_hash: if drop_password { None } else { existing.password_hash.clone() },
                 ..existing
             });
         }
@@ -663,18 +704,38 @@ impl Db {
         })
     }
 
-    pub fn update_unverified_email_user(
-        &self,
-        user_id: &str,
-        name: &str,
-        password_hash: &str,
-    ) -> Result<(), String> {
+    /// Re-registering an unverified email never replaces the stored password: whoever controls the
+    /// inbox proves ownership with the OTP, and a stranger cannot lock the real owner out.
+    pub fn update_unverified_email_user(&self, user_id: &str, name: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
         conn.execute(
-            "UPDATE users SET name = ?2, password_hash = ?3 WHERE id = ?1 AND email_verified = 0",
-            params![user_id, name.trim(), password_hash],
+            "UPDATE users SET name = ?2 WHERE id = ?1 AND email_verified = 0",
+            params![user_id, name.trim()],
         )
         .map_err(|e| format!("Update unverified user error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn sessions_valid_after(&self, user_id: &str) -> Result<i64, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.query_row(
+            "SELECT sessions_valid_after FROM users WHERE id = ?1",
+            params![user_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map(|v| v.unwrap_or(i64::MAX))
+        .map_err(|e| format!("Read session cutoff error: {e}"))
+    }
+
+    /// Signs out every existing session of this user.
+    pub fn invalidate_user_sessions(&self, user_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        conn.execute(
+            "UPDATE users SET sessions_valid_after = ?2 WHERE id = ?1",
+            params![user_id, Utc::now().timestamp()],
+        )
+        .map_err(|e| format!("Invalidate sessions error: {e}"))?;
         Ok(())
     }
 
@@ -890,11 +951,11 @@ impl Db {
             "INSERT INTO user_devices (id, user_id, device_name, os_version, app_version, last_seen_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET
-                user_id = excluded.user_id,
                 device_name = excluded.device_name,
                 os_version = excluded.os_version,
                 app_version = excluded.app_version,
-                last_seen_at = excluded.last_seen_at",
+                last_seen_at = excluded.last_seen_at
+             WHERE user_devices.user_id = excluded.user_id",
             params![device_id, user_id, device_name, os_version, app_version, now],
         )
         .map_err(|e| format!("Upsert device error: {e}"))?;
@@ -1188,7 +1249,7 @@ impl Db {
             .ok()
             .flatten()
             .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| config.xkiro_model.clone());
+            .unwrap_or_default();
         let guest_daily_limit = self
             .get_setting("guest_daily_limit")
             .ok()
@@ -2926,67 +2987,4 @@ impl Db {
         Ok(rows.flatten().collect())
     }
 
-    pub fn seed_default_xkiro_provider(
-        &self,
-        master_key: &[u8; 32],
-        base_url: &str,
-        api_key: &str,
-        model: &str,
-    ) -> Result<bool, String> {
-        // One-time bootstrap: once it has run (or an admin already manages providers), deleting every
-        // provider must stay deleted across restarts and deploys.
-        if self.get_setting("default_provider_seeded")?.is_some() {
-            return Ok(false);
-        }
-        if self.count_ai_providers()? > 0 {
-            self.upsert_setting("default_provider_seeded", "true", "system")?;
-            return Ok(false);
-        }
-        let encrypted = crate::crypto::encrypt_secret(master_key, api_key)?;
-        let hint = crate::crypto::mask_secret(api_key);
-        let now = Utc::now().to_rfc3339();
-        let provider_id = Uuid::new_v4().to_string();
-        let model_id = Uuid::new_v4().to_string();
-        let normalized = crate::providers::normalize_openai_base_url(base_url);
-        self.insert_ai_provider(&AiProviderRecord {
-            id: provider_id.clone(),
-            name: "Default Xkiro".to_string(),
-            adapter_type: "openai_compatible".to_string(),
-            base_url: normalized,
-            api_key_encrypted: encrypted,
-            api_key_hint: hint,
-            custom_headers_json: None,
-            enabled: true,
-            priority: 100,
-            weight: 100,
-            health_status: "unknown".to_string(),
-            last_latency_ms: None,
-            last_error: None,
-            consecutive_failures: 0,
-            cooldown_until: None,
-            last_checked_at: None,
-            created_at: now.clone(),
-            updated_at: now.clone(),
-        })?;
-        self.upsert_ai_model(&AiModelRecord {
-            id: model_id.clone(),
-            provider_id: provider_id.clone(),
-            remote_model_id: model.to_string(),
-            display_name: model.to_string(),
-            owned_by: Some("xkiro".to_string()),
-            context_window: None,
-            supports_vision: true,
-            supports_tools: true,
-            enabled: true,
-            probe_status: "untested".to_string(),
-            last_probe_latency_ms: None,
-            last_probe_error: None,
-            last_checked_at: None,
-            created_at: now,
-        })?;
-        self.insert_route_target("aegis-auto", &provider_id, &model_id, 100, 100)?;
-        self.upsert_setting("default_provider_seeded", "true", "system")?;
-        tracing::info!("Seeded default Xkiro provider into aegis-auto route pool.");
-        Ok(true)
-    }
 }

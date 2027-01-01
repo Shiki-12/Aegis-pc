@@ -12,7 +12,9 @@ mod crypto;
 mod db;
 mod mailer;
 mod providers;
+mod quota_guard;
 mod rate_limit;
+mod ssrf;
 
 use axum::http::{header, HeaderName, Method};
 use axum::extract::{DefaultBodyLimit, State};
@@ -38,9 +40,12 @@ pub struct AppState {
     pub config: AppConfig,
     pub db: Db,
     pub http: Client,
+    /// Outbound client for admin-configured AI providers: no redirects, DNS filtered to public addresses.
+    pub provider_http: Client,
     pub rate_limiter: IpRateLimiter,
     pub started_at: Instant,
     pub attestation: attestation::AttestationStore,
+    pub quota_reservations: quota_guard::QuotaReservations,
 }
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
@@ -161,6 +166,7 @@ fn build_router(state: AppState) -> Router {
             "/v1/account/sync",
             get(account::get_sync).put(account::put_sync),
         )
+        .route("/v1/sync", get(account::get_sync).put(account::put_sync))
         .layer(DefaultBodyLimit::max(MAX_SYNC_BODY_BYTES))
         .layer(RequestBodyLimitLayer::new(MAX_SYNC_BODY_BYTES));
 
@@ -200,9 +206,79 @@ fn build_router(state: AppState) -> Router {
         .merge(default_routes)
         .merge(sync_routes)
         .merge(ai_routes)
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            client_gate,
+        ))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// Global client gate:
+/// - Any route: `X-Aegis-App-Version` below the minimum gets 426. Browsers send no header and pass.
+/// - `/v1/account/sync` and `/v1/sync`: strict attestation (HMAC, nonce, version, not revoked).
+async fn client_gate(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if let Some(version) = request
+        .headers()
+        .get("x-aegis-app-version")
+        .and_then(|v| v.to_str().ok())
+    {
+        if !attestation::client_version_is_supported(Some(version)) {
+            return attestation::upgrade_required_response();
+        }
+    }
+    let path = request.uri().path().to_string();
+    let sync = path == "/v1/account/sync" || path == "/v1/sync";
+    // Desktop sign-in may carry a device id; the signature is checked here, before the JSON handler.
+    let signed_auth = path == "/v1/auth/google/exchange"
+        || (matches!(path.as_str(), "/v1/auth/login" | "/v1/auth/verify-email")
+            && attestation::has_attestation_headers(request.headers()));
+    if sync || signed_auth {
+        let limit = if sync {
+            MAX_SYNC_BODY_BYTES
+        } else {
+            MAX_DEFAULT_BODY_BYTES
+        };
+        let (mut parts, body) = request.into_parts();
+        // A client can never assert this header itself.
+        parts.headers.remove(auth::ATTESTED_DEVICE_HEADER);
+        let bytes = match axum::body::to_bytes(body, limit).await {
+            Ok(b) => b,
+            Err(_) => {
+                return (
+                    axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                    Json(json!({ "ok": false, "error": "Request body is too large." })),
+                )
+                    .into_response()
+            }
+        };
+        if let Err(resp) =
+            attestation::enforce_client_attestation(&state, &parts.method, &path, &parts.headers, &bytes)
+        {
+            return resp;
+        }
+        if let Some(device) = attestation::attested_device_from_headers(&parts.headers) {
+            if let Ok(value) = axum::http::HeaderValue::from_str(&device) {
+                parts.headers.insert(auth::ATTESTED_DEVICE_HEADER, value);
+            }
+        }
+        let request = axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes));
+        return next.run(request).await;
+    }
+    // Strip a forged marker on every other route as well.
+    let (mut parts, body) = request.into_parts();
+    if parts.headers.remove(auth::ATTESTED_DEVICE_HEADER).is_some() {
+        let request = axum::extract::Request::from_parts(parts, body);
+        return next.run(request).await;
+    }
+    let request = axum::extract::Request::from_parts(parts, body);
+    next.run(request).await
 }
 
 async fn shutdown_signal() {
@@ -240,20 +316,12 @@ async fn main() {
 
     let config = AppConfig::from_env();
     let db = Db::open(&config.database_path).expect("failed to initialize SQLite database");
-    if let Some(ref api_key) = config.xkiro_api_key {
-        if let Err(e) = db.seed_default_xkiro_provider(
-            &config.encryption_master_key,
-            &config.xkiro_base_url,
-            api_key,
-            &config.xkiro_model,
-        ) {
-            tracing::error!("Failed to seed default AI provider: {e}");
-        }
-    }
     let http = Client::builder()
         .timeout(Duration::from_secs(45))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("failed to initialize HTTP client");
+    let provider_http = ssrf::build_provider_client(config.allow_private_provider_urls);
 
     let bind_ip: IpAddr = config
         .bind_addr
@@ -264,10 +332,26 @@ async fn main() {
         config,
         db,
         http,
+        provider_http,
         rate_limiter: IpRateLimiter::default(),
         started_at: Instant::now(),
         attestation: attestation::AttestationStore::default(),
+        quota_reservations: quota_guard::QuotaReservations::default(),
     };
+
+    // Periodic retention: traffic events older than 30 days are dropped once a day.
+    {
+        let db = state.db.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(24 * 60 * 60));
+            loop {
+                ticker.tick().await;
+                if let Err(e) = db.prune_traffic_events() {
+                    tracing::warn!("Traffic retention prune failed: {e}");
+                }
+            }
+        });
+    }
     tracing::info!(
         "Starting aegis-cloud v{} on http://{} (ai_ready={}, google_auth_ready={})",
         env!("CARGO_PKG_VERSION"),
@@ -422,9 +506,34 @@ mod tests {
         );
 
         let loopback_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 54321);
+        // The rightmost XFF entry (10.0.0.1) is not Cloudflare, so CF-Connecting-IP is ignored.
         assert_eq!(
             extract_client_ip(loopback_peer, &headers),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))
+        );
+
+        // Through Cloudflare: Caddy appends the Cloudflare edge address, CF-Connecting-IP is trusted.
+        let mut via_cf = HeaderMap::new();
+        via_cf.insert("cf-connecting-ip", HeaderValue::from_static("198.51.100.99"));
+        via_cf.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.5, 172.68.10.4"),
+        );
+        assert_eq!(
+            extract_client_ip(loopback_peer, &via_cf),
             IpAddr::V4(Ipv4Addr::new(198, 51, 100, 99))
+        );
+
+        // Direct-to-origin caller spoofing both headers: only the address Caddy appended counts.
+        let mut spoofed = HeaderMap::new();
+        spoofed.insert("cf-connecting-ip", HeaderValue::from_static("1.2.3.4"));
+        spoofed.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("9.9.9.9, 203.0.113.77"),
+        );
+        assert_eq!(
+            extract_client_ip(loopback_peer, &spoofed),
+            IpAddr::V4(Ipv4Addr::new(203, 0, 113, 77))
         );
 
         let mut xff_only = HeaderMap::new();
@@ -434,7 +543,7 @@ mod tests {
         );
         assert_eq!(
             extract_client_ip(loopback_peer, &xff_only),
-            IpAddr::V4(Ipv4Addr::new(203, 0, 113, 5))
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))
         );
 
         // Non-loopback peer MUST ignore spoofed proxy headers completely!
@@ -601,14 +710,26 @@ mod tests {
         let email_user = db
             .create_email_user("Bob", "bob@example.com", &pw_hash)
             .expect("email user");
+        // Unverified: the stored password was never proven, so Google linking drops it.
         let linked = db
             .upsert_google_user("google-sub-bob", "BOB@example.com", "Bob Google", Some("https://img/bob.png"))
             .expect("link google");
 
         assert_eq!(linked.id, email_user.id);
-        assert_eq!(linked.auth_provider, "both");
+        assert_eq!(linked.auth_provider, "google");
         assert!(linked.email_verified);
         assert_eq!(linked.google_sub.as_deref(), Some("google-sub-bob"));
+        assert!(linked.password_hash.is_none());
+
+        // Verified email accounts keep their password when Google is linked.
+        let verified = db
+            .create_email_user("Ann", "ann@example.com", &pw_hash)
+            .expect("email user");
+        db.mark_user_verified_and_login(&verified.id).expect("verify");
+        let linked = db
+            .upsert_google_user("google-sub-ann", "ann@example.com", "Ann Google", None)
+            .expect("link google");
+        assert_eq!(linked.auth_provider, "both");
         assert!(linked.password_hash.is_some());
     }
 
@@ -732,9 +853,6 @@ mod tests {
                 email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
                 otp_ttl_minutes: 10,
                 otp_resend_cooldown_secs: 60,
-                xkiro_base_url: "https://api.xkiro.com/v1/chat/completions".to_string(),
-                xkiro_api_key: None,
-                xkiro_model: "qwen/qwen3.8-max:free".to_string(),
                 free_daily_ai_limit: 45,
                 anon_daily_ai_limit: 5,
                 ai_ip_per_minute_limit: 12,
@@ -743,12 +861,15 @@ mod tests {
                 admin_emails: Vec::new(),
                 encryption_master_key: crate::crypto::sha256_bytes(b"test-secret"),
                 client_app_secret: "test-client-secret".to_string(),
+                allow_private_provider_urls: true,
             },
             db: Db::open_in_memory().expect("db"),
             http: Client::new(),
+            provider_http: Client::new(),
             rate_limiter: IpRateLimiter::default(),
             started_at: Instant::now(),
             attestation: crate::attestation::AttestationStore::default(),
+            quota_reservations: crate::quota_guard::QuotaReservations::default(),
         };
 
         let axum::Json(unset_val) = get_auth_config(State(make_state(None))).await;
@@ -790,9 +911,6 @@ mod tests {
                 email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
                 otp_ttl_minutes: 10,
                 otp_resend_cooldown_secs: 60,
-                xkiro_base_url: "https://api.xkiro.com/v1/chat/completions".to_string(),
-                xkiro_api_key: None,
-                xkiro_model: "qwen/qwen3.8-max:free".to_string(),
                 free_daily_ai_limit: 45,
                 anon_daily_ai_limit: 5,
                 ai_ip_per_minute_limit: 12,
@@ -801,12 +919,15 @@ mod tests {
                 admin_emails: Vec::new(),
                 encryption_master_key: crate::crypto::sha256_bytes(b"test-secret"),
                 client_app_secret: "test-client-secret".to_string(),
+                allow_private_provider_urls: true,
             },
             db: Db::open_in_memory().expect("db"),
             http: Client::new(),
+            provider_http: Client::new(),
             rate_limiter: IpRateLimiter::default(),
             started_at: Instant::now(),
             attestation: crate::attestation::AttestationStore::default(),
+            quota_reservations: crate::quota_guard::QuotaReservations::default(),
         };
 
         let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40000);
@@ -871,5 +992,85 @@ mod tests {
         assert_eq!(sub, "sub-1");
         assert_eq!(email, "user@example.com");
         assert_eq!(name, "Alice");
+    }
+
+    fn gate_state() -> super::AppState {
+        use super::config::AppConfig;
+        super::AppState {
+            config: AppConfig {
+                bind_addr: "127.0.0.1".to_string(),
+                port: 0,
+                database_path: ":memory:".to_string(),
+                jwt_secret: "unit-test-secret-key-32bytes-min".to_string(),
+                google_client_id: None,
+                google_client_secret: None,
+                google_web_client_id: None,
+                resend_api_key: None,
+                email_from: "AegisPC <auth@aegispc.web.id>".to_string(),
+                otp_ttl_minutes: 10,
+                otp_resend_cooldown_secs: 60,
+                free_daily_ai_limit: 45,
+                anon_daily_ai_limit: 5,
+                ai_ip_per_minute_limit: 12,
+                ai_anon_ip_daily_limit: 10,
+                auth_ip_per_minute_limit: 10,
+                admin_emails: Vec::new(),
+                encryption_master_key: crate::crypto::sha256_bytes(b"unit-test-secret-key-32bytes-min"),
+                client_app_secret: "test-client-secret".to_string(),
+                allow_private_provider_urls: true,
+            },
+            db: Db::open_in_memory().expect("db"),
+            http: reqwest::Client::new(),
+            provider_http: reqwest::Client::new(),
+            rate_limiter: super::rate_limit::IpRateLimiter::default(),
+            started_at: Instant::now(),
+            attestation: crate::attestation::AttestationStore::default(),
+            quota_reservations: crate::quota_guard::QuotaReservations::default(),
+        }
+    }
+
+    async fn call(app: axum::Router, req: axum::http::Request<axum::body::Body>) -> (u16, serde_json::Value) {
+        use tower::util::ServiceExt;
+        let resp = app.oneshot(req).await.expect("response");
+        let status = resp.status().as_u16();
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, json)
+    }
+
+    #[tokio::test]
+    async fn sync_requires_attestation_and_old_versions_get_426() {
+        let app = super::build_router(gate_state());
+
+        let unsigned = axum::http::Request::builder()
+            .uri("/v1/sync")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (status, body) = call(app.clone(), unsigned).await;
+        assert_eq!(status, 403);
+        assert_eq!(body["errorCode"], "CLIENT_ATTESTATION_REQUIRED");
+
+        let unsigned_account = axum::http::Request::builder()
+            .uri("/v1/account/sync")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(call(app.clone(), unsigned_account).await.0, 403);
+
+        let old = axum::http::Request::builder()
+            .uri("/health")
+            .header("x-aegis-app-version", "1.1.0")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (status, body) = call(app.clone(), old).await;
+        assert_eq!(status, 426);
+        assert_eq!(body["minVersion"], "1.2.0");
+
+        let browser = axum::http::Request::builder()
+            .uri("/health")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (status, body) = call(app, browser).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["ok"], true);
     }
 }

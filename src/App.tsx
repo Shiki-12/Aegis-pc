@@ -7,6 +7,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { AdminActionNoticeToast } from "./components/fleet/AdminActionNoticeToast";
 import { HealthDashboard } from "./components/HealthDashboard";
 import { OnboardingConsentModal } from "./components/OnboardingConsentModal";
+import { OnboardingTour, type TourHighlightId } from "./components/OnboardingTour";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { UpdateBanner } from "./components/UpdateBanner";
@@ -70,6 +71,15 @@ import type {
 } from "./types/agent";
 import "./App.css";
 
+function tourHighlightForView(view: ActiveView): TourHighlightId | null {
+  if (view === "health") return "overview";
+  if (view === "details") return "details";
+  if (view === "chat") return "chat";
+  if (view === "plan") return "plan";
+  if (view === "account") return "account";
+  return null;
+}
+
 const KEY_TOS_ACCEPTED = "aegis_tos_accepted_v1";
 const KEY_PENDING_ADMIN_AUTOSTART = "pending_enable_admin_autostart";
 
@@ -108,7 +118,7 @@ const INITIAL_REMOTE_STATUS: RemoteMonitorStatus = {
   tunnelState: "OFF",
   cloudflaredInstalled: false,
   connectedClients: 0,
-  remoteControlEnabled: true,
+  remoteControlEnabled: false,
   recentActions: [],
 };
 
@@ -151,6 +161,7 @@ function App() {
     useState<AutoStartStatus>(INITIAL_AUTOSTART_STATUS);
   const [onboardingOpen, setOnboardingOpen] = useState<boolean>(false);
   const [tosViewOnlyOpen, setTosViewOnlyOpen] = useState<boolean>(false);
+  const [tourOpen, setTourOpen] = useState<boolean>(false);
   const [standardFallbackActive, setStandardFallbackActive] = useState<boolean>(false);
   const [appPrefs, setAppPrefs] = useState<AppPreferences | null>(null);
   const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(true);
@@ -378,7 +389,6 @@ function App() {
 
   // Cross-privilege First-Run TOS & Consent Gate + pending Admin Auto-Start handover
   useEffect(() => {
-    if (!snapshot.isTauriRuntime) return;
     let cancelled = false;
     void aegisBridge
       .getAppPreferences()
@@ -388,12 +398,17 @@ function App() {
         setAutoCheckUpdates(prefs.autoCheckUpdates ?? true);
         if (prefs.tosAccepted) {
           window.localStorage.setItem(KEY_TOS_ACCEPTED, "true");
+          if (!prefs.hasCompletedTour) {
+            setTourOpen(true);
+          }
         } else if (window.localStorage.getItem(KEY_TOS_ACCEPTED) !== "true") {
-          setOnboardingOpen(true);
+          if (snapshot.isTauriRuntime) setOnboardingOpen(true);
+        } else if (!prefs.hasCompletedTour) {
+          setTourOpen(true);
         }
       })
       .catch(() => {
-        if (!cancelled && window.localStorage.getItem(KEY_TOS_ACCEPTED) !== "true") {
+        if (!cancelled && snapshot.isTauriRuntime && window.localStorage.getItem(KEY_TOS_ACCEPTED) !== "true") {
           setOnboardingOpen(true);
         }
       });
@@ -412,6 +427,27 @@ function App() {
       cancelled = true;
     };
   }, [snapshot.isTauriRuntime, snapshot.privilege.isAdmin]);
+
+  const prefsFallback = (): AppPreferences =>
+    appPrefs ?? {
+      tosAccepted: true,
+      tosVersion: "1.0",
+      defaultAdmin: snapshot.privilege.isAdmin,
+      autoStartRequested: autostartStatus.enabled,
+      startMinimized: autostartStatus.startMinimized,
+      hasCompletedTour: false,
+    };
+
+  const persistTourCompleted = () => {
+    const next: AppPreferences = { ...prefsFallback(), hasCompletedTour: true };
+    setAppPrefs(next);
+    setTourOpen(false);
+    void aegisBridge.saveAppPreferences(next).catch(() => {});
+  };
+
+  const handleReplayTour = () => {
+    setTourOpen(true);
+  };
 
   // One-shot silent background update check 8s after launch (zero retry if offline)
   useEffect(() => {
@@ -442,14 +478,7 @@ function App() {
 
   const handleToggleAutoCheckUpdates = (enabled: boolean) => {
     setAutoCheckUpdates(enabled);
-    const base: AppPreferences = appPrefs ?? {
-      tosAccepted: true,
-      tosVersion: "1.0",
-      defaultAdmin: snapshot.privilege.isAdmin,
-      autoStartRequested: autostartStatus.enabled,
-      startMinimized: autostartStatus.startMinimized,
-    };
-    const next: AppPreferences = { ...base, autoCheckUpdates: enabled };
+    const next: AppPreferences = { ...prefsFallback(), autoCheckUpdates: enabled };
     setAppPrefs(next);
     void aegisBridge.saveAppPreferences(next).catch(() => {});
   };
@@ -648,15 +677,22 @@ function App() {
     window.localStorage.setItem(KEY_TOS_ACCEPTED, "true");
     setOnboardingOpen(false);
     try {
-      await aegisBridge.saveAppPreferences({
+      const saved = await aegisBridge.saveAppPreferences({
+        ...prefsFallback(),
         tosAccepted: true,
         tosVersion: "1.0",
         defaultAdmin,
         autoStartRequested: autoStart,
         startMinimized: true,
+        hasCompletedTour: prefsFallback().hasCompletedTour ?? false,
       });
+      setAppPrefs(saved);
+      if (!saved.hasCompletedTour) {
+        setTourOpen(true);
+      }
     } catch (err) {
       console.error("[App] saveAppPreferences failed:", err);
+      setTourOpen(true);
     }
 
     if (defaultAdmin && !snapshot.privilege.isAdmin) {
@@ -906,14 +942,7 @@ function App() {
 
   const handleToggleAutoSync = (enabled: boolean) => {
     setAccount((prev) => ({ ...prev, autoSync: enabled }));
-    const base: AppPreferences = appPrefs ?? {
-      tosAccepted: true,
-      tosVersion: "1.0",
-      defaultAdmin: snapshot.privilege.isAdmin,
-      autoStartRequested: autostartStatus.enabled,
-      startMinimized: autostartStatus.startMinimized,
-    };
-    const next: AppPreferences = { ...base, autoSync: enabled };
+    const next: AppPreferences = { ...prefsFallback(), autoSync: enabled };
     setAppPrefs(next);
     void aegisBridge.saveAppPreferences(next).catch(() => {});
   };
@@ -961,6 +990,7 @@ function App() {
         onTogglePill={() => handleTogglePill()}
         onToggleTheme={handleToggleGlassTheme}
         onToggleTraceDrawer={() => setTraceDrawerOpen((open) => !open)}
+        onReplayTour={handleReplayTour}
       />
 
       <UpdateBanner
@@ -1016,6 +1046,7 @@ function App() {
           onExportProfile={handleExportProfile}
           onImportProfileFile={() => importFileRef.current?.click()}
           onSignOut={handleSignOut}
+          tourHighlight={tourOpen ? tourHighlightForView(activeView) : null}
         />
 
         <main className="aegis-scroll min-w-0 flex-1 overflow-y-auto px-1 pt-1 md:px-2">
@@ -1171,6 +1202,7 @@ function App() {
               onToggleSimulation={(enabled) => aegisBridge.setSimulationMode(enabled)}
               onTriggerScenario={handleTriggerScenario}
               onToggleOffline={(offline) => aegisBridge.setOfflineMode(offline)}
+              onReplayTour={handleReplayTour}
             />
           )}
           </Suspense>
@@ -1203,6 +1235,15 @@ function App() {
         open={tosViewOnlyOpen}
         viewOnly
         onClose={() => setTosViewOnlyOpen(false)}
+      />
+
+      <OnboardingTour
+        open={tourOpen && !onboardingOpen}
+        signedIn={account.signedIn}
+        onSkip={persistTourCompleted}
+        onComplete={persistTourCompleted}
+        onSignIn={() => setActiveView("account")}
+        onNavigate={setActiveView}
       />
 
       <AdminActionNoticeToast

@@ -1,16 +1,21 @@
 import { Fragment, type ReactNode } from "react";
+import { isSafeExternalUrl, openSafeExternalUrl } from "../../utils/safeExternalUrl";
 
 interface MarkdownContentProps {
   text: string;
 }
 
 /**
- * Lightweight, XSS-safe Markdown renderer (zero `dangerouslySetInnerHTML`).
- * Supports headings, bold, inline code, fenced code blocks, bullet/numbered lists, and tables.
+ * Lightweight Markdown renderer with no raw HTML.
+ * Supports headings, bold, inline code, fenced code blocks, lists, tables, and http/https links.
  */
+function stripRawHtml(text: string): string {
+  return text.replace(/<!--[\s\S]*?-->/g, "").replace(/<\/?[a-zA-Z][^>]*>/g, "");
+}
+
 function renderInline(line: string, keyPrefix: string): ReactNode[] {
   const parts: ReactNode[] = [];
-  const regex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const regex = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s<]+)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -35,6 +40,37 @@ function renderInline(line: string, keyPrefix: string): ReactNode[] {
           {token.slice(1, -1)}
         </code>,
       );
+    } else if (token.startsWith("[") && token.includes("](")) {
+      const linkMatch = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      const label = linkMatch?.[1] ?? token;
+      const href = (linkMatch?.[2] ?? "").trim();
+      if (isSafeExternalUrl(href)) {
+        parts.push(
+          <button
+            key={`${keyPrefix}-a-${idx++}`}
+            type="button"
+            onClick={() => void openSafeExternalUrl(href)}
+            className="aegis-text-primary font-semibold underline decoration-zinc-400/70 underline-offset-2"
+          >
+            {label}
+          </button>,
+        );
+      } else {
+        parts.push(label);
+      }
+    } else if (isSafeExternalUrl(token)) {
+      parts.push(
+        <button
+          key={`${keyPrefix}-u-${idx++}`}
+          type="button"
+          onClick={() => void openSafeExternalUrl(token)}
+          className="aegis-text-primary font-semibold underline decoration-zinc-400/70 underline-offset-2"
+        >
+          {token}
+        </button>,
+      );
+    } else {
+      parts.push(token);
     }
     lastIndex = match.index + token.length;
   }
@@ -46,14 +82,13 @@ function renderInline(line: string, keyPrefix: string): ReactNode[] {
 }
 
 export function MarkdownContent({ text }: MarkdownContentProps) {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const lines = stripRawHtml(text).replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
 
   while (i < lines.length) {
     const line = lines[i];
 
-    // Fenced code block
     if (line.trim().startsWith("```")) {
       const codeLines: string[] = [];
       i++;
@@ -73,7 +108,6 @@ export function MarkdownContent({ text }: MarkdownContentProps) {
       continue;
     }
 
-    // Markdown table
     if (
       line.includes("|") &&
       i + 1 < lines.length &&
@@ -123,7 +157,6 @@ export function MarkdownContent({ text }: MarkdownContentProps) {
       continue;
     }
 
-    // Headings
     const headingMatch = line.match(/^(#{1,3})\s+(.+)$/);
     if (headingMatch) {
       const level = headingMatch[1].length;
@@ -141,7 +174,6 @@ export function MarkdownContent({ text }: MarkdownContentProps) {
       continue;
     }
 
-    // Bullet list
     if (/^\s*[-*]\s+/.test(line)) {
       const items: string[] = [];
       while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
@@ -160,7 +192,6 @@ export function MarkdownContent({ text }: MarkdownContentProps) {
       continue;
     }
 
-    // Numbered list
     if (/^\s*\d+\.\s+/.test(line)) {
       const items: string[] = [];
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {

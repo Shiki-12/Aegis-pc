@@ -475,7 +475,7 @@ pub async fn launch_uninstaller() -> Result<(), String> {
         )
         .to_string());
     };
-    std::process::Command::new(uninstaller)
+    crate::monitor::hidden_command(&uninstaller.to_string_lossy())
         .spawn()
         .map_err(|e| format!("Failed to launch uninstall.exe: {e}"))?;
     Ok(())
