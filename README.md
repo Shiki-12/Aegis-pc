@@ -53,7 +53,7 @@ Most Windows utilities fall into two extremes: intimidating raw consoles (*Event
 - **Zero login wall.** Every local monitoring, diagnostic, maintenance, Fleet LAN, and Remote Monitor feature works offline without creating an account.
 - **Guided Feature Tour.** First launch walks through Overview, System Monitor, Aegis AI, approval and rollback, Floating Pill controls, and optional sign-in. Replay it anytime from the title-bar help button.
 - **Background chat runs.** An in-flight AI reply keeps its thinking state and Live Execution Trace if you switch tabs, and the finished answer is reloaded from local SQLite when you return.
-- **Tiny idle footprint (`< 25 MB` RAM in tray).** Closing the window destroys the WebView2 surface completely while the native Rust daemon stays quietly resident in the System Tray.
+- **Tray sleep.** Closing the window hides it to the System Tray and asks WebView2 for a low-memory sleep target while the native Rust daemon stays resident.
 - **v1.5.1 telemetry hotfix.** Desktop Cloud Remote now pushes the first E2EE telemetry frame immediately, keeps sequence numbers monotonic across restarts, and the Android companion hydrates Overview from the cached snapshot in under a second. Older `v1.2.x` installs can still open and use signed Auto-Update because the cloud minimum client version stays `1.2.0`.
 
 ---
@@ -115,10 +115,11 @@ Users already on `v1.5.0` or `v1.2.x` can open **Settings → Check for Updates*
 
 | Document | Contents |
 | :--- | :--- |
-| [docs/architecture.md](./docs/architecture.md) | Ecosystem, desktop core, HITL loop, and AI gateway |
+| [docs/README.md](./docs/README.md) | Documentation index |
+| [docs/architecture.md](./docs/architecture.md) | Ecosystem, desktop core, HITL loop, E2EE Cloud Remote, and AI gateway |
 | [docs/database-schema.md](./docs/database-schema.md) | Desktop and cloud SQLite schemas |
-| [docs/security.md](./docs/security.md) | Attestation, version gate, and hardening |
-| [docs/api-reference.md](./docs/api-reference.md) | Aegis Cloud REST contract |
+| [docs/security.md](./docs/security.md) | Attestation, version gate, E2EE, and hardening |
+| [docs/api-reference.md](./docs/api-reference.md) | Aegis Cloud REST, WebSocket, and RPC contract |
 | [docs/PRD.md](./docs/PRD.md) | Original product baseline and v1.5.1 status |
 | [docs/submission-notes.md](./docs/submission-notes.md) | Judge smoke test and originality notes |
 | [CHANGELOG.md](./CHANGELOG.md) | Release history |
@@ -151,10 +152,12 @@ aegis-pc/
 │   └── utils/                        # Attachment helpers, join-code checks, safe external URLs
 ├── src-tauri/                        # Native Windows Rust backend & NSIS hooks
 │   ├── nsis/                         # Dark Aurora BMPs & smart upgrade/uninstaller hooks
-│   └── src/                          # account, agent, autostart, daemon, db, fleet, monitor, remote, tools
+│   └── src/                          # account, agent, autostart, daemon, db, fleet, monitor, relay, remote, tools
 └── aegis-cloud/                      # Standalone lightweight cloud gateway (AWS t3.micro)
-    └── src/                          # main, config, db, auth, account, ai_gateway, attestation, admin
+    └── src/                          # main, config, db, auth, account, ai_gateway, attestation, admin, relay, chat_sync
 ```
+
+The Android companion (`aegis_mobile` 1.5.1) is a separate Flutter tree. Its `v1.5.1` APKs are published on the same [GitHub Release](https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.5.1).
 
 ---
 
@@ -190,6 +193,7 @@ Compile-time `CLIENT_APP_SECRET` belongs in gitignored `.env.build.local`, not i
 3. In **Settings**, enable Simulation Mode and trigger one of the three judge scenarios.
 4. Review the Action Plan, approve or reject it, then open Rollback.
 5. Send a chat message, switch to Overview, and return to Chat. The thinking state or the finished reply should still be visible.
+6. Optional Cloud Remote: sign in, enable **Cloud Monitoring**, pair the `v1.5.1` Android APK with the `XXXX-XXXX` code, and confirm Overview hydrates from the relay snapshot. Leave **Allow Remote Control** off unless you intend to approve a mutating phone action.
 
 Guests receive 5 managed AI requests per day. Google sign-in raises the default allowance to 45 per day. The longer checklist is in [docs/submission-notes.md](./docs/submission-notes.md).
 
@@ -218,7 +222,8 @@ Release builds do not load `.env`. Keep `CLIENT_APP_SECRET` in the gitignored `.
 
 ## Live Deployment & Release
 
-- **Desktop release:** [AegisPC v1.5.1](https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.5.1)
+- **Desktop and Android release:** [AegisPC v1.5.1](https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.5.1)
+- **Latest download alias:** [releases/latest](https://github.com/Shiki-12/Aegis-pc/releases/latest)
 - **Download page:** [https://aegispc.web.id/download](https://aegispc.web.id/download)
 - **Cloud API health:** [https://api.aegispc.web.id/health](https://api.aegispc.web.id/health)
 - **Official Website:** [https://aegispc.web.id](https://aegispc.web.id)

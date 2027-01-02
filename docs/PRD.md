@@ -298,11 +298,12 @@ Perluasan setelah baseline, tanpa mengubah aturan HITL:
 - **Cloud Gateway:** managed AI bernama Aegis Auto, kuota tamu 5/hari dan akun masuk 45/hari, serta BYOK lokal yang tidak mengirim header attestation Aegis.
 - **Zero-Trust Attestation:** challenge PoW, registrasi perangkat, HMAC per request, dan gerbang versi minimum `1.2.0`.
 - **Multimodal chat:** gambar, tempel `Ctrl+V`, keyframe video lokal, dan ekstraksi dokumen lokal.
-- **Guided Tour:** lima langkah, bisa dilewati dan diputar ulang.
+- **Guided Tour:** enam langkah, bisa dilewati dan diputar ulang.
 - **Admin Console:** pengelolaan provider, routing, kuota, perangkat klien, dan audit log melalui API `/v1/admin/*`.
 - **v1.2.1:** status chat, trace, retry, dan approval tetap hidup saat pengguna berpindah tab.
 - **v1.2.2:** polling UI berhenti saat jendela tersembunyi, preset performa 3 tingkat tersedia di Settings, Disk I/O memakai satuan byte, dan runtime AegisPC dilindungi dari End/Restart.
 - **v1.5.0:** Cloud Remote E2EE, companion Android, sinkronisasi chat cloud, slot 3 perangkat, notifikasi HP ↔ PC, telemetri baterai, dan perbaikan ACK `toggle_pill`. Gerbang cloud tetap `1.2.0`.
 - **v1.5.1:** hotfix sinkronisasi telemetri Cloud Remote. `seq` E2EE monoton berbasis timestamp dan dipersist ke `relay_seq.json`, frame telemetri pertama dikirim segera saat viewer aktif, snapshot awal tidak memblokir WebSocket, dan companion Android `v1.5.1` menghidrasi Overview dari snapshot relay.
+- **Verifikasi pohon saat ini:** i18n **907** kunci EN dan **907** kunci ID dengan `0` leak; tes Rust desktop **104** lulus; tes Rust cloud **51** lulus. Paket `aegis-cloud` tetap `1.2.0` dan `MIN_REQUIRED_CLIENT_VERSION` tetap `1.2.0`.
 
 Rujukan implementasi: [architecture.md](./architecture.md), [security.md](./security.md), [database-schema.md](./database-schema.md), [api-reference.md](./api-reference.md), dan [submission-notes.md](./submission-notes.md).

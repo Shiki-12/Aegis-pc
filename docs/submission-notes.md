@@ -50,5 +50,6 @@ No personal API key is required for the managed guest path.
 5. Open **Rollback** and confirm the session is listed. Use rollback only for a reversible action.
 6. Open **Chat** and send `Why is my PC feeling slow right now?`. Watch the live execution trace. Switch to Overview, wait, then return to Chat. The thinking state or the finished reply should still be there.
 7. Guest managed AI allows **5 requests per day**. Signing in with Google raises the default allowance to **45 requests per day**.
+8. Optional Cloud Remote path: install `AegisPC_Mobile_1.5.1_arm64-v8a.apk` or `AegisPC_Mobile_1.5.1_universal.apk`, sign in on the desktop and phone, turn on **Cloud Monitoring**, pair with the `XXXX-XXXX` code or QR, and confirm the phone Overview hydrates from `/v1/relay/status` plus `/v1/relay/snapshot`. Leave **Allow Remote Control** off unless the judge wants to approve a mutating action. Phone notifications for `device_message` and `approval_needed` are local Android notifications raised while the companion WebSocket is connected.
 
-Local monitoring, Fleet, and Simulation Mode work without an account. Managed AI needs network access to `https://api.aegispc.web.id`. Cloud Remote and the Android companion require a signed-in account.
+Local monitoring, Fleet, and Simulation Mode work without an account. Managed AI needs network access to `https://api.aegispc.web.id`. Cloud Remote and the Android companion require a signed-in account. Guest chat stays 100% local.

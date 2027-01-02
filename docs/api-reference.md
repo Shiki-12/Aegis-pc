@@ -6,6 +6,8 @@
 
 Unless noted, JSON errors use `{ "ok": false, "error": "...", "errorCode": "..." }` when a stable code exists.
 
+Body limits: ordinary JSON **1 MB**, account sync and chat **512 KB**, managed AI **8 MB**.
+
 ## Health and public config
 
 | Method | Path | Auth | Purpose |
@@ -39,14 +41,14 @@ Sync bodies are capped separately from ordinary JSON bodies. Sensitive keys are 
 
 ## Devices, Cloud Remote, and chat sync
 
-These routes require a signed-in Bearer JWT. Device registration is capped at 3 devices per account.
+These routes require a signed-in Bearer JWT. Chat routes also require desktop attestation when the `Authorization` header is present. Device registration is capped at 3 devices per account.
 
 | Method | Path | Purpose |
 | :--- | :--- | :--- |
 | `GET` | `/v1/devices` | List account devices, pairing state, and `maxDevices` |
 | `POST` | `/v1/devices/register` | Register or refresh this desktop or phone |
 | `PATCH` / `DELETE` | `/v1/devices/{device_id}` | Update Cloud Remote flags or remove a device |
-| `POST` | `/v1/relay/pair/init` | Create a one-time `XXXX-XXXX` pairing code |
+| `POST` | `/v1/relay/pair/init` | Create a one-time `XXXX-XXXX` pairing code (`ttlSeconds` 300) |
 | `POST` | `/v1/relay/pair/claim` | Phone claims a pairing code |
 | `DELETE` | `/v1/relay/pair/{pairing_id}` | Revoke a pairing |
 | `POST` | `/v1/relay/snapshot` | Store an E2EE widget snapshot |
@@ -57,14 +59,14 @@ These routes require a signed-in Bearer JWT. Device registration is capped at 3 
 | `PATCH` / `DELETE` | `/v1/chat/sessions/{id}` | Update or delete a chat session |
 | `GET` / `POST` | `/v1/chat/sessions/{id}/messages` | List or append encrypted chat messages |
 
-A fourth device registration returns `409` `DEVICE_LIMIT_REACHED`.
+A fourth device registration returns `409` `DEVICE_LIMIT_REACHED`. A device already linked to another account returns `409` `DEVICE_OWNED`. If Cloud Relay is disabled, relay routes return `503` `RELAY_DISABLED`.
 
 ## Client attestation
 
 | Method | Path | Auth | Purpose |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/v1/client/challenge` | Public, rate-limited | Issue a short-lived PoW challenge |
-| `POST` | `/v1/client/register` | Client proof | Register the device and return the device secret material used for later HMAC signing |
+| `POST` | `/v1/client/register` | Client proof | Register the device and return the device secret material used for later HMAC signing. Optional `platform`: `windows` or `android`. |
 
 ## Managed AI gateway
 
@@ -78,13 +80,61 @@ Successful AI responses may include `x-aegis-quota-remaining` and `x-aegis-route
 | HTTP | Code | Meaning |
 | :--- | :--- | :--- |
 | `403` | `CLIENT_ATTESTATION_REQUIRED`, `INVALID_CLIENT_SIGNATURE`, `CLIENT_REVOKED` | Missing, invalid, or revoked desktop signature |
-| `426` | `UPGRADE_REQUIRED` | Desktop version is below `1.2.0` |
+| `409` | `DEVICE_LIMIT_REACHED` | Account already has 3 devices |
+| `426` | `UPGRADE_REQUIRED` | Client version is below `1.2.0` |
 | `429` | `RATE_LIMITED` or quota exhaustion | Per-IP limit or daily quota reached |
 | `503` | `AI_GATEWAY_DISABLED` | Master AI kill switch is on |
 | `503` | `AI_NO_ACTIVE_PROVIDER` | No enabled route target |
 | `503` | `GUEST_AI_DISABLED` | Guest managed AI is paused |
+| `503` | `RELAY_DISABLED` | Cloud relay kill switch is on |
 
 Default quotas are 5 guest requests per day and 45 signed-in requests per day. Admins can override those limits at runtime.
+
+## WebSocket `/v1/relay/ws`
+
+Connect with a Bearer JWT in the `Authorization` header or `?token=`, plus `deviceId` as a query parameter or `X-Aegis-Device-Id`. The device must belong to the signed-in account. A desktop whose Cloud Monitoring flag is off receives `403` `CLOUD_REMOTE_DISABLED`.
+
+### Frames the server may send
+
+| `type` | Meaning |
+| :--- | :--- |
+| `peer_status` | `{ deviceId, status: "online" \| "offline" }` |
+| `viewer_state` | `{ active, viewerCount }` sent to the watched desktop |
+| `pair_completed` | Desktop receives `pairingId`, `mobileDeviceId`, `mobileName`, `mobilePublicKey` |
+| `e2ee_telemetry` | Forwarded E2EE envelope |
+| `e2ee_rpc_request` / `e2ee_rpc_response` | Forwarded E2EE RPC envelope |
+| `e2ee_event` | Forwarded E2EE event envelope (`device_message`, `approval_needed`, and similar) |
+| `peer_offline` | RPC target is not connected; includes `requestId` and `targetDeviceId` |
+| `relay_disabled` | Relay was turned off while the socket was open |
+
+### Frames the client may send
+
+| `type` | Meaning |
+| :--- | :--- |
+| `watch_device` | `{ targetDeviceId, active }` — only if the two devices are paired |
+| `e2ee_telemetry` | Desktop telemetry envelope for current watchers |
+| `e2ee_rpc_request` | Phone → desktop RPC |
+| `e2ee_rpc_response` | Desktop → phone RPC result |
+| `e2ee_event` | Device message or approval event |
+
+Every E2EE frame carries `fromDeviceId`, `toDeviceId` when directed, `nonce`, `ciphertext`, and `seq`. The relay checks that `fromDeviceId` matches the connected device and that the pair is active. It does not decrypt the envelope.
+
+### E2EE RPC body
+
+After decryption, the desktop executes `action` from `src-tauri/src/relay/rpc.rs`:
+
+| Action | Control flag required | Notes |
+| :--- | :--- | :--- |
+| `ping_sync` | No | Desktop name, app version, Cloud Remote flags |
+| `remote_scan` | No | `scope`: `quick` (default), `processes`, or `full`. Payload clipped at 24 KB |
+| `stage_plan` | No | Stages a HITL plan; does not execute |
+| `approve_plan` | Yes | Issues a Rust `approval_token` and executes staged items |
+| `reject_plan` | Yes | Rejects the staged plan |
+| `control_action` | Yes | Whitelist: `kill_process`, `focus_boost`, `flush_dns`, `lock_screen`, `sleep_pc`, `toggle_pill`, `deep_audit` |
+| `send_message` | No | Requires Cloud Monitoring; title ≤ 80, body ≤ 500 |
+| `resync` | No | Returns a fresh scan snapshot |
+
+If Allow Remote Control is off, mutating actions return `REMOTE_CONTROL_DISABLED`. Unknown actions return `INVALID_ACTION`.
 
 ## Admin console API
 
@@ -116,7 +166,7 @@ All `/v1/admin/*` routes require a signed-in admin whose email is listed in `ADM
 | `PATCH` | `/v1/admin/models/{id}` | Enable, disable, or edit a model |
 | `POST` | `/v1/admin/models/{id}/probe` | Probe one model |
 | `GET` / `PUT` | `/v1/admin/routing` | Read or replace `aegis-auto` route targets and strategy |
-| `GET` | `/v1/admin/client-devices` | List attested desktop devices |
+| `GET` | `/v1/admin/client-devices` | List attested client devices |
 | `POST` | `/v1/admin/client-devices/cleanup` | Remove stale client device rows |
 | `DELETE` | `/v1/admin/client-devices/{device_id}` | Delete a client device record |
 | `POST` | `/v1/admin/client-devices/{device_id}/revoke` | Revoke a device so its signatures fail |
