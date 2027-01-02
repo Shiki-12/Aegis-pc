@@ -45,8 +45,8 @@ export function NetworkSubTab({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <section className="aegis-obsidian flex flex-col justify-between gap-3 rounded-[24px] p-5 lg:col-span-5">
+      <div className="grid grid-cols-1 gap-4 @5xl:grid-cols-12">
+        <section className="aegis-obsidian flex flex-col justify-between gap-3 rounded-[24px] p-5 @5xl:col-span-5">
           <div className="flex items-start justify-between gap-2">
             <div>
               <p className="text-[11px] font-medium tracking-wider text-zinc-400 uppercase">
@@ -104,7 +104,7 @@ export function NetworkSubTab({
           </div>
         </section>
 
-        <section className="aegis-card flex flex-col gap-2.5 rounded-[24px] p-5 lg:col-span-7">
+        <section className="aegis-card flex flex-col gap-2.5 rounded-[24px] p-5 @5xl:col-span-7">
           <div className="flex items-center gap-2">
             <Network className="aegis-text-primary h-4 w-4" />
             <h3 className="aegis-text-primary text-sm font-semibold">Network Adapters</h3>

@@ -1,6 +1,6 @@
-# Security Model — AegisPC v1.2.2
+# Security Model — AegisPC v1.5.0
 
-This page describes controls that are implemented in the current code. Desktop release builds are **v1.2.2**. The cloud minimum accepted desktop version is still **1.2.0**.
+This page describes controls that are implemented in the current code. Desktop release builds are **v1.5.0**. The cloud minimum accepted desktop version is still **1.2.0**.
 
 ## 1. Four-layer client gate
 
@@ -47,7 +47,15 @@ The global gate applies that version check whenever the version header is presen
 - `/v1/account/sync` and `/v1/sync`
 - desktop Google code exchange, and desktop email login or verification when attestation headers are present
 
-Browser requests that send no app-version header are not treated as outdated desktop clients. v1.2.2 satisfies the 1.2.0 minimum.
+Browser requests that send no app-version header are not treated as outdated desktop clients. v1.5.0 satisfies the 1.2.0 minimum.
+
+## 1.5 Zero-knowledge Cloud Remote
+
+Cloud Remote pairing stores X25519 public keys on the account devices. Session keys are derived with HKDF-SHA256 (`aegis-e2ee-v1`) and payloads are sealed with AES-256-GCM. The relay forwards nonce, ciphertext, and sequence numbers. It does not decrypt telemetry, RPC, snapshots, or device messages.
+
+**Cloud Monitoring** and **Allow Remote Control** default to off. Mutating remote actions require the control flag. Phone-to-PC `send_message` is allowed when Cloud Monitoring is on and the phone is paired. Replay protection rejects stale timestamps and non-increasing sequence numbers.
+
+Mobile Google sign-in uses `GET /v1/auth/google/start?platform=mobile` and the web OAuth client. Desktop loopback PKCE is unchanged.
 
 ## 2. Cloud hardening
 
@@ -72,6 +80,8 @@ Browser requests that send no app-version header are not treated as outdated des
 - In-app updates require a `minisign` signature published with `latest.json`.
 - The recommended installer is per-machine NSIS. The MSI is the managed-deployment package.
 - Remote control defaults to off. Remote actions still honor the process denylist and write an audit record.
+- Cloud Remote identity keys are stored in `%APPDATA%\AegisPC\relay_keys.json` with Win32 DPAPI.
+- Incoming phone messages are length-sanitized (`title` ≤ 80, `body` ≤ 500) before toast display or SQLite storage.
 
 ## 4. What judges and operators should not expect
 

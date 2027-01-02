@@ -1,6 +1,19 @@
 # Changelog
 
-All notable AegisPC desktop releases are listed here. Cloud package `1.2.0` is the service version that desktop `1.2.0`, `1.2.1`, and `1.2.2` talk to.
+All notable AegisPC desktop releases are listed here. Cloud package `1.2.0` is the service version that desktop `1.2.0` through `1.5.0` talk to. `MIN_REQUIRED_CLIENT_VERSION` stays `1.2.0` so older installed clients can still open and auto-update.
+
+## [1.5.0] — 2027-01-02
+
+Major ecosystem release. Cloud minimum client version stays `1.2.0`.
+
+- Zero-knowledge E2EE Cloud Remote (Anywhere): X25519 + HKDF-SHA256 + AES-256-GCM, `XXXX-XXXX` pairing code plus QR, automatic Standby Mode with no telemetry while nobody is viewing, independent **Cloud Monitoring** and **Allow Remote Control** toggles (both default OFF), and widget snapshot cache including battery fields.
+- AegisPC Mobile companion (`1.5.0` Android APK): Apple-Glass 5-item Floating Glass Pill with centered Quick Scan, Sync-Aware Aegis AI Chat with disconnect pause and one-tap resume, in-chat HITL Approve/Reject, bi-directional HP ↔ PC notifications, and circular Home Screen widgets for CPU, RAM, SSD, and battery.
+- Unified cloud-synced chat history with AES-256-GCM at rest, plus a max of 3 active devices per account. Guest Mode stays 100% local.
+- Performance & Visual Quality presets remain `Ultra Light`, `Balanced` (default), and `Full Visual`, with visibility-aware polling, WebView2 Tray Sleep, and **Reset to Light Default**.
+- Desktop chat typography now bundles Inter Variable and JetBrains Mono Variable locally.
+- Bi-directional E2EE device messages: phone `send_message` shows a Windows toast and in-app banner; PC `cloud_send_device_message` delivers `device_message` events to the paired phone. History keeps the latest 50 messages.
+- Telemetry and widget snapshots now include `batteryPct` and `batteryCharging` from Win32 `GetSystemPowerStatus`. Desktop PCs without a battery report `null`.
+- `toggle_pill` honors an explicit `enabled` flag, otherwise inverts the live Floating Pill state, destroys the pill window when turning off, and returns the actual `pillActive` ACK.
 
 ## [1.2.2] — 2027-01-01
 

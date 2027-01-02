@@ -402,10 +402,10 @@ export function AgentChatView({
           {messages.length === 0 && !sending ? (
             <div className="flex flex-col items-center justify-center py-10 text-center">
               <AegisLogo size={48} className="shadow-sm" />
-              <h2 className="aegis-text-primary mt-4 text-xl font-bold tracking-tight">
+              <h2 className="aegis-text-primary mt-4 text-[22px] font-semibold tracking-[-0.02em]">
                 {t.chat.emptyGreeting}
               </h2>
-              <p className="aegis-text-muted mt-1.5 max-w-md text-xs leading-relaxed">
+              <p className="aegis-text-muted mt-1.5 max-w-md text-[13.5px] leading-relaxed">
                 {t.chat.emptySubtitle}
               </p>
 
@@ -459,7 +459,9 @@ export function AgentChatView({
               <div className="min-w-0 flex-1">
                 <InlineToolCallTrace calls={liveToolRecords} activeToolName={liveToolName} />
                 {thinkingDetail && !liveToolName && (
-                  <p className="aegis-text-muted text-xs">{thinkingDetail}</p>
+                  <p className="aegis-text-muted animate-pulse pt-1 text-[13.5px] font-medium tracking-[-0.005em]">
+                    {thinkingDetail}
+                  </p>
                 )}
                 {liveProposedPlan && (
                   <InlineActionPlanCard

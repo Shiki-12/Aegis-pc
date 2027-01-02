@@ -23,28 +23,28 @@ export function ExecutionTrace({
     <section
       className={`flex flex-col rounded-[24px] ${
         isDrawer
-          ? "aegis-sticky-glass h-full w-80 shrink-0 p-4 xl:w-96"
+          ? "aegis-sticky-glass h-full w-[min(22rem,calc(100vw-2rem))] overflow-hidden p-4 shadow-2xl"
           : "aegis-card p-5"
       }`}
     >
-      <div className="mb-3 flex items-center justify-between gap-2 border-b border-zinc-500/14 pb-3">
-        <div className="flex items-center gap-2.5">
+      <div className="mb-3 flex items-start justify-between gap-3 border-b border-zinc-500/14 pb-3">
+        <div className="flex min-w-0 flex-1 items-start gap-2.5">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#141416] text-white">
             <Terminal className="h-4 w-4" />
           </div>
-          <div className="min-w-0">
-            <h2 className="aegis-text-primary truncate text-sm font-bold">{t.trace.title}</h2>
-            <p className="aegis-text-muted truncate text-[11px]">{t.trace.subtitle}</p>
+          <div className="min-w-0 flex-1">
+            <h2 className="aegis-text-primary text-sm font-bold leading-tight">{t.trace.title}</h2>
+            <p className="aegis-text-muted mt-0.5 text-[11px] leading-snug">{t.trace.subtitle}</p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           {!isDrawer && agentState !== "MONITORING" && <AgentStatePill state={agentState} />}
           {isDrawer && onClose && (
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close execution trace drawer"
+              aria-label={t.common.close}
               className="aegis-subtle-surface aegis-text-secondary rounded-full p-1.5"
             >
               <X className="h-4 w-4" />
@@ -136,7 +136,7 @@ export function ExecutionTrace({
                   {isRollback && (
                     <RotateCcw className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
                   )}
-                  <span>{ev.thought}</span>
+                  <span className="min-w-0 break-words">{ev.thought}</span>
                 </p>
 
                 {ev.toolName && (

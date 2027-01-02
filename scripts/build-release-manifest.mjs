@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const REPO_SLUG = "shiki-12/aegis-pc";
+const REPO_SLUG = "Shiki-12/Aegis-pc";
 const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
 const version = pkg.version;
 const tag = `v${version}`;

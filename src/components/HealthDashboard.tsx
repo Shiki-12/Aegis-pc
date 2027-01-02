@@ -205,7 +205,7 @@ export function HealthDashboard({
   const recentGridClass =
     recentThree.length <= 2
       ? "grid grid-cols-1 gap-3.5 md:grid-cols-2"
-      : "grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3";
+      : "grid grid-cols-1 gap-3.5 @3xl:grid-cols-2 @6xl:grid-cols-3";
 
   return (
     <div className="flex flex-col gap-5 pb-6">
@@ -227,9 +227,9 @@ export function HealthDashboard({
       )}
 
       {/* Level 1 + Level 2 Bento Row */}
-      <div className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-2 xl:grid-cols-12">
+      <div className="grid grid-cols-1 items-stretch gap-4 @3xl:grid-cols-2 @6xl:grid-cols-12">
         {/* Level 1: Primary Focal Point Obsidian Card */}
-        <section className="aegis-obsidian flex flex-col justify-between rounded-[24px] p-5 md:col-span-2 xl:col-span-5">
+        <section className="aegis-obsidian @container flex flex-col justify-between rounded-[24px] p-5 @3xl:col-span-2 @6xl:col-span-5">
           <div className="flex items-start justify-between gap-3">
             <div>
               <p className="text-[11px] font-medium tracking-wider text-zinc-400 uppercase">
@@ -256,7 +256,7 @@ export function HealthDashboard({
 
           <p className="my-4 text-xs leading-relaxed text-zinc-300">{healthMessage}</p>
 
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 gap-2.5 @sm:grid-cols-3">
             <button
               type="button"
               onClick={() => setInspectorMetric("cpu")}
@@ -327,7 +327,7 @@ export function HealthDashboard({
         </section>
 
         {/* Level 2: Live Telemetry Adaptive Spline */}
-        <section className="aegis-card flex flex-col justify-between rounded-[24px] p-5 md:col-span-1 xl:col-span-4">
+        <section className="aegis-card flex flex-col justify-between rounded-[24px] p-5 @3xl:col-span-1 @6xl:col-span-4">
           <div className="mb-2 flex items-center justify-between gap-2">
             <h2 className="aegis-text-primary text-sm font-semibold">{t.dashboard.liveTelemetry}</h2>
             <span className="aegis-text-muted text-[11px] font-medium">
@@ -338,7 +338,7 @@ export function HealthDashboard({
         </section>
 
         {/* Level 2: System Hygiene Radial Rings (@container anti-clipping) */}
-        <section className="aegis-card @container flex flex-col justify-between rounded-[24px] p-5 md:col-span-1 xl:col-span-3">
+        <section className="aegis-card @container flex flex-col justify-between rounded-[24px] p-5 @3xl:col-span-1 @6xl:col-span-3">
           <div className="mb-3 flex items-center justify-between gap-2">
             <h2 className="aegis-text-primary truncate text-sm font-semibold">{t.dashboard.systemHygiene}</h2>
             <button
@@ -418,7 +418,7 @@ export function HealthDashboard({
         </div>
 
         {hotspotTab === "heavy" ? (
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2.5 @3xl:grid-cols-2">
             {topFourHeavy.length === 0 ? (
               <p className="aegis-text-muted col-span-full py-4 text-center text-xs">
                 {t.dashboard.scanningHeaviest}
@@ -475,7 +475,7 @@ export function HealthDashboard({
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2.5 @3xl:grid-cols-2">
             {topFourNet.length === 0 ? (
               <p className="aegis-text-muted col-span-full py-4 text-center text-xs">
                 {t.pill.noTraffic}
@@ -549,7 +549,7 @@ export function HealthDashboard({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3.5 @2xl:grid-cols-2 @5xl:grid-cols-3">
           {quickActions.map((action) => {
             const Icon = action.icon;
             return (

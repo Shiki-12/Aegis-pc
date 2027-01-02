@@ -123,7 +123,7 @@ export function ChatMessageBubble({
     return (
       <>
         <div className="flex justify-end">
-          <div className="max-w-[78%] rounded-2xl bg-[#141416] px-4 py-2.5 text-[13px] leading-relaxed text-white shadow-xs">
+          <div className="aegis-chat-prose max-w-[78%] rounded-[20px] bg-[#141416] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-white shadow-xs">
             {attachments.length > 0 && (
               <div className={`flex flex-col gap-2 ${message.content.trim() ? "mb-2" : ""}`}>
                 {photos.length > 0 && (

@@ -15,7 +15,7 @@ function stripRawHtml(text: string): string {
 
 function renderInline(line: string, keyPrefix: string): ReactNode[] {
   const parts: ReactNode[] = [];
-  const regex = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s<]+)/g;
+  const regex = /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s<]+)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -31,11 +31,17 @@ function renderInline(line: string, keyPrefix: string): ReactNode[] {
           {token.slice(2, -2)}
         </strong>,
       );
+    } else if (token.startsWith("*") && token.endsWith("*") && token.length > 2) {
+      parts.push(
+        <em key={`${keyPrefix}-i-${idx++}`} className="italic">
+          {token.slice(1, -1)}
+        </em>,
+      );
     } else if (token.startsWith("`") && token.endsWith("`")) {
       parts.push(
         <code
           key={`${keyPrefix}-c-${idx++}`}
-          className="rounded-md bg-zinc-500/15 px-1.5 py-0.5 font-mono text-[11px] font-medium"
+          className="aegis-text-primary rounded-md bg-zinc-500/16 px-1.5 py-0.5 font-mono text-[13px] font-medium"
         >
           {token.slice(1, -1)}
         </code>,
@@ -90,6 +96,7 @@ export function MarkdownContent({ text }: MarkdownContentProps) {
     const line = lines[i];
 
     if (line.trim().startsWith("```")) {
+      const lang = line.trim().slice(3).trim();
       const codeLines: string[] = [];
       i++;
       while (i < lines.length && !lines[i].trim().startsWith("```")) {
@@ -97,12 +104,19 @@ export function MarkdownContent({ text }: MarkdownContentProps) {
         i++;
       }
       blocks.push(
-        <pre
+        <div
           key={`code-${i}`}
-          className="my-2 overflow-x-auto rounded-xl bg-[#141416] p-3 font-mono text-[11px] leading-relaxed text-zinc-100"
+          className="my-3 overflow-hidden rounded-2xl border border-zinc-500/20 bg-[#0e1016]"
         >
-          <code>{codeLines.join("\n")}</code>
-        </pre>,
+          {lang && (
+            <div className="border-b border-white/8 bg-white/[0.03] px-3.5 py-1.5 font-mono text-[11px] font-medium text-zinc-400">
+              {lang}
+            </div>
+          )}
+          <pre className="overflow-x-auto px-4 py-3.5 font-mono text-[12.5px] leading-[1.65] text-zinc-100">
+            <code>{codeLines.join("\n")}</code>
+          </pre>
+        </div>,
       );
       i++;
       continue;
@@ -129,12 +143,15 @@ export function MarkdownContent({ text }: MarkdownContentProps) {
         i++;
       }
       blocks.push(
-        <div key={`tbl-${i}`} className="my-2 overflow-x-auto rounded-xl border border-zinc-500/20">
-          <table className="w-full border-collapse text-left text-[11.5px]">
+        <div key={`tbl-${i}`} className="my-3 overflow-x-auto rounded-2xl border border-zinc-500/20">
+          <table className="w-full border-collapse text-left text-[13.5px] leading-[1.55]">
             <thead>
               <tr className="bg-zinc-500/10">
                 {headers.map((h, hi) => (
-                  <th key={hi} className="aegis-text-primary px-3 py-1.5 font-semibold">
+                  <th
+                    key={hi}
+                    className="aegis-text-primary px-4 py-2.5 text-[12.5px] font-semibold tracking-[0.005em]"
+                  >
                     {renderInline(h, `th-${i}-${hi}`)}
                   </th>
                 ))}
@@ -142,9 +159,17 @@ export function MarkdownContent({ text }: MarkdownContentProps) {
             </thead>
             <tbody>
               {rows.map((r, ri) => (
-                <tr key={ri} className="border-t border-zinc-500/12">
+                <tr
+                  key={ri}
+                  className="border-t border-zinc-500/12 transition-colors hover:bg-zinc-500/[0.04]"
+                >
                   {r.map((cell, ci) => (
-                    <td key={ci} className="aegis-text-secondary px-3 py-1.5">
+                    <td
+                      key={ci}
+                      className={`px-4 py-2.5 ${
+                        ci === 0 ? "aegis-text-primary font-medium" : "aegis-text-secondary"
+                      }`}
+                    >
                       {renderInline(cell, `td-${i}-${ri}-${ci}`)}
                     </td>
                   ))}
@@ -163,8 +188,12 @@ export function MarkdownContent({ text }: MarkdownContentProps) {
       blocks.push(
         <p
           key={`h-${i}`}
-          className={`aegis-text-primary font-bold ${
-            level === 1 ? "mt-2 text-sm" : level === 2 ? "mt-2 text-[13px]" : "mt-1.5 text-xs"
+          className={`aegis-text-primary font-semibold ${
+            level === 1
+              ? "mt-5 mb-2 text-[17.5px] leading-snug tracking-[-0.018em] first:mt-0"
+              : level === 2
+                ? "mt-4 mb-1.5 text-[15.5px] leading-snug tracking-[-0.014em] first:mt-0"
+                : "mt-3.5 mb-1 text-[14.5px] leading-snug tracking-[-0.01em] first:mt-0"
           }`}
         >
           {renderInline(headingMatch[2], `h-${i}`)}
@@ -181,9 +210,12 @@ export function MarkdownContent({ text }: MarkdownContentProps) {
         i++;
       }
       blocks.push(
-        <ul key={`ul-${i}`} className="my-1.5 ml-4 list-disc space-y-1 text-[12.5px] leading-relaxed">
+        <ul
+          key={`ul-${i}`}
+          className="my-2.5 ml-5 list-disc space-y-1.5 text-[14.5px] leading-[1.7] tracking-[-0.006em] marker:text-zinc-500"
+        >
           {items.map((item, idx) => (
-            <li key={idx} className="aegis-text-secondary">
+            <li key={idx} className="aegis-text-primary pl-0.5">
               {renderInline(item, `ul-${i}-${idx}`)}
             </li>
           ))}
@@ -199,9 +231,12 @@ export function MarkdownContent({ text }: MarkdownContentProps) {
         i++;
       }
       blocks.push(
-        <ol key={`ol-${i}`} className="my-1.5 ml-4 list-decimal space-y-1 text-[12.5px] leading-relaxed">
+        <ol
+          key={`ol-${i}`}
+          className="my-2.5 ml-5 list-decimal space-y-1.5 text-[14.5px] leading-[1.7] tracking-[-0.006em] marker:font-medium marker:text-zinc-500"
+        >
           {items.map((item, idx) => (
-            <li key={idx} className="aegis-text-secondary">
+            <li key={idx} className="aegis-text-primary pl-0.5">
               {renderInline(item, `ol-${i}-${idx}`)}
             </li>
           ))}
@@ -216,7 +251,10 @@ export function MarkdownContent({ text }: MarkdownContentProps) {
     }
 
     blocks.push(
-      <p key={`p-${i}`} className="aegis-text-secondary my-1 text-[12.5px] leading-relaxed">
+      <p
+        key={`p-${i}`}
+        className="aegis-text-primary my-2 text-[14.5px] leading-[1.72] tracking-[-0.006em] first:mt-0 last:mb-0"
+      >
         {renderInline(line, `p-${i}`)}
       </p>,
     );
@@ -224,7 +262,7 @@ export function MarkdownContent({ text }: MarkdownContentProps) {
   }
 
   return (
-    <div className="space-y-0.5">
+    <div className="aegis-chat-prose space-y-1">
       {blocks.map((block, idx) => (
         <Fragment key={idx}>{block}</Fragment>
       ))}

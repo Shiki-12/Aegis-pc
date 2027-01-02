@@ -1,4 +1,4 @@
-# Database Schema — AegisPC v1.2.2
+# Database Schema — AegisPC v1.5.0
 
 AegisPC uses two SQLite databases. Neither schema stores provider API keys in plaintext.
 
@@ -59,9 +59,21 @@ Single-row cache (`id = 1`) of the About Computer profile JSON.
 
 ### `chat_sessions` and `chat_messages`
 
-`chat_sessions` stores title, timestamps, message count, and last preview.
+`chat_sessions` stores title, timestamps, message count, last preview, optional `target_device_id`, `status`, `pending_task_json`, `origin_device_id`, `cloud_synced_seq`, and `deleted_at`.
 
-`chat_messages` stores role, content, tool-call JSON, optional action-plan id and JSON, attachment metadata JSON, and creation time. Deleting a session cascades to its messages. Assistant replies are committed here before the desktop emits the completion event.
+`chat_messages` stores role, content, tool-call JSON, optional action-plan id and JSON, attachment metadata JSON, creation time, `origin_device_id`, and `cloud_seq`. Deleting a session cascades to its messages. Assistant replies are committed here before the desktop emits the completion event.
+
+### `relay_messages`
+
+Latest HP ↔ PC device messages, pruned to 50 rows.
+
+| Column | Role |
+| :--- | :--- |
+| `message_id` | UUID primary key |
+| `direction` | `incoming` or `outgoing` |
+| `mobile_device_id`, `sender_name` | Peer identity |
+| `title`, `body`, `urgent` | Sanitized message payload |
+| `timestamp_ms` | Unix milliseconds |
 
 ## 2. Cloud database
 
@@ -79,7 +91,7 @@ Sensitive cloud secrets are encrypted with **AES-256-GCM** using `ENCRYPTION_MAS
 | `users` | `id`, `google_sub`, `email`, `name`, `picture`, `plan_tier`, `password_hash`, `email_verified`, `auth_provider`, suspension and quota override columns, `sessions_valid_after` | Accounts. Passwords are Argon2id hashes. Email is unique case-insensitively. |
 | `email_otp_codes` | `email`, `purpose`, `code_hash`, `attempts`, `expires_at`, `consumed_at` | Email verification, login, and password reset. Codes are stored hashed. |
 | `user_sync_profiles` | `user_id`, `preferences_json`, `history_json`, `revision` | Sanitized preference and rollback-summary sync. |
-| `user_devices` | `id`, `user_id`, `device_name`, `os_version`, `app_version`, `last_seen_at` | Devices linked to a signed-in account. |
+| `user_devices` | `id`, `user_id`, `device_name`, `os_version`, `app_version`, `last_seen_at`, plus `device_type`, `os_info`, `public_key_x25519`, `cloud_remote_enabled`, `allow_remote_control` | Devices linked to a signed-in account. Registration is capped at 3 devices. |
 
 ### AI gateway
 
@@ -99,6 +111,10 @@ Sensitive cloud secrets are encrypted with **AES-256-GCM** using `ENCRYPTION_MAS
 | `ip_rules` | `ip`, `rule_type`, reason, expiry | Admin allow/block rules. |
 | `traffic_events` | event type, user, device, IP, HTTP status, model, latency, time | Request telemetry. Rows older than **30 days** are pruned on startup and once a day. |
 | `admin_audit_logs` | admin email, action, target, reason, details JSON | Admin action history. |
+| `relay_pairings` | desktop/mobile device ids, public keys, `revoked_at` | Active E2EE pairings. |
+| `relay_pair_codes` | `code`, desktop id, public key, expiry, `used_at` | One-time `XXXX-XXXX` pairing codes. |
+| `chat_sessions` | encrypted title, target/origin device, status, pending task | Cross-device chat session metadata. |
+| `chat_messages` | encrypted content and metadata, `seq` | Cross-device chat history, AES-256-GCM at rest. |
 
 Default settings inserted on first migration:
 

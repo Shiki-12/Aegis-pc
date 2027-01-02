@@ -247,7 +247,7 @@ export function ChatComposer({
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             placeholder={t.chat.composerPlaceholder}
-            className="aegis-text-primary max-h-36 min-h-[38px] w-full resize-none bg-transparent px-1.5 py-2 text-[13px] leading-relaxed outline-none placeholder:text-zinc-400"
+            className="aegis-text-primary max-h-36 min-h-[38px] w-full resize-none bg-transparent px-1.5 py-2 text-[14.5px] leading-[1.6] tracking-[-0.006em] outline-none placeholder:text-zinc-400"
           />
 
           {sending ? (

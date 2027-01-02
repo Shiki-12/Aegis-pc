@@ -17,6 +17,8 @@ Unless noted, JSON errors use `{ "ok": false, "error": "...", "errorCode": "..."
 
 | Method | Path | Auth | Purpose |
 | :--- | :--- | :--- | :--- |
+| `GET` | `/v1/auth/google/start` | Public; `platform=mobile` uses the web OAuth client | Start Google OAuth |
+| `GET` | `/v1/auth/google/callback` | Public | Finish Google OAuth and redirect |
 | `POST` | `/v1/auth/google/exchange` | Desktop attestation | Exchange a loopback PKCE code for a JWT |
 | `POST` | `/v1/auth/google/web-signin` | Public web Google token | Portal sign-in |
 | `POST` | `/v1/auth/register` | Public | Start email registration |
@@ -34,6 +36,28 @@ Unless noted, JSON errors use `{ "ok": false, "error": "...", "errorCode": "..."
 | `GET` / `PUT` | `/v1/sync` | Same as `/v1/account/sync` | Compatibility alias |
 
 Sync bodies are capped separately from ordinary JSON bodies. Sensitive keys are rejected.
+
+## Devices, Cloud Remote, and chat sync
+
+These routes require a signed-in Bearer JWT. Device registration is capped at 3 devices per account.
+
+| Method | Path | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/v1/devices` | List account devices, pairing state, and `maxDevices` |
+| `POST` | `/v1/devices/register` | Register or refresh this desktop or phone |
+| `PATCH` / `DELETE` | `/v1/devices/{device_id}` | Update Cloud Remote flags or remove a device |
+| `POST` | `/v1/relay/pair/init` | Create a one-time `XXXX-XXXX` pairing code |
+| `POST` | `/v1/relay/pair/claim` | Phone claims a pairing code |
+| `DELETE` | `/v1/relay/pair/{pairing_id}` | Revoke a pairing |
+| `POST` | `/v1/relay/snapshot` | Store an E2EE widget snapshot |
+| `GET` | `/v1/relay/snapshot/{desktop_device_id}` | Read the latest snapshot ciphertext |
+| `GET` | `/v1/relay/status/{desktop_device_id}` | Desktop relay presence |
+| `GET` | `/v1/relay/ws` | E2EE WebSocket relay for telemetry, RPC, and events |
+| `GET` / `POST` | `/v1/chat/sessions` | List or upsert encrypted chat sessions |
+| `PATCH` / `DELETE` | `/v1/chat/sessions/{id}` | Update or delete a chat session |
+| `GET` / `POST` | `/v1/chat/sessions/{id}/messages` | List or append encrypted chat messages |
+
+A fourth device registration returns `409` `DEVICE_LIMIT_REACHED`.
 
 ## Client attestation
 

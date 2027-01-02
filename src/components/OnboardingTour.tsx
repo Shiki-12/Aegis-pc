@@ -4,7 +4,7 @@ import { useI18n } from "../i18n/I18nContext";
 import type { ActiveView } from "../types/agent";
 import { AegisLogo } from "./AegisLogo";
 
-export type TourHighlightId = "overview" | "details" | "chat" | "plan" | "account";
+export type TourHighlightId = "overview" | "details" | "chat" | "plan" | "pill" | "account";
 
 interface TourStep {
   highlight: TourHighlightId;
@@ -78,10 +78,16 @@ export function OnboardingTour({
         body: t.tour.step4Body,
       },
       {
-        highlight: "account",
-        view: "account",
+        highlight: "pill",
+        view: "health",
         title: t.tour.step5Title,
         body: t.tour.step5Body,
+      },
+      {
+        highlight: "account",
+        view: "account",
+        title: t.tour.step6Title,
+        body: t.tour.step6Body,
       },
     ],
     [t],
@@ -298,7 +304,6 @@ export function TourHelpButton({ onClick }: { onClick: () => void }) {
     <button
       type="button"
       onClick={onClick}
-      title={t.tour.replayTooltip}
       aria-label={t.tour.replayTooltip}
       className="aegis-subtle-surface aegis-text-primary inline-flex h-8 w-8 items-center justify-center rounded-full transition hover:opacity-85"
     >

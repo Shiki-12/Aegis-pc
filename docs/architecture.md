@@ -1,18 +1,20 @@
-# AegisPC Architecture (v1.2.2)
+# AegisPC Architecture (v1.5.0)
 
-This document describes the system that is actually implemented in the repository. Desktop packages are version **1.2.2**. The cloud service package remains **1.2.0**, and the cloud minimum client gate remains **AegisPC 1.2.0 or newer**.
+This document describes the system that is actually implemented in the repository. Desktop packages are version **1.5.0**. The cloud service package remains **1.2.0**, and the cloud minimum client gate remains **AegisPC 1.2.0 or newer**.
 
 ## 1. High-Level Ecosystem
 
 ```mermaid
 flowchart TB
-    subgraph Desktop["Desktop App — AegisPC v1.2.2"]
-        UI["React 19 + TypeScript + Vite<br/>Dark Smoked / Light Frost glass UI<br/>Inter sans stack"]
+    subgraph Desktop["Desktop App — AegisPC v1.5.0"]
+        UI["React 19 + TypeScript + Vite<br/>Dark Smoked / Light Frost glass UI<br/>Inter Variable + JetBrains Mono Variable"]
         Core["Tauri v2 + Rust core"]
         DBLocal[("SQLite WAL<br/>%APPDATA%\\AegisPC\\aegis.db")]
         UI <-->|"Tauri IPC + events"| Core
         Core --> DBLocal
     end
+
+    Mobile["AegisPC Mobile v1.5.0<br/>Android companion"]
 
     subgraph Edge["Public edge"]
         CF["Cloudflare in front of the public API hostname"]
@@ -29,7 +31,8 @@ flowchart TB
     Portal["Public portal<br/>https://aegispc.web.id"]
     Admin["Private admin console<br/>https://shi.aegispc.web.id"]
 
-    Core -->|"Signed managed AI, auth, sync"| CF
+    Core -->|"Signed managed AI, auth, sync, E2EE relay"| CF
+    Mobile -->|"Pairing, E2EE WebSocket, chat sync"| CF
     Caddy --> API
     Portal --> API
     Admin -->|"/v1/admin/* + ADMIN_EMAILS"| API
@@ -38,7 +41,7 @@ flowchart TB
 
 | Layer | What the code actually does |
 | :--- | :--- |
-| Desktop | Tauri v2 shell, Rust daemon and tools, React UI. Glass themes are **Dark Smoked** and **Light Frost**. The sans stack starts with `"SF Pro Display", "Inter", "Segoe UI Variable"`. Monospace UI uses the CSS `font-mono` stack. |
+| Desktop | Tauri v2 shell, Rust daemon and tools, React UI. Glass themes are **Dark Smoked** and **Light Frost**. Bundled fonts are **Inter Variable** and **JetBrains Mono Variable**. |
 | Edge | The cloud process trusts `CF-Connecting-IP` only when the connecting proxy address is in the Cloudflare range list in `aegis-cloud/src/rate_limit.rs`. TLS termination in the deploy notes is Caddy on AWS EC2. |
 | Cloud | Rust Axum + SQLite WAL. GitHub Actions builds a static `x86_64-unknown-linux-musl` binary and deploys it when `aegis-cloud/**` or the deploy workflow changes on `main`. |
 | Web | Public portal at `https://aegispc.web.id`. The private admin console is a separate app. Admin API calls are rejected unless the signed-in email is listed in `ADMIN_EMAILS`. An empty list is fail-closed. |
@@ -96,17 +99,32 @@ The chat composer accepts images, screenshots pasted with `Ctrl+V`, videos, and 
 
 ### 2.5 Monitor, Fleet, tour, and language
 
-The desktop includes live telemetry, grouped processes, network usage, startup and services, thermal and power, Focus Boost / safe RAM trim, the Floating Pill HUD, and the About Computer hardware profile. The first-run tour has five skippable steps and can be replayed from the title bar:
+The desktop includes live telemetry, grouped processes, network usage, startup and services, thermal and power, Focus Boost / safe RAM trim, the Floating Pill HUD, and the About Computer hardware profile. The first-run tour has six skippable steps and can be replayed from the title bar:
 
 1. Welcome to AegisPC
 2. System Health & Monitor
 3. Ask Aegis AI
 4. Safe Approval & One-Click Rollback
-5. Free Quota & Account
+5. Floating Pill and Top Icons
+6. Free Quota & Account
 
 Fleet uses LAN discovery, a 12-digit join code, and signed requests. Remote control starts **off**. Remote Phone Monitor can use a QR code, a 6-digit PIN, and an optional Cloudflare Quick Tunnel.
 
-UI language is `en-US` or `id-ID`. `node scripts/verify-i18n.mjs` currently checks **856** keys in each language and requires zero leaks.
+UI language is `en-US` or `id-ID`. `node scripts/verify-i18n.mjs` currently checks **907** keys in each language and requires zero leaks.
+
+### 2.6 Cloud Remote, chat sync, and device messages
+
+Signed-in desktops can register as `desktop_windows` devices. Each account may keep at most **3** devices. Pairing uses `POST /v1/relay/pair/init` and an 8-character `XXXX-XXXX` code plus QR payload. After claim, the desktop and phone derive a session key with X25519 + HKDF-SHA256 and seal payloads with AES-256-GCM.
+
+Live telemetry is sent only while a viewer is active. Otherwise the desktop stays in Standby Mode. Widget snapshots are posted to `POST /v1/relay/snapshot` and include optional `batteryPct` / `batteryCharging` from Win32 `GetSystemPowerStatus`.
+
+Remote RPC actions include read-only scans and, when **Allow Remote Control** is on, mutating controls such as `toggle_pill`. `send_message` from a paired phone is allowed whenever Cloud Monitoring is on; it does not require remote control. The desktop stores the latest 50 HP ↔ PC messages in `relay_messages`.
+
+Signed-in chat sessions sync through `/v1/chat/sessions`. Cloud rows store encrypted titles, content, and metadata. Guest chat stays local.
+
+### 2.7 Performance presets
+
+Settings exposes `Ultra Light`, `Balanced` (default), `Full Visual`, and `Custom`. UI polling pauses while the window is hidden. Closing to tray can put WebView2 into a low-memory sleep target.
 
 ## 3. Cloud AI Gateway and BYOK
 
@@ -125,3 +143,4 @@ BYOK is stored locally in `%APPDATA%\AegisPC\ai_config.json`. In custom mode the
 | `%APPDATA%\AegisPC\aegis.db` | Desktop SQLite database |
 | `%APPDATA%\AegisPC\preferences.json` | Cross-privilege preferences, including language and device id |
 | `%APPDATA%\AegisPC\ai_config.json` | Optional BYOK provider settings |
+| `%APPDATA%\AegisPC\relay_keys.json` | Desktop X25519 identity and paired-phone records, DPAPI-wrapped |
