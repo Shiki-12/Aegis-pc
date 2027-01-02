@@ -1,4 +1,4 @@
-# Database Schema — AegisPC v1.5.0
+# Database Schema — AegisPC v1.5.1
 
 AegisPC uses two SQLite databases. Neither schema stores provider API keys in plaintext.
 

@@ -11,7 +11,7 @@
 
   <p>
     <a href="https://github.com/Shiki-12/Aegis-pc/releases/latest">
-      <img src="https://img.shields.io/badge/release-v1.5.0-111827?style=flat-square&logo=github" alt="Release v1.5.0" />
+      <img src="https://img.shields.io/badge/release-v1.5.1-111827?style=flat-square&logo=github" alt="Release v1.5.1" />
     </a>
     <a href="https://github.com/Shiki-12/Aegis-pc/releases/latest">
       <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20(x64)-0f172a?style=flat-square&logo=windows" alt="Windows 10 / 11 x64" />
@@ -28,7 +28,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/Shiki-12/Aegis-pc/releases/latest"><strong>Download v1.5.0</strong></a> ·
+    <a href="https://github.com/Shiki-12/Aegis-pc/releases/latest"><strong>Download v1.5.1</strong></a> ·
     <a href="https://aegispc.web.id"><strong>Official Website</strong></a> ·
     <a href="./docs/architecture.md"><strong>Architecture</strong></a> ·
     <a href="./docs/security.md"><strong>Security</strong></a> ·
@@ -54,7 +54,7 @@ Most Windows utilities fall into two extremes: intimidating raw consoles (*Event
 - **Guided Feature Tour.** First launch walks through Overview, System Monitor, Aegis AI, approval and rollback, Floating Pill controls, and optional sign-in. Replay it anytime from the title-bar help button.
 - **Background chat runs.** An in-flight AI reply keeps its thinking state and Live Execution Trace if you switch tabs, and the finished answer is reloaded from local SQLite when you return.
 - **Tiny idle footprint (`< 25 MB` RAM in tray).** Closing the window destroys the WebView2 surface completely while the native Rust daemon stays quietly resident in the System Tray.
-- **v1.5.0 ecosystem.** Desktop, Android companion, and zero-knowledge Cloud Remote now ship together. Older `v1.2.x` installs can still open and use signed Auto-Update because the cloud minimum client version stays `1.2.0`.
+- **v1.5.1 telemetry hotfix.** Desktop Cloud Remote now pushes the first E2EE telemetry frame immediately, keeps sequence numbers monotonic across restarts, and the Android companion hydrates Overview from the cached snapshot in under a second. Older `v1.2.x` installs can still open and use signed Auto-Update because the cloud minimum client version stays `1.2.0`.
 
 ---
 
@@ -70,7 +70,7 @@ Most Windows utilities fall into two extremes: intimidating raw consoles (*Event
 | **Fleet Hub & Remote Monitor** | Monitor and manage **12+ PCs on one LAN** from a single `.exe` (`TCP 19430` / `UDP 19431` discovery, client-push, **12-digit Join Code**, signed Fleet requests, watchlist flags, 12-PC preview). Remote control stays **off by default**. Optional **Remote Phone Monitor** uses a QR code, 6-digit PIN, HttpOnly cookie, and an optional Cloudflare Tunnel. |
 | **Optional Account Sync & Tiered AI** | Sign in optionally via **Google OAuth (PKCE)** or **Email + Password (Argon2id) + 6-Digit Email OTP** (with Forgot Password & self-service Delete Account). Signed-in accounts get the higher managed-AI daily quota; guests get the lower guest quota. Both limits are enforced by Aegis Cloud and can be changed by an admin. Also unlocks cross-PC preference sync and connected device management — or bring your own OpenAI-compatible key (**BYOK**). Managed cloud AI requires **AegisPC v1.2.0 or newer**. |
 | **Zero-Knowledge E2EE Cloud Remote** | Pair an Android phone with an `XXXX-XXXX` code or QR. Relay traffic uses **X25519 + HKDF-SHA256 + AES-256-GCM**. The cloud never opens telemetry, RPC, or message payloads. **Cloud Monitoring** and **Allow Remote Control** are independent and default **OFF**. When no phone is viewing, the desktop stays in **Standby Mode** and does not stream live telemetry. Widget snapshots include CPU, RAM, disk, and optional battery fields. |
-| **AegisPC Mobile Companion** | Android APK `v1.5.0` with Apple-Glass UI, a 5-item Floating Glass Bottom Pill and centered Quick Scan, Sync-Aware Aegis AI Chat (pause on disconnect, one-tap resume, in-chat HITL Approve/Reject), bi-directional HP ↔ PC notifications, and circular Home Screen widgets for CPU, RAM, SSD, and battery. |
+| **AegisPC Mobile Companion** | Android APK `v1.5.1` with Apple-Glass UI, a 5-item Floating Glass Bottom Pill and centered Quick Scan, Sync-Aware Aegis AI Chat (pause on disconnect, one-tap resume, in-chat HITL Approve/Reject), bi-directional HP ↔ PC notifications, circular Home Screen widgets, and instant Overview hydration from the relay snapshot. |
 | **Unified Cloud Chat & Max-3 Devices** | Signed-in chat history syncs SQLite ↔ `aegis-cloud` with **AES-256-GCM at rest**. Each account may keep up to **3** active devices (PC, laptop, or Android). Guest Mode stays 100% local. |
 | **3-Tier Performance Presets** | Settings offers `Ultra Light`, `Balanced` (default), and `Full Visual`, plus granular overrides and **Reset to Light Default**. Polling is visibility-aware and tab-scoped. Closing to tray uses WebView2 Tray Sleep. |
 
@@ -91,16 +91,16 @@ Most Windows utilities fall into two extremes: intimidating raw consoles (*Event
 
 ## Installation
 
-Download the latest release from **[GitHub Releases `v1.5.0`](https://github.com/Shiki-12/Aegis-pc/releases/latest)**:
+Download the latest release from **[GitHub Releases `v1.5.1`](https://github.com/Shiki-12/Aegis-pc/releases/latest)**:
 
 | Installer | Best For | Features |
 | :--- | :--- | :--- |
-| **`AegisPC_1.5.0_x64-setup.exe`** *(Recommended)* | Personal PCs & everyday users | Per-machine install under Program Files, signed in-app auto-updates, Dark Aurora setup wizard, seamless upgrade preservation, and custom interactive uninstaller. |
-| **`AegisPC_1.5.0_x64_en-US.msi`** | Labs, studios & IT deployment | Standard Windows Installer package for scripted or managed rollouts. |
-| **`AegisPC_Mobile_1.5.0_arm64-v8a.apk`** *(Recommended Android)* | Modern Android phones | AegisPC Mobile companion for E2EE Cloud Remote, chat, notifications, and home-screen widgets. |
-| **`AegisPC_Mobile_1.5.0_universal.apk`** | Mixed Android ABIs | Fat APK that includes `arm64-v8a`, `armeabi-v7a`, and `x86_64`. |
+| **`AegisPC_1.5.1_x64-setup.exe`** *(Recommended)* | Personal PCs & everyday users | Per-machine install under Program Files, signed in-app auto-updates, Dark Aurora setup wizard, seamless upgrade preservation, and custom interactive uninstaller. |
+| **`AegisPC_1.5.1_x64_en-US.msi`** | Labs, studios & IT deployment | Standard Windows Installer package for scripted or managed rollouts. |
+| **`AegisPC_Mobile_1.5.1_arm64-v8a.apk`** *(Recommended Android)* | Modern Android phones | AegisPC Mobile companion for E2EE Cloud Remote, chat, notifications, and home-screen widgets. |
+| **`AegisPC_Mobile_1.5.1_universal.apk`** | Mixed Android ABIs | Fat APK that includes `arm64-v8a`, `armeabi-v7a`, and `x86_64`. |
 
-Users already on `v1.2.x` can open **Settings → Check for Updates** and install the signed `v1.5.0` OTA package.
+Users already on `v1.5.0` or `v1.2.x` can open **Settings → Check for Updates** and install the signed `v1.5.1` OTA package.
 
 ### System Requirements
 - **OS:** Windows 10 (64-bit, 1903+) or Windows 11 (64-bit)
@@ -119,7 +119,7 @@ Users already on `v1.2.x` can open **Settings → Check for Updates** and instal
 | [docs/database-schema.md](./docs/database-schema.md) | Desktop and cloud SQLite schemas |
 | [docs/security.md](./docs/security.md) | Attestation, version gate, and hardening |
 | [docs/api-reference.md](./docs/api-reference.md) | Aegis Cloud REST contract |
-| [docs/PRD.md](./docs/PRD.md) | Original product baseline and v1.5.0 status |
+| [docs/PRD.md](./docs/PRD.md) | Original product baseline and v1.5.1 status |
 | [docs/submission-notes.md](./docs/submission-notes.md) | Judge smoke test and originality notes |
 | [CHANGELOG.md](./CHANGELOG.md) | Release history |
 
@@ -185,7 +185,7 @@ Compile-time `CLIENT_APP_SECRET` belongs in gitignored `.env.build.local`, not i
 
 ### Judge Smoke Test
 
-1. Install the v1.5.0 NSIS setup from GitHub Releases. No personal AI key is required for guest managed chat.
+1. Install the v1.5.1 NSIS setup from GitHub Releases. No personal AI key is required for guest managed chat.
 2. Skip or complete the six-step tour.
 3. In **Settings**, enable Simulation Mode and trigger one of the three judge scenarios.
 4. Review the Action Plan, approve or reject it, then open Rollback.
@@ -202,14 +202,14 @@ cargo test --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path aegis-cloud/Cargo.toml
 ```
 
-Current tree: i18n checks 907 keys in each language with 0 leaks; desktop Rust tests 103; cloud Rust tests 51.
+Current tree: i18n checks 907 keys in each language with 0 leaks; desktop Rust tests 104; cloud Rust tests 51.
 
 ### Building Signed Releases (`NSIS` + `MSI`)
 ```powershell
 $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$HOME\.tauri\aegis-pc.key" -Raw
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
 npm run tauri build -- --bundles nsis,msi
-node scripts/build-release-manifest.mjs "AegisPC v1.5.0 release."
+node scripts/build-release-manifest.mjs "AegisPC v1.5.1 release."
 ```
 
 Release builds do not load `.env`. Keep `CLIENT_APP_SECRET` in the gitignored `.env.build.local`, matching the cloud server, before compiling.
@@ -218,7 +218,7 @@ Release builds do not load `.env`. Keep `CLIENT_APP_SECRET` in the gitignored `.
 
 ## Live Deployment & Release
 
-- **Desktop release:** [AegisPC v1.5.0](https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.5.0)
+- **Desktop release:** [AegisPC v1.5.1](https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.5.1)
 - **Download page:** [https://aegispc.web.id/download](https://aegispc.web.id/download)
 - **Cloud API health:** [https://api.aegispc.web.id/health](https://api.aegispc.web.id/health)
 - **Official Website:** [https://aegispc.web.id](https://aegispc.web.id)

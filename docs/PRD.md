@@ -282,9 +282,9 @@ Mengacu pada ketentuan aplikasi desktop GDG on Campus IPB:
 
 ---
 
-## Implementation Status & Post-PRD Enhancements (v1.5.0)
+## Implementation Status & Post-PRD Enhancements (v1.5.1)
 
-Bagian ini tidak mengubah baseline PRD v1.0 di atas. Baseline itu tetap menjadi spesifikasi awal yang dikunci. Status implementasi saat ini adalah **AegisPC v1.5.0**.
+Bagian ini tidak mengubah baseline PRD v1.0 di atas. Baseline itu tetap menjadi spesifikasi awal yang dikunci. Status implementasi saat ini adalah **AegisPC v1.5.1**.
 
 Seluruh ruang lingkup inti PRD sudah tercapai di kode:
 
@@ -303,5 +303,6 @@ Perluasan setelah baseline, tanpa mengubah aturan HITL:
 - **v1.2.1:** status chat, trace, retry, dan approval tetap hidup saat pengguna berpindah tab.
 - **v1.2.2:** polling UI berhenti saat jendela tersembunyi, preset performa 3 tingkat tersedia di Settings, Disk I/O memakai satuan byte, dan runtime AegisPC dilindungi dari End/Restart.
 - **v1.5.0:** Cloud Remote E2EE, companion Android, sinkronisasi chat cloud, slot 3 perangkat, notifikasi HP ↔ PC, telemetri baterai, dan perbaikan ACK `toggle_pill`. Gerbang cloud tetap `1.2.0`.
+- **v1.5.1:** hotfix sinkronisasi telemetri Cloud Remote. `seq` E2EE monoton berbasis timestamp dan dipersist ke `relay_seq.json`, frame telemetri pertama dikirim segera saat viewer aktif, snapshot awal tidak memblokir WebSocket, dan companion Android `v1.5.1` menghidrasi Overview dari snapshot relay.
 
 Rujukan implementasi: [architecture.md](./architecture.md), [security.md](./security.md), [database-schema.md](./database-schema.md), [api-reference.md](./api-reference.md), dan [submission-notes.md](./submission-notes.md).

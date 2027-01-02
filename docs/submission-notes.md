@@ -2,17 +2,17 @@
 
 **Team:** DPR  
 **Product:** AegisPC  
-**Current desktop release:** v1.5.0  
+**Current desktop release:** v1.5.1  
 **Preliminary deadline:** 6 January 2027, 23:59 WIB
 
 ## Final status
 
-AegisPC v1.5.0 is the current public desktop release. It keeps the v1.2.0 cloud gate (`minimum client version 1.2.0`) and adds zero-knowledge E2EE Cloud Remote, the Android companion, unified chat sync, max-3 device slots, and bi-directional HP ↔ PC notifications.
+AegisPC v1.5.1 is the current public desktop release. It keeps the v1.2.0 cloud gate (`minimum client version 1.2.0`) and ships the v1.5.0 ecosystem plus the Cloud Remote telemetry sync hotfix.
 
 | Item | Link |
 | :--- | :--- |
 | Source | [https://github.com/Shiki-12/Aegis-pc](https://github.com/Shiki-12/Aegis-pc) |
-| Desktop release | [https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.5.0](https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.5.0) |
+| Desktop release | [https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.5.1](https://github.com/Shiki-12/Aegis-pc/releases/tag/v1.5.1) |
 | Public portal | [https://aegispc.web.id](https://aegispc.web.id) |
 | Cloud API | [https://api.aegispc.web.id/health](https://api.aegispc.web.id/health) |
 
@@ -20,11 +20,11 @@ AegisPC v1.5.0 is the current public desktop release. It keeps the v1.2.0 cloud 
 
 | Check | Result |
 | :--- | :--- |
-| Desktop Rust tests | **103** passed (`cargo test --manifest-path src-tauri/Cargo.toml`) |
+| Desktop Rust tests | **104** passed (`cargo test --manifest-path src-tauri/Cargo.toml`) |
 | Cloud Rust tests | **51** passed (`cargo test --manifest-path aegis-cloud/Cargo.toml`) |
 | i18n keys | **907** English and **907** Indonesian, `0` leaks (`node scripts/verify-i18n.mjs`) |
 
-The cloud package version remains `1.2.0`. That is intentional: v1.5.0 is a desktop and companion ecosystem release and does not raise `MIN_REQUIRED_CLIENT_VERSION`.
+The cloud package version remains `1.2.0`. That is intentional: v1.5.1 is a desktop and companion hotfix and does not raise `MIN_REQUIRED_CLIENT_VERSION` or change `aegis-cloud`.
 
 ## AI tooling transparency log
 
@@ -43,7 +43,7 @@ The assistant did not replace the team's responsibility for what shipped.
 
 No personal API key is required for the managed guest path.
 
-1. Install `AegisPC_1.5.0_x64-setup.exe` from the v1.5.0 release. If SmartScreen appears, compare the file hash with `SHA256SUMS.txt`, then choose **More info → Run anyway**.
+1. Install `AegisPC_1.5.1_x64-setup.exe` from the v1.5.1 release. If SmartScreen appears, compare the file hash with `SHA256SUMS.txt`, then choose **More info → Run anyway**.
 2. On first launch, walk or skip the six-step tour. Replay it later from the title-bar help button.
 3. Open **Settings → Demo & Testing** and enable Simulation Mode. Trigger **App Crash 0xc0000005**, **RAM Bottleneck 89%**, or **Driver & Winget**.
 4. Open the Action Plan console. Confirm each step shows a risk badge and the exact command. Approve one safe step or reject the plan.

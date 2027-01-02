@@ -1,12 +1,12 @@
-# AegisPC Architecture (v1.5.0)
+# AegisPC Architecture (v1.5.1)
 
-This document describes the system that is actually implemented in the repository. Desktop packages are version **1.5.0**. The cloud service package remains **1.2.0**, and the cloud minimum client gate remains **AegisPC 1.2.0 or newer**.
+This document describes the system that is actually implemented in the repository. Desktop packages are version **1.5.1**. The cloud service package remains **1.2.0**, and the cloud minimum client gate remains **AegisPC 1.2.0 or newer**.
 
 ## 1. High-Level Ecosystem
 
 ```mermaid
 flowchart TB
-    subgraph Desktop["Desktop App — AegisPC v1.5.0"]
+    subgraph Desktop["Desktop App — AegisPC v1.5.1"]
         UI["React 19 + TypeScript + Vite<br/>Dark Smoked / Light Frost glass UI<br/>Inter Variable + JetBrains Mono Variable"]
         Core["Tauri v2 + Rust core"]
         DBLocal[("SQLite WAL<br/>%APPDATA%\\AegisPC\\aegis.db")]
@@ -14,7 +14,7 @@ flowchart TB
         Core --> DBLocal
     end
 
-    Mobile["AegisPC Mobile v1.5.0<br/>Android companion"]
+    Mobile["AegisPC Mobile v1.5.1<br/>Android companion"]
 
     subgraph Edge["Public edge"]
         CF["Cloudflare in front of the public API hostname"]
@@ -116,7 +116,7 @@ UI language is `en-US` or `id-ID`. `node scripts/verify-i18n.mjs` currently chec
 
 Signed-in desktops can register as `desktop_windows` devices. Each account may keep at most **3** devices. Pairing uses `POST /v1/relay/pair/init` and an 8-character `XXXX-XXXX` code plus QR payload. After claim, the desktop and phone derive a session key with X25519 + HKDF-SHA256 and seal payloads with AES-256-GCM.
 
-Live telemetry is sent only while a viewer is active. Otherwise the desktop stays in Standby Mode. Widget snapshots are posted to `POST /v1/relay/snapshot` and include optional `batteryPct` / `batteryCharging` from Win32 `GetSystemPowerStatus`.
+Live telemetry is sent only while a viewer is active. Otherwise the desktop stays in Standby Mode. When `viewer_state` becomes active, the desktop pushes the first E2EE telemetry frame immediately from fast metrics and the last `topApps` cache, then continues the 2.5s interval. Outbound `seq` is `max(last_seq + 1, unix_ms)` and is persisted to `relay_seq.json` so a desktop restart cannot reuse a sequence the phone already accepted. Widget snapshots are posted to `POST /v1/relay/snapshot` on WebSocket connect and `pair_completed`, without blocking the relay read loop, and include optional `batteryPct` / `batteryCharging` from Win32 `GetSystemPowerStatus`.
 
 Remote RPC actions include read-only scans and, when **Allow Remote Control** is on, mutating controls such as `toggle_pill`. `send_message` from a paired phone is allowed whenever Cloud Monitoring is on; it does not require remote control. The desktop stores the latest 50 HP ↔ PC messages in `relay_messages`.
 

@@ -1,6 +1,15 @@
 # Changelog
 
-All notable AegisPC desktop releases are listed here. Cloud package `1.2.0` is the service version that desktop `1.2.0` through `1.5.0` talk to. `MIN_REQUIRED_CLIENT_VERSION` stays `1.2.0` so older installed clients can still open and auto-update.
+All notable AegisPC desktop releases are listed here. Cloud package `1.2.0` is the service version that desktop `1.2.0` through `1.5.1` talk to. `MIN_REQUIRED_CLIENT_VERSION` stays `1.2.0` so older installed clients can still open and auto-update.
+
+## [1.5.1] — 2027-01-02
+
+Hotfix for Cloud Remote telemetry sync. Cloud minimum client version stays `1.2.0`. Cloud service package `aegis-cloud` is unchanged.
+
+- Desktop: outbound E2EE `seq` is monotonic and timestamp-based, persisted to `relay_seq.json`, so a PC restart no longer drops packets that a still-open phone would reject as `seq <= lastSeq`.
+- Desktop: when `viewer_state` becomes `true`, the first telemetry frame is pushed immediately from fast metrics (CPU, RAM, disk, battery, health) plus the last `topApps` cache, instead of waiting for the 2.5s timer or a slow process/network scan.
+- Desktop: the initial widget snapshot upload on WebSocket connect and `pair_completed` no longer blocks the relay read loop.
+- Mobile companion (`1.5.1` Android APK): Overview hydrates from `/v1/relay/status` plus `/v1/relay/snapshot` in under 1.2s on cold start and under 0.5s on resume. HTTP snapshots use an isolated `ReplayGuard` from the live WebSocket stream. `watch_device` re-subscribes after WS open and `peer_status: online`. The phone's own `peer_status` no longer overwrites the desktop badge.
 
 ## [1.5.0] — 2027-01-02
 
