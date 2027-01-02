@@ -10,10 +10,13 @@ use crate::account::load_cloud_jwt;
 use crate::db::DbState;
 use crate::preferences::{load_preferences, resolve_cloud_url, save_preferences};
 use crate::relay::e2ee::{
-    decode_public_key, decrypt_envelope, derive_session_key, encrypt_envelope, unix_ms_now,
-    ReplayGuard,
+    decode_public_key, decrypt_envelope, derive_session_key, encrypt_envelope, next_monotonic_seq,
+    unix_ms_now, ReplayGuard,
 };
-use crate::relay::keys::{load_or_create_keys, pairing_for_mobile, remove_pairing, upsert_pairing, PairedPhone};
+use crate::relay::keys::{
+    load_last_relay_seq, load_or_create_keys, pairing_for_mobile, remove_pairing, save_last_relay_seq,
+    upsert_pairing, PairedPhone,
+};
 use crate::relay::messages::{
     build_outgoing_device_message_payload, validate_outgoing_device_message, RelayMessage,
     MAX_STORED_MESSAGES,
@@ -52,7 +55,17 @@ struct RelayInner {
     outbound: Mutex<Option<mpsc::UnboundedSender<String>>>,
     replay: Mutex<ReplayGuard>,
     messages: Mutex<VecDeque<RelayMessage>>,
+    details_cache: Mutex<RelayDetailsCache>,
     loop_running: AtomicBool,
+    first_frame_logged: AtomicBool,
+}
+
+#[derive(Clone, Default)]
+struct RelayDetailsCache {
+    top_apps: Vec<Value>,
+    net_down_mbps: f64,
+    net_up_mbps: f64,
+    temp_c: Option<f32>,
 }
 
 impl Default for CloudRelayState {
@@ -64,13 +77,15 @@ impl Default for CloudRelayState {
                 connected: AtomicBool::new(false),
                 viewer_active: AtomicBool::new(false),
                 viewer_count: AtomicU32::new(0),
-                seq: AtomicU64::new(1),
+                seq: AtomicU64::new(load_last_relay_seq()),
                 last_error: Mutex::new(None),
                 last_limit: Mutex::new(None),
                 outbound: Mutex::new(None),
                 replay: Mutex::new(ReplayGuard::default()),
                 messages: Mutex::new(VecDeque::with_capacity(MAX_STORED_MESSAGES)),
+                details_cache: Mutex::new(RelayDetailsCache::default()),
                 loop_running: AtomicBool::new(false),
+                first_frame_logged: AtomicBool::new(false),
             }),
         }
     }
@@ -389,13 +404,21 @@ async fn run_socket_once(state: &CloudRelayState) -> Result<(), String> {
     }
     state.inner.connected.store(true, Ordering::SeqCst);
     state.inner.viewer_active.store(false, Ordering::SeqCst);
+    state.inner.first_frame_logged.store(false, Ordering::SeqCst);
     state.set_error(None);
     state.emit_state();
-    let _ = publish_snapshots(state).await;
+    relay_log("websocket connected");
+    spawn_snapshot_publish(state);
 
     let mut ping = tokio::time::interval(Duration::from_secs(30));
-    let mut telemetry = tokio::time::interval(Duration::from_millis(2500));
-    let mut snapshot = tokio::time::interval(Duration::from_secs(180));
+    let mut telemetry = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_millis(2500),
+        Duration::from_millis(2500),
+    );
+    let mut snapshot = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(180),
+        Duration::from_secs(180),
+    );
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     telemetry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     snapshot.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -413,7 +436,8 @@ async fn run_socket_once(state: &CloudRelayState) -> Result<(), String> {
             }
             _ = telemetry.tick() => {
                 if state.inner.viewer_active.load(Ordering::SeqCst) {
-                    let _ = send_telemetry(state).await;
+                    refresh_details_cache(state).await;
+                    let _ = send_telemetry(state, false).await;
                 }
             }
             _ = snapshot.tick() => {
@@ -473,8 +497,31 @@ fn send_frame_checked(state: &CloudRelayState, frame: &Value) -> Result<(), Stri
         .map_err(|_| "Cloud Remote WebSocket connection dropped while sending.".to_string())
 }
 
+fn relay_log(message: &str) {
+    eprintln!("[aegis-relay] {message}");
+}
+
+fn spawn_snapshot_publish(state: &CloudRelayState) {
+    let snapshot_state = state.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = publish_snapshots(&snapshot_state).await;
+    });
+}
+
 fn next_seq(state: &CloudRelayState) -> u64 {
-    state.inner.seq.fetch_add(1, Ordering::SeqCst)
+    loop {
+        let prev = state.inner.seq.load(Ordering::SeqCst);
+        let next = next_monotonic_seq(prev, unix_ms_now());
+        if state
+            .inner
+            .seq
+            .compare_exchange(prev, next, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            save_last_relay_seq(next);
+            return next;
+        }
+    }
 }
 
 fn session_key_for(mobile_id: &str, mobile_pub_b64: &str) -> Result<[u8; 32], String> {
@@ -519,45 +566,66 @@ async fn send_encrypted_checked(
     send_frame_checked(state, &frame)
 }
 
-fn build_telemetry_body(app: &AppHandle, allow_remote_control: bool) -> Value {
+fn cached_details(state: &CloudRelayState) -> RelayDetailsCache {
+    state
+        .inner
+        .details_cache
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
+
+fn store_details_cache(state: &CloudRelayState, cache: RelayDetailsCache) {
+    if let Ok(mut guard) = state.inner.details_cache.lock() {
+        *guard = cache;
+    }
+}
+
+fn details_from_sample(
+    grouped: &crate::monitor::processes::GroupedProcessesSnapshot,
+    net: &crate::monitor::network::NetworkSnapshot,
+    thermal: Option<&crate::monitor::thermal::ThermalSnapshot>,
+) -> RelayDetailsCache {
+    RelayDetailsCache {
+        top_apps: grouped
+            .apps
+            .iter()
+            .take(12)
+            .map(|item| {
+                json!({
+                    "name": item.friendly_name,
+                    "cpu": item.total_cpu_percent,
+                    "ramMb": item.total_ram_mb,
+                    "pids": item.pids,
+                    "protected": item.is_protected || item.is_self_runtime
+                })
+            })
+            .collect(),
+        net_down_mbps: (net.total_download_bps as f64) / 125_000.0,
+        net_up_mbps: (net.total_upload_bps as f64) / 125_000.0,
+        temp_c: thermal.and_then(|t| t.cpu_temp_c.or(t.gpu_temp_c)),
+    }
+}
+
+async fn refresh_details_cache(state: &CloudRelayState) {
+    let Some(app) = state.app() else { return };
+    let sampled = tauri::async_runtime::spawn_blocking(move || {
+        app.try_state::<crate::monitor::MonitorState>()
+            .map(|monitor| monitor.sample_remote_details())
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some((grouped, net, thermal)) = sampled {
+        store_details_cache(state, details_from_sample(&grouped, &net, thermal.as_ref()));
+    }
+}
+
+fn build_telemetry_body(state: &CloudRelayState, app: &AppHandle, allow_remote_control: bool) -> Value {
     let telemetry = app
         .try_state::<crate::daemon::TelemetryState>()
         .map(|s| s.get_latest());
-    let details = app
-        .try_state::<crate::monitor::MonitorState>()
-        .map(|m| m.sample_remote_details());
-    let top_apps = details
-        .as_ref()
-        .map(|(grouped, _, _)| {
-            grouped
-                .apps
-                .iter()
-                .take(12)
-                .map(|item| {
-                    json!({
-                        "name": item.friendly_name,
-                        "cpu": item.total_cpu_percent,
-                        "ramMb": item.total_ram_mb,
-                        "pids": item.pids,
-                        "protected": item.is_protected || item.is_self_runtime
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let (net_down, net_up) = details
-        .as_ref()
-        .map(|(_, net, _)| {
-            (
-                (net.total_download_bps as f64) / 125_000.0,
-                (net.total_upload_bps as f64) / 125_000.0,
-            )
-        })
-        .unwrap_or((0.0, 0.0));
-    let temp_c = details
-        .as_ref()
-        .and_then(|(_, _, thermal)| thermal.as_ref())
-        .and_then(|t| t.cpu_temp_c.or(t.gpu_temp_c));
+    let details = cached_details(state);
     let pill_active = crate::pill_window::is_pill_active(app);
     let (battery_pct, battery_charging) = crate::monitor::thermal::read_battery_telemetry();
     json!({
@@ -568,25 +636,35 @@ fn build_telemetry_body(app: &AppHandle, allow_remote_control: bool) -> Value {
         "ramTotalGb": telemetry.as_ref().map(|t| t.ram_total_gb).unwrap_or(0.0),
         "diskPct": telemetry.as_ref().map(|t| 100u8.saturating_sub(t.disk_free_percent)).unwrap_or(0),
         "diskFreeGb": telemetry.as_ref().map(|t| t.disk_free_gb).unwrap_or(0.0),
-        "tempC": temp_c,
+        "tempC": details.temp_c,
         "batteryPct": battery_pct,
         "batteryCharging": battery_charging,
-        "netDownMbps": net_down,
-        "netUpMbps": net_up,
-        "topApps": top_apps,
+        "netDownMbps": details.net_down_mbps,
+        "netUpMbps": details.net_up_mbps,
+        "topApps": details.top_apps,
         "pillActive": pill_active,
         "allowRemoteControl": allow_remote_control
     })
 }
 
-async fn send_telemetry(state: &CloudRelayState) {
-    let Some(app) = state.app() else { return };
+async fn send_telemetry(state: &CloudRelayState, first_frame: bool) -> bool {
+    let Some(app) = state.app() else { return false };
     let prefs = load_preferences();
-    let body = build_telemetry_body(&app, prefs.allow_remote_control);
+    let body = build_telemetry_body(state, &app, prefs.allow_remote_control);
     let pairings = load_or_create_keys().map(|k| k.pairings).unwrap_or_default();
+    let mut sent = false;
     for phone in pairings {
-        send_encrypted(state, "e2ee_telemetry", &phone, &body, None).await;
+        if send_encrypted_checked(state, "e2ee_telemetry", &phone, &body, None)
+            .await
+            .is_ok()
+        {
+            sent = true;
+        }
     }
+    if first_frame && sent && !state.inner.first_frame_logged.swap(true, Ordering::SeqCst) {
+        relay_log("first telemetry frame sent");
+    }
+    sent
 }
 
 async fn publish_snapshots(state: &CloudRelayState) -> Result<(), String> {
@@ -599,7 +677,8 @@ async fn publish_snapshots(state: &CloudRelayState) -> Result<(), String> {
     if pairings.is_empty() {
         return Ok(());
     }
-    let body = build_telemetry_body(&app, prefs.allow_remote_control);
+    let body = build_telemetry_body(state, &app, prefs.allow_remote_control);
+    let mut uploaded = 0usize;
     for phone in pairings {
         let key = session_key_for(&phone.mobile_device_id, &phone.mobile_public_key_b64)?;
         let seq = next_seq(state);
@@ -614,7 +693,14 @@ async fn publish_snapshots(state: &CloudRelayState) -> Result<(), String> {
         if serde_json::to_vec(&payload).unwrap_or_default().len() > 4 * 1024 {
             continue;
         }
-        let _ = cloud_json("POST", "/v1/relay/snapshot", Some(payload)).await;
+        if let Ok((status, _)) = cloud_json("POST", "/v1/relay/snapshot", Some(payload)).await {
+            if status < 400 {
+                uploaded += 1;
+            }
+        }
+    }
+    if uploaded > 0 {
+        relay_log(&format!("snapshot uploaded ({uploaded})"));
     }
     Ok(())
 }
@@ -631,8 +717,15 @@ async fn handle_server_frame(state: &CloudRelayState, text: &str) {
             state.inner.viewer_active.store(active, Ordering::SeqCst);
             state.inner.viewer_count.store(count, Ordering::SeqCst);
             state.emit_state();
+            relay_log(&format!("viewer_state active={active} count={count}"));
             if active {
-                let _ = send_telemetry(state).await;
+                let _ = send_telemetry(state, true).await;
+                let refresh_state = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    refresh_details_cache(&refresh_state).await;
+                });
+            } else {
+                state.inner.first_frame_logged.store(false, Ordering::SeqCst);
             }
         }
         "pair_completed" => {
@@ -645,7 +738,8 @@ async fn handle_server_frame(state: &CloudRelayState, text: &str) {
             if !pairing.pairing_id.is_empty() && !pairing.mobile_public_key_b64.is_empty() {
                 let _ = upsert_pairing(pairing);
                 state.emit_state();
-                let _ = publish_snapshots(state).await;
+                relay_log("pair_completed");
+                spawn_snapshot_publish(state);
             }
         }
         "chat_updated" => {
@@ -712,7 +806,7 @@ async fn handle_rpc_request(state: &CloudRelayState, frame: &Value) {
             .and_then(|v| v.as_str())
             == Some("toggle_pill");
     if is_toggle_pill && state.inner.viewer_active.load(Ordering::SeqCst) {
-        send_telemetry(state).await;
+        let _ = send_telemetry(state, false).await;
     }
 }
 

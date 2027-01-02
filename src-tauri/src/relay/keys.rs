@@ -41,6 +41,39 @@ fn keys_path() -> Option<PathBuf> {
     dirs::config_dir().map(|base| base.join("AegisPC").join("relay_keys.json"))
 }
 
+fn seq_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|base| base.join("AegisPC").join("relay_seq.json"))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredRelaySeq {
+    last_seq: u64,
+}
+
+pub fn load_last_relay_seq() -> u64 {
+    let Some(path) = seq_path() else {
+        return 0;
+    };
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return 0;
+    };
+    serde_json::from_str::<StoredRelaySeq>(&raw)
+        .map(|stored| stored.last_seq)
+        .unwrap_or(0)
+}
+
+pub fn save_last_relay_seq(last_seq: u64) {
+    let Some(path) = seq_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(&StoredRelaySeq { last_seq }) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
 pub fn load_or_create_keys() -> Result<RelayKeyStore, String> {
     if let Some(existing) = load_keys()? {
         return Ok(existing);

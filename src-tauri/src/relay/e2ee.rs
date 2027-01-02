@@ -109,6 +109,14 @@ pub fn unix_ms_now() -> i64 {
         .unwrap_or(0)
 }
 
+/// Next outbound E2EE sequence: strictly increasing, and never behind wall-clock milliseconds.
+/// After a process restart `last_seq` may be restored from disk; using `max(last+1, now_ms)`
+/// keeps `seq` ahead of any value a still-running phone already accepted.
+pub fn next_monotonic_seq(last_seq: u64, now_ms: i64) -> u64 {
+    let now = u64::try_from(now_ms.max(0)).unwrap_or(0);
+    last_seq.saturating_add(1).max(now).max(1)
+}
+
 pub fn encrypt_envelope(
     key: &[u8; 32],
     seq: u64,
@@ -267,5 +275,27 @@ mod tests {
         )
         .expect("live decrypt");
         assert_eq!(live_open.body["ok"], true);
+    }
+
+    #[test]
+    fn monotonic_seq_survives_restart_and_same_millisecond_bursts() {
+        let now = 1_767_225_600_000i64;
+        let first = next_monotonic_seq(0, now);
+        assert_eq!(first, now as u64);
+
+        let burst = next_monotonic_seq(first, now);
+        assert_eq!(burst, first + 1);
+
+        let after_restart = next_monotonic_seq(burst, now + 5_000);
+        assert_eq!(after_restart, (now + 5_000) as u64);
+        assert!(after_restart > burst);
+
+        let clock_rollback = next_monotonic_seq(after_restart, now);
+        assert_eq!(clock_rollback, after_restart + 1);
+
+        let mut guard = ReplayGuard::default();
+        assert!(guard.accept("desk", first));
+        assert!(!guard.accept("desk", 1), "restarted counter from 1 must be rejected");
+        assert!(guard.accept("desk", after_restart));
     }
 }
